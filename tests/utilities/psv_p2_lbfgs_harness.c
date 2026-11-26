@@ -5,7 +5,8 @@
  *   int magic, nxg, nyg, memory, ncalls
  *   float mask[nyg*nxg]                       (row-major [j][i])
  *   per call: int flags (1: begin_stage first, 2: no step, 4: precond given,
- *                        8: begin_stage with memory 0)
+ *                        8: begin_stage with memory 0,
+ *                        16: begin_stage with local scaling, P-2b)
  *             double model_max[2]
  *             float base[2], gradient[2], raw[2], step_in[2] (, precond)
  * Output file <prefix>.<rank>:
@@ -82,8 +83,11 @@ int main(int argc,char **argv){
         for(c=0;c<2;c++) read_slab(in,step[c],nxg,nyg,nx,offset);
         if(flags&4) read_slab(in,precond,nxg,nyg,nx,offset);
         if(flags&1)
-            begin_status=visco_psv_exact_lbfgs_begin_stage(MPI_COMM_WORLD,nx,nyg,
-                (flags&8)?0:memory,base,mask);
+            begin_status=(flags&16)
+                ? visco_psv_exact_lbfgs_begin_stage_scaled(MPI_COMM_WORLD,nx,nyg,
+                      (flags&8)?0:memory,base,mask,1)
+                : visco_psv_exact_lbfgs_begin_stage(MPI_COMM_WORLD,nx,nyg,
+                      (flags&8)?0:memory,base,mask);
         memset(&report,0,sizeof(report));
         if(!(flags&2)){
             memset(&request,0,sizeof(request));

@@ -47,8 +47,7 @@ OPTIONAL_RECORDS = (
     ("OPT_WEIGHT_Q", 1.0), ("OPT_DIAG_OUT", 0), ("OPT_PRECOND", 0),
     ("OPT_PRECOND_EPS", 0.005), ("OPT_ALPHA_ADAPT", 0),
     ("OPT_ALPHA_ADAPT_FACTOR", 2.0), ("OPT_LBFGS", 0), ("OPT_LBFGS_M", 5),
-    ("STF_LENGTH", -1.0), ("SH_EXACT_SEGMENTS", 0), ("OPT_TAPER_SRC", 0),
-    ("OPT_TAPER_SRC_RADIUS", 200.0),
+    ("STF_LENGTH", -1.0), ("SH_EXACT_SEGMENTS", 0), ("OPT_BOUNDS", 0),
 )
 # Which settings blocks of the criteria file each arm uses (criteria "arms").
 ARM_SETTINGS = {"A": (), "B": ("scaling", "taper"), "C": ("scaling", "taper", "precond"),
@@ -359,10 +358,16 @@ def write_case(directory, rules, *, mode, model, shots_x, backend, arm=None,
         SCALEFAC=rules["scalefac"], VPUPPERLIM=lim["vp"][1], VPLOWERLIM=lim["vp"][0],
         VSUPPERLIM=lim["vs"][1], VSLOWERLIM=lim["vs"][0], RHOUPPERLIM=lim["rho"][1],
         RHOLOWERLIM=lim["rho"][0])
+    records = arm_records(rules, arm) if arm else {}
+    # P-2b (D5): the frozen criteria name the source taper by the parked
+    # candidate's records; on this program it is the legacy per-shot taper.
+    if "OPT_TAPER_SRC" in records:
+        taper, radius = records.pop("OPT_TAPER_SRC"), records.pop("OPT_TAPER_SRC_RADIUS", 200.0)
+        if taper:
+            updates.update(SWS_TAPER_CIRCULAR_PER_SHOT=1, SRTSHAPE=3, SRTRADIUS=radius, FILTSIZE=0)
     text = replace_parameters((TEMPLATE / "DENISE_marm_OBC.inp").read_text(), updates)
     text += ("Q_PARAMETERIZATION_MODE =1\nQ_APPROX_FMIN =1.0\nQ_APPROX_FMAX =10.0\n"
              "Q_APPROX_DF =0.25\n")
-    records = arm_records(rules, arm) if arm else {}
     text += "".join(f"{name} ={records.get(name, value)}\n" for name, value in OPTIONAL_RECORDS)
     (directory / "denise.inp").write_text(text)
     flow = (TEMPLATE / "FWI_workflow_marmousi.inp").read_text().splitlines()
@@ -656,16 +661,42 @@ def run_report(case):
     if info.get("stop_reason"):
         cause = info["stop_reason"]
     elif code not in (0, None):
-        text = ""
+        logs = {}
         for name in ("stderr.log", "stdout.log"):
             try:
-                text += (case / name).read_text(errors="replace")[-20000:]
+                logs[name] = (case / name).read_text(errors="replace")[-20000:]
             except FileNotFoundError:
-                pass
-        lines = [line.strip() for line in text.splitlines()
-                 if any(k in line for k in ("rror", "exited", "abort", "Abort", "signal"))]
-        cause = lines[-1] if lines else "not recognisable from the logs"
+                logs[name] = ""
+        cause = failure_cause(logs["stdout.log"], logs["stderr.log"])
     return dict(returncode=code, cause=cause)
+
+
+_CAUSE_WORDS = re.compile(r"\b(error|Error|ERROR|abort|aborted|Abort|exited|Killed|"
+                          r"Segmentation fault|signal \d+)\b")
+
+
+def failure_cause(stdout, stderr):
+    """Cause of a non-zero exit (P-2b.1): the DENISE run-time error message
+    (the line after its banner), else the first matching stderr line, else
+    the last matching stdout line; the first CUDA failure is appended, since
+    later CUDA lines are consequential errors of the clean-up."""
+    out = [line.strip() for line in stdout.splitlines()]
+    err_lines = [line.strip() for line in stderr.splitlines()]
+    message = None
+    banners = [i for i, line in enumerate(out) if "R U N - T I M E" in line]
+    if banners:
+        following = [line for line in out[banners[-1] + 1:] if line]
+        message = following[0] if following else None
+    if message is None:
+        hits = [line for line in err_lines if _CAUSE_WORDS.search(line)]
+        message = hits[0] if hits else None
+    if message is None:
+        hits = [line for line in out if _CAUSE_WORDS.search(line)]
+        message = hits[-1] if hits else None
+    cuda = [line for line in err_lines + out if "CUDA" in line and "failure" in line]
+    if cuda and (message is None or cuda[0] not in message):
+        message = f"{message} (first CUDA failure: {cuda[0]})" if message else cuda[0]
+    return message or "not recognisable from the logs"
 
 
 def last_model(case, rules):

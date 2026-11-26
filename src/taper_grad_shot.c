@@ -71,6 +71,8 @@ void taper_grad_shot(float ** waveconv,float ** taper_coeff, float **srcpos, int
                         y = ((float)j-((float)srctaper_gridpt)/2.0-0.5)*DH;
                         rad = sqrt(x*x+y*y);
 
+                        if (SRTSHAPE!=1 && SRTSHAPE!=2)
+                                err(" SWS_TAPER_CIRCULAR_PER_SHOT: SRTSHAPE must be 1 or 2 on this path; SRTSHAPE = 3 (sin^2) exists only on the exact visco-PSV FWI path. ");
                         switch (SRTSHAPE) {
                         case 1:
                                 m[j][i] = erf(a*rad/maxrad);

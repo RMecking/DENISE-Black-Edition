@@ -34,10 +34,13 @@ class Reference:
         self.memory, self.mask = memory, mask.astype(bool)
         self.ready = False
 
-    def begin(self, base):
+    def begin(self, base, local=False):
         count = self.mask.sum()
         self.sigma = np.array([np.sqrt((base[c][self.mask] ** 2).sum() / count)
                                for c in range(2)])
+        # P-2b: x = m / m_s per cell (m_s = base at the stage start) or m / sigma_c
+        self.scale = (base.astype(np.float64).copy() if local
+                      else np.broadcast_to(self.sigma[:, None, None], base.shape).copy())
         self.pairs, self.previous, self.ready = [], None, True
 
     def _apply(self, vector, count, gamma, metric):
@@ -50,7 +53,7 @@ class Reference:
 
     def step(self, base, gradient, raw, precond, model_max, fallback):
         mask = self.mask[None, :, :]
-        sigma = self.sigma[:, None, None]
+        sigma = self.scale
         report = dict(action=SD_EMPTY, pair=NONE, pairs_used=0, curvature=0.0,
                       gamma=0.0, descent=0.0, raw_descent=0.0, kappa=0.0)
         if self.previous is not None:
@@ -115,7 +118,7 @@ def launch(harness: Path, directory: Path, mask, calls, *, memory=3, ranks=1):
     for call in calls:
         flags = (1 if call.get("begin") else 0) | (2 if call.get("no_step") else 0) \
             | (4 if call.get("precond") is not None else 0) \
-            | (8 if call.get("zero_memory") else 0)
+            | (8 if call.get("zero_memory") else 0) | (16 if call.get("local") else 0)
         payload += struct.pack("=i2d", flags, *call["model_max"])
         for name in ("base", "gradient", "raw", "step_in"):
             payload += np.asarray(call[name], dtype="=f4").tobytes()
@@ -187,7 +190,7 @@ def check(results, calls, mask, memory):
     for got, call in zip(results, calls):
         if call.get("begin"):
             assert got["begin_status"] == 0
-            reference.begin(call["base"])
+            reference.begin(call["base"], local=bool(call.get("local")))
         want_step, want = reference.step(call["base"], call["gradient"], call["raw"],
                                          call.get("precond"), call["model_max"],
                                          call["step_in"])
@@ -212,11 +215,12 @@ def check(results, calls, mask, memory):
     return actions
 
 
-def sequence(precondition):
+def sequence(precondition, local=False):
     rng, gradient, model = problem()
     mask = frame_mask()
     precond = f32(rng.uniform(0.5, 2.0, size=(NY, NX))) if precondition else None
-    calls = [make_call(rng, model(k), gradient(model(k)), precond=precond, begin=(k == 0))
+    calls = [make_call(rng, model(k), gradient(model(k)), precond=precond, begin=(k == 0),
+                       local=local and k == 0)
              for k in range(6)]
     return mask, calls
 
@@ -229,6 +233,31 @@ def test_direction_matches_recursive_bfgs_reference(harness, tmp_path, precondit
     # positive control: pairs are stored and the ring buffer overflows
     assert actions == [(SD_EMPTY, NONE, 0), (LBFGS, STORED, 1), (LBFGS, STORED, 2),
                        (LBFGS, STORED, 3), (LBFGS, STORED, 3), (LBFGS, STORED, 3)]
+
+
+@pytest.mark.parametrize("precondition", [False, True])
+def test_local_scaling_matches_recursive_bfgs_reference(harness, tmp_path, precondition):
+    """P-2b.1, OPT_STEP_SCALING = 3: variables x = m / m_s per cell."""
+    mask, calls = sequence(precondition, local=True)
+    results = launch(harness, tmp_path / "case", mask, calls, memory=3)
+    actions = check(results, calls, mask, 3)
+    assert actions == [(SD_EMPTY, NONE, 0), (LBFGS, STORED, 1), (LBFGS, STORED, 2),
+                       (LBFGS, STORED, 3), (LBFGS, STORED, 3), (LBFGS, STORED, 3)]
+    # the local scaling changes the direction against the class scaling
+    plain = launch(harness, tmp_path / "plain", mask, sequence(precondition)[1], memory=3)
+    assert not np.array_equal(plain[2]["step"], results[2]["step"])
+
+
+@pytest.mark.parametrize("ranks", [2, 4])
+def test_local_scaling_is_decomposition_independent(harness, tmp_path, ranks):
+    mask, calls = sequence(True, local=True)
+    single = launch(harness, tmp_path / "one", mask, calls, memory=3)
+    multi = launch(harness, tmp_path / "many", mask, calls, memory=3, ranks=ranks)
+    check(multi, calls, mask, 3)
+    for a, b in zip(single, multi):
+        for c in range(2):
+            scale = np.abs(a["step"][c]).max()
+            assert np.abs(a["step"][c] - b["step"][c]).max() <= STEP_TOLERANCE * scale
 
 
 @pytest.mark.parametrize("ranks", [2, 4])

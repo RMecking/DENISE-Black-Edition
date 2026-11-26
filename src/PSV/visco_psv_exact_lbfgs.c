@@ -21,6 +21,7 @@ static struct {
     float *previous_model, *previous_gradient;
     double sigma[CLASSES];
     double *q, *r, *metric;
+    double *scale;             /* variable scale per entry: sigma_c or m_s */
 } lb;
 
 static size_t entry(int c,int j,int i){
@@ -39,7 +40,7 @@ static int global_sum(MPI_Comm comm,double local,double *global){
 
 void visco_psv_exact_lbfgs_free(void){
     free(lb.s); free(lb.y); free(lb.previous_model); free(lb.previous_gradient);
-    free(lb.q); free(lb.r); free(lb.metric);
+    free(lb.q); free(lb.r); free(lb.metric); free(lb.scale);
     memset(&lb,0,sizeof(lb));
 }
 
@@ -49,6 +50,11 @@ void visco_psv_exact_lbfgs_free(void){
  * -49 MPI failure.  The state is unusable after a non-zero return. */
 int visco_psv_exact_lbfgs_begin_stage(MPI_Comm comm,int nx,int ny,int memory,
         float **base[CLASSES],float **mask){
+    return visco_psv_exact_lbfgs_begin_stage_scaled(comm,nx,ny,memory,base,mask,0);
+}
+
+int visco_psv_exact_lbfgs_begin_stage_scaled(MPI_Comm comm,int nx,int ny,
+        int memory,float **base[CLASSES],float **mask,int local_scale){
     double local[CLASSES+1],global[CLASSES+1];
     int c,i,j,bad=0;
     if(nx<1 || ny<1 || memory<1 || memory>VISCO_PSV_EXACT_LBFGS_MAX_MEMORY ||
@@ -66,8 +72,9 @@ int visco_psv_exact_lbfgs_begin_stage(MPI_Comm comm,int nx,int ny,int memory,
         lb.q=calloc(lb.entries,sizeof(double));
         lb.r=calloc(lb.entries,sizeof(double));
         lb.metric=calloc(lb.entries,sizeof(double));
+        lb.scale=calloc(lb.entries,sizeof(double));
         bad=!lb.s || !lb.y || !lb.previous_model || !lb.previous_gradient ||
-            !lb.q || !lb.r || !lb.metric;
+            !lb.q || !lb.r || !lb.metric || !lb.scale;
         if(collective_failure(comm,bad)){ visco_psv_exact_lbfgs_free(); return -42; }
     }
     lb.pairs=0; lb.has_previous=0; lb.ready=0;
@@ -90,6 +97,9 @@ int visco_psv_exact_lbfgs_begin_stage(MPI_Comm comm,int nx,int ny,int memory,
         lb.sigma[c]=sqrt(global[c]/global[CLASSES]);
         if(!isfinite(lb.sigma[c]) || !(lb.sigma[c]>0.0)) return -45;
     }
+    for(c=0;c<CLASSES;c++) for(j=1;j<=ny;j++) for(i=1;i<=nx;i++)
+        lb.scale[entry(c,j,i)]=(mask[j][i]==0.0f)?0.0:
+            (local_scale?(double)base[c][j][i]:lb.sigma[c]);
     lb.ready=1;
     return 0;
 }
@@ -164,8 +174,8 @@ int visco_psv_exact_lbfgs_step(
             if(request->mask[j][i]==0.0f) continue;
             e=entry(c,j,i);
             s_new[e]=(float)(((double)request->base[c][j][i]-
-                              (double)lb.previous_model[e])/lb.sigma[c]);
-            y_new[e]=(float)(lb.sigma[c]*((double)request->gradient[c][j][i]-
+                              (double)lb.previous_model[e])/lb.scale[e]);
+            y_new[e]=(float)(lb.scale[e]*((double)request->gradient[c][j][i]-
                                           (double)lb.previous_gradient[e]));
         }
         local[0]=local[1]=local[2]=0.0;
@@ -206,7 +216,7 @@ int visco_psv_exact_lbfgs_step(
         for(c=0;c<CLASSES;c++) for(j=1;j<=lb.ny;j++) for(i=1;i<=lb.nx;i++){
             e=entry(c,j,i);
             if(request->mask[j][i]==0.0f){ lb.q[e]=0.0; lb.metric[e]=0.0; continue; }
-            lb.q[e]=lb.sigma[c]*(double)request->gradient[c][j][i];
+            lb.q[e]=lb.scale[e]*(double)request->gradient[c][j][i];
             lb.metric[e]=request->precond?(double)request->precond[j][i]:1.0;
         }
         for(k=lb.pairs-1;k>=0;k--){
@@ -235,11 +245,11 @@ int visco_psv_exact_lbfgs_step(
             double gx;
             if(request->mask[j][i]==0.0f) continue;
             e=entry(c,j,i);
-            gx=lb.sigma[c]*(double)request->gradient[c][j][i];
+            gx=lb.scale[e]*(double)request->gradient[c][j][i];
             local[0]+=gx*lb.r[e];
             local[1]+=lb.metric[e]*gx*gx;
             local[2]+=lb.r[e]*lb.r[e]/lb.metric[e];
-            local_d+=(double)request->raw[c][j][i]*lb.sigma[c]*lb.r[e];
+            local_d+=(double)request->raw[c][j][i]*lb.scale[e]*lb.r[e];
         }
         if(MPI_Allreduce(local,global,3,MPI_DOUBLE,MPI_SUM,comm)!=MPI_SUCCESS)
             return -49;
@@ -254,7 +264,7 @@ int visco_psv_exact_lbfgs_step(
             for(c=0;c<CLASSES;c++) for(j=1;j<=lb.ny;j++) for(i=1;i<=lb.nx;i++){
                 double value;
                 if(request->mask[j][i]==0.0f) continue;
-                value=fabs(lb.sigma[c]*lb.r[entry(c,j,i)])/request->model_max[c];
+                value=fabs(lb.scale[entry(c,j,i)]*lb.r[entry(c,j,i)])/request->model_max[c];
                 if(value>local_ratio) local_ratio=value;
             }
             if(MPI_Allreduce(&local_ratio,&ratio,1,MPI_DOUBLE,MPI_MAX,comm)!=MPI_SUCCESS)
@@ -265,7 +275,7 @@ int visco_psv_exact_lbfgs_step(
             out.kappa=1.0/ratio;
             for(c=0;c<CLASSES;c++) for(j=1;j<=lb.ny;j++) for(i=1;i<=lb.nx;i++)
                 request->step[c][j][i]=(request->mask[j][i]==0.0f)?0.0f:
-                    (float)(lb.sigma[c]*out.kappa*lb.r[entry(c,j,i)]);
+                    (float)(lb.scale[entry(c,j,i)]*out.kappa*lb.r[entry(c,j,i)]);
         } else {
             out.action=VISCO_PSV_EXACT_LBFGS_SD_FALLBACK;
             lb.pairs=0;

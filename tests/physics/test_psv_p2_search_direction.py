@@ -28,7 +28,8 @@ from tests.utilities.runner import run_denise, result_summary
 pytestmark = pytest.mark.integration
 ACTIVE = ("vp", "vs")
 FW = 8
-# Records 120..137 in parser order (135 is SH_EXACT_SEGMENTS of SH-K-5).
+# Records 120..136 in parser order (135 is SH_EXACT_SEGMENTS of SH-K-5,
+# 136 OPT_BOUNDS of P-2b).  The source taper uses the legacy records 74-77.
 OPTIONAL_RECORDS = (
     ("MIGRATION_SOURCE_PREFIX", "unused_a"), ("MIGRATION_DATA_PREFIX", "unused_b"),
     ("MIGRATION_IMAGE_PREFIX", "unused_c"),
@@ -36,9 +37,10 @@ OPTIONAL_RECORDS = (
     ("OPT_WEIGHT_Q", 1.0), ("OPT_DIAG_OUT", 0), ("OPT_PRECOND", 0),
     ("OPT_PRECOND_EPS", 0.005), ("OPT_ALPHA_ADAPT", 0),
     ("OPT_ALPHA_ADAPT_FACTOR", 2.0), ("OPT_LBFGS", 0), ("OPT_LBFGS_M", 5),
-    ("STF_LENGTH", -1.0), ("SH_EXACT_SEGMENTS", 0), ("OPT_TAPER_SRC", 0),
-    ("OPT_TAPER_SRC_RADIUS", 200.0),
+    ("STF_LENGTH", -1.0), ("SH_EXACT_SEGMENTS", 0), ("OPT_BOUNDS", 0),
 )
+# legacy records of the source taper (D5): set through _set_parameters
+TAPER_KEYS = ("SWS_TAPER_CIRCULAR_PER_SHOT", "SRTSHAPE", "SRTRADIUS", "FILTSIZE")
 
 
 def f32(value: float) -> float:
@@ -77,6 +79,10 @@ def make_case(e, name, *, records=None, workflow=None, parameters=None,
         set_workflow_rows(case, INV_RHO_ITER=5, INV_QS_ITER=5)
     if workflow:
         set_workflow_rows(case, **workflow)
+    if records is not None:
+        taper = {k: v for k, v in records.items() if k in TAPER_KEYS}
+        records = {k: v for k, v in records.items() if k not in TAPER_KEYS}
+        parameters = dict(parameters or {}, **taper)
     if parameters:
         _set_parameters(case, **parameters)
     if records is not None:
@@ -160,7 +166,7 @@ def test_defaults_are_bitwise_identical_without_and_with_records(experiment):
     e = experiment
     _, reference = e["off"]
     _, explicit = e["active"]("defaults", records=dict(
-        OPT_PRECOND_EPS=0.5, OPT_LBFGS_M=7, OPT_TAPER_SRC_RADIUS=50.0))
+        OPT_PRECOND_EPS=0.5, OPT_LBFGS_M=7, SRTRADIUS=50.0, SRTSHAPE=3, FILTSIZE=0))
     assert explicit["lifecycle_bytes"] == reference["lifecycle_bytes"]
     assert explicit["misfit"] == reference["misfit"]
     for f in PHYSICAL_FIELDS:
@@ -247,8 +253,8 @@ def test_masked_direction_cpu_cuda_bitwise(experiment, cuda_denise_binary):
 RADIUS = 60.0
 EPS = 0.05
 SOURCE_CELLS = ((18, 17), (24, 22))
-TAPERED = dict(OPT_STEP_SCALING=2, OPT_DIAG_OUT=1, OPT_TAPER_SRC=1,
-               OPT_TAPER_SRC_RADIUS=RADIUS)
+TAPER = dict(SWS_TAPER_CIRCULAR_PER_SHOT=1, SRTSHAPE=3, SRTRADIUS=RADIUS, FILTSIZE=0)
+TAPERED = dict(OPT_STEP_SCALING=2, OPT_DIAG_OUT=1, **TAPER)
 PRECONDITIONED = dict(TAPERED, OPT_PRECOND=2, OPT_PRECOND_EPS=EPS)
 DIAGNOSTICS = (("tapered", ACTIVE), ("step", ACTIVE), ("energy", ("all",)),
                ("precond", ("all",)))
@@ -357,6 +363,36 @@ def test_illumination_preconditioner_matches_closed_form(experiment, operators):
         step = diag(case, "step", f, config)
         assert list(step) == scaled_reference(q, base, mask), f
         gp += math.fsum(g * s for g, s in zip(result["raw"][f], step))
+    lifecycle = result["lifecycle"]
+    assert gp > 0.0 and lifecycle["p2_gp"] == pytest.approx(gp, rel=1e-12)
+    assert lifecycle["accepted_objective"] < lifecycle["base_objective"]
+
+
+def test_joint_local_direction_matches_closed_form(experiment, operators):
+    """P-2b.1, OPT_STEP_SCALING = 3: u_c = M m_s^2 (P q_c) with m_s the model at
+    the stage start, one common factor so that max_c max|u_c| / modelmax_c = 1.
+    The raw gradient is unchanged."""
+    e = experiment; config = e["config"]; mask = masked(config)
+    case, result = e["active"]("joint_local", records=dict(PRECONDITIONED, OPT_STEP_SCALING=3))
+    _, off = e["off"]
+    precond = diag(case, "precond", "all", config)
+    assert precond.tobytes() == diag(operators["preconditioned"][0], "precond", "all",
+                                     config).tobytes()
+    u, ratio = {}, 0.0
+    for f in ACTIVE:
+        tapered = diag(case, "tapered", f, config)
+        base = _read_floats(case / "model" / f"current.{f}", config.cell_count)
+        model_max = max(abs(float(b)) for b, m in zip(base, mask) if m)
+        u[f] = [float(b) * float(b) * f32(float(p) * float(g)) if m else 0.0
+                for b, p, g, m in zip(base, precond, tapered, mask)]
+        ratio = max(ratio, max(abs(x) / model_max for x in u[f]))
+    gp = 0.0
+    for f in ACTIVE:
+        step = diag(case, "step", f, config)
+        assert list(step) == [f32(f32(x) / ratio) for x in u[f]], f
+        gp += math.fsum(float(g) * float(s) for g, s in zip(result["raw"][f], step))
+    for f in PHYSICAL_FIELDS:
+        assert result["raw"][f].tobytes() == off["raw"][f].tobytes(), f
     lifecycle = result["lifecycle"]
     assert gp > 0.0 and lifecycle["p2_gp"] == pytest.approx(gp, rel=1e-12)
     assert lifecycle["accepted_objective"] < lifecycle["base_objective"]
@@ -799,45 +835,52 @@ def test_raw_gradient_central_differences_at_low_vs(tmp_path_factory, repository
 
 
 REJECTIONS = [
-    ("taper_vert", dict(parameters=dict(SWS_TAPER_GRAD_VERT=1)), "SWS_TAPER_*"),
-    ("taper_hor", dict(parameters=dict(SWS_TAPER_GRAD_HOR=1)), "SWS_TAPER_*"),
-    ("taper_sources", dict(parameters=dict(SWS_TAPER_GRAD_SOURCES=1)), "SWS_TAPER_*"),
-    ("taper_shot", dict(parameters=dict(SWS_TAPER_CIRCULAR_PER_SHOT=1)), "SWS_TAPER_*"),
-    ("taper_file", dict(parameters=dict(SWS_TAPER_FILE=1)), "SWS_TAPER_*"),
-    ("scaling_1", dict(records=dict(OPT_STEP_SCALING=1)), "OPT_STEP_SCALING must be 0 or 2"),
-    ("scaling_3", dict(records=dict(OPT_STEP_SCALING=3)), "OPT_STEP_SCALING must be 0 or 2"),
+    ("taper_vert", dict(parameters=dict(SWS_TAPER_GRAD_VERT=1)), "are not implemented on the exact path"),
+    ("taper_hor", dict(parameters=dict(SWS_TAPER_GRAD_HOR=1)), "are not implemented on the exact path"),
+    ("taper_sources", dict(parameters=dict(SWS_TAPER_GRAD_SOURCES=1)), "are not implemented on the exact path"),
+    ("taper_file", dict(parameters=dict(SWS_TAPER_FILE=1)), "are not implemented on the exact path"),
+    ("taper_shot_2", dict(records=dict(OPT_STEP_SCALING=2, SWS_TAPER_CIRCULAR_PER_SHOT=2)),
+     "SWS_TAPER_CIRCULAR_PER_SHOT must be 0 or 1"),
+    ("taper_shape_1", dict(records=dict(OPT_STEP_SCALING=2, SWS_TAPER_CIRCULAR_PER_SHOT=1, SRTSHAPE=1)),
+     "requires SRTSHAPE = 3"),
+    ("taper_filtsize", dict(records=dict(OPT_STEP_SCALING=2, SWS_TAPER_CIRCULAR_PER_SHOT=1, SRTSHAPE=3,
+                                         FILTSIZE=-1)), "FILTSIZE must be >= 0"),
+    ("scaling_1", dict(records=dict(OPT_STEP_SCALING=1)), "OPT_STEP_SCALING must be 0, 2 or 3"),
+    ("scaling_4", dict(records=dict(OPT_STEP_SCALING=4)), "OPT_STEP_SCALING must be 0, 2 or 3"),
+    ("bounds_2", dict(records=dict(OPT_STEP_SCALING=2, OPT_BOUNDS=2)), "OPT_BOUNDS must be 0 or 1"),
+    ("bounds_unscaled", dict(records=dict(OPT_BOUNDS=1)), "require OPT_STEP_SCALING = 2 or 3"),
     ("precond_1", dict(records=dict(OPT_STEP_SCALING=2, OPT_PRECOND=1)), "OPT_PRECOND must be 0 or 2"),
     ("lbfgs_2", dict(records=dict(OPT_STEP_SCALING=2, OPT_LBFGS=2)), "OPT_LBFGS must be 0 or 1"),
-    ("taper_2", dict(records=dict(OPT_STEP_SCALING=2, OPT_TAPER_SRC=2)), "OPT_TAPER_SRC must be 0 or 1"),
     ("diag_2", dict(records=dict(OPT_STEP_SCALING=2, OPT_DIAG_OUT=2)), "OPT_DIAG_OUT must be 0 or 1"),
     ("weight_primary", dict(records=dict(OPT_WEIGHT_PRIMARY=0.5)), "OPT_WEIGHT_*"),
     ("weight_rho", dict(records=dict(OPT_WEIGHT_RHO=0.0)), "OPT_WEIGHT_*"),
     ("weight_q", dict(records=dict(OPT_WEIGHT_Q=2.0)), "OPT_WEIGHT_*"),
     ("alpha_adapt", dict(records=dict(OPT_ALPHA_ADAPT=1)), "OPT_ALPHA_ADAPT"),
-    ("precond_unscaled", dict(records=dict(OPT_PRECOND=2)), "require OPT_STEP_SCALING = 2"),
-    ("lbfgs_unscaled", dict(records=dict(OPT_LBFGS=1)), "require OPT_STEP_SCALING = 2"),
-    ("taper_unscaled", dict(records=dict(OPT_TAPER_SRC=1)), "require OPT_STEP_SCALING = 2"),
-    ("diag_unscaled", dict(records=dict(OPT_DIAG_OUT=1)), "require OPT_STEP_SCALING = 2"),
+    ("precond_unscaled", dict(records=dict(OPT_PRECOND=2)), "require OPT_STEP_SCALING = 2 or 3"),
+    ("lbfgs_unscaled", dict(records=dict(OPT_LBFGS=1)), "require OPT_STEP_SCALING = 2 or 3"),
+    ("taper_unscaled", dict(records=dict(SWS_TAPER_CIRCULAR_PER_SHOT=1, SRTSHAPE=3)),
+     "require OPT_STEP_SCALING = 2 or 3"),
+    ("diag_unscaled", dict(records=dict(OPT_DIAG_OUT=1)), "require OPT_STEP_SCALING = 2 or 3"),
     ("eps_zero", dict(records=dict(OPT_PRECOND_EPS=0.0)), "OPT_PRECOND_EPS"),
     ("eps_large", dict(records=dict(OPT_PRECOND_EPS=1.5)), "OPT_PRECOND_EPS"),
     ("memory_zero", dict(records=dict(OPT_LBFGS_M=0)), "OPT_LBFGS_M"),
     ("memory_large", dict(records=dict(OPT_LBFGS_M=21)), "OPT_LBFGS_M"),
-    ("radius_small", dict(records=dict(OPT_TAPER_SRC_RADIUS=5.0)), "OPT_TAPER_SRC_RADIUS"),
+    ("radius_small", dict(records=dict(OPT_STEP_SCALING=2, SWS_TAPER_CIRCULAR_PER_SHOT=1, SRTSHAPE=3,
+                                       SRTRADIUS=5.0)), "SRTRADIUS must be finite"),
     ("rho_active", dict(records=dict(OPT_STEP_SCALING=2), workflow=dict(INV_RHO_ITER=1)), "rho and Q fixed"),
     ("q_active", dict(records=dict(OPT_STEP_SCALING=2), workflow=dict(INV_QS_ITER=1)), "rho and Q fixed"),
     ("vs_late", dict(records=dict(OPT_STEP_SCALING=2), workflow=dict(INV_VS_ITER=2)), "rho and Q fixed"),
     ("vp_late", dict(records=dict(OPT_STEP_SCALING=2), workflow=dict(INV_VP_ITER=2)), "rho and Q fixed"),
-    ("receivers_per_shot", dict(records=dict(OPT_STEP_SCALING=2, OPT_PRECOND=2,
-                                             OPT_TAPER_SRC=1),
+    ("receivers_per_shot", dict(records=dict(OPT_STEP_SCALING=2, OPT_PRECOND=2, **TAPER),
                                 parameters=dict(READREC=2)), "READREC != 2"),
     # Owner decision 2026-11-25 (review M2): only the tested combinations.
     ("precond_without_taper", dict(records=dict(OPT_STEP_SCALING=2, OPT_PRECOND=2)),
-     "OPT_PRECOND = 2 requires OPT_TAPER_SRC = 1"),
+     "OPT_PRECOND = 2 requires SWS_TAPER_CIRCULAR_PER_SHOT = 1"),
     ("lbfgs_precond_without_taper",
      dict(records=dict(OPT_STEP_SCALING=2, OPT_LBFGS=1, OPT_PRECOND=2)),
-     "OPT_PRECOND = 2 requires OPT_TAPER_SRC = 1"),
+     "OPT_PRECOND = 2 requires SWS_TAPER_CIRCULAR_PER_SHOT = 1"),
     ("lbfgs_taper_without_precond",
-     dict(records=dict(OPT_STEP_SCALING=2, OPT_LBFGS=1, OPT_TAPER_SRC=1)),
+     dict(records=dict(OPT_STEP_SCALING=2, OPT_LBFGS=1, **TAPER)),
      "OPT_LBFGS = 1 is qualified only with neither or both"),
     # P-1 rejections that also guard this package (EPRECOND, GRAD_METHOD)
     ("legacy_precond", dict(workflow=dict(EPRECOND=1)), "no model filtering, preconditioning"),

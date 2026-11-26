@@ -8,61 +8,75 @@
 extern int NX, NY, NXG, NYG, FW, POS[3], MYID_SHOT, ITERMAX, READREC;
 extern int INV_VP_ITER, INV_VS_ITER, INV_RHO_ITER, INV_QS_ITER;
 extern int OPT_STEP_SCALING, OPT_DIAG_OUT, OPT_PRECOND, OPT_ALPHA_ADAPT;
-extern int OPT_LBFGS, OPT_LBFGS_M, OPT_TAPER_SRC;
+extern int OPT_LBFGS, OPT_LBFGS_M, OPT_BOUNDS;
 extern float OPT_WEIGHT_PRIMARY, OPT_WEIGHT_RHO, OPT_WEIGHT_Q;
-extern float OPT_PRECOND_EPS, OPT_TAPER_SRC_RADIUS, DH;
+extern float OPT_PRECOND_EPS, DH;
 extern int SWS_TAPER_GRAD_VERT, SWS_TAPER_GRAD_HOR, SWS_TAPER_GRAD_SOURCES;
-extern int SWS_TAPER_CIRCULAR_PER_SHOT, SWS_TAPER_FILE;
+extern int SWS_TAPER_CIRCULAR_PER_SHOT, SWS_TAPER_FILE, SRTSHAPE, FILTSIZE;
+extern float SRTRADIUS;
 extern char JACOBIAN[STRING_SIZE];
 extern MPI_Comm SHOT_COMM;
 
 enum { P2_VP, P2_VS, P2_RHO, P2_QP, P2_QS, P2_FIELDS };
 static const char *p2_name[P2_FIELDS]={"vp","vs","rho","qp","qs"};
 
+/* Source taper of contract 3.1 through the legacy records (D5, P-2b):
+ * SWS_TAPER_CIRCULAR_PER_SHOT = 1 with SRTSHAPE = 3, radius SRTRADIUS,
+ * FILTSIZE in its legacy meaning.  On this path the taper shapes the field
+ * the search direction is built from; the gradient is not modified. */
+#define P2_TAPER (SWS_TAPER_CIRCULAR_PER_SHOT==1)
+
 int visco_psv_exact_direction_enabled(void){
-    return OPT_STEP_SCALING==2;
+    return OPT_STEP_SCALING==2 || OPT_STEP_SCALING==3;
 }
 
 /* Section 5 of the contract: collective configuration aborts.  Every rank
  * reads the same parameters, so err() is reached on all ranks alike. */
 void visco_psv_exact_direction_check_config(void){
     if(SWS_TAPER_GRAD_VERT!=0 || SWS_TAPER_GRAD_HOR!=0 ||
-       SWS_TAPER_GRAD_SOURCES!=0 || SWS_TAPER_CIRCULAR_PER_SHOT!=0 ||
-       SWS_TAPER_FILE!=0)
-        err(" Exact visco PSV FWI: legacy gradient tapers (SWS_TAPER_*) are not qualified on the exact path and must be 0; use OPT_TAPER_SRC. ");
-    if(OPT_STEP_SCALING!=0 && OPT_STEP_SCALING!=2)
-        err(" Exact visco PSV FWI: OPT_STEP_SCALING must be 0 or 2. ");
+       SWS_TAPER_GRAD_SOURCES!=0 || SWS_TAPER_FILE!=0)
+        err(" Exact visco PSV FWI: SWS_TAPER_GRAD_VERT, SWS_TAPER_GRAD_HOR, SWS_TAPER_GRAD_SOURCES and SWS_TAPER_FILE are not implemented on the exact path and must be 0; the source taper is SWS_TAPER_CIRCULAR_PER_SHOT. ");
+    if(SWS_TAPER_CIRCULAR_PER_SHOT!=0 && SWS_TAPER_CIRCULAR_PER_SHOT!=1)
+        err(" Exact visco PSV FWI: SWS_TAPER_CIRCULAR_PER_SHOT must be 0 or 1. ");
+    if(OPT_STEP_SCALING!=0 && OPT_STEP_SCALING!=2 && OPT_STEP_SCALING!=3)
+        err(" Exact visco PSV FWI: OPT_STEP_SCALING must be 0, 2 or 3. ");
     if(OPT_PRECOND!=0 && OPT_PRECOND!=2)
         err(" Exact visco PSV FWI: OPT_PRECOND must be 0 or 2. ");
     if(OPT_LBFGS!=0 && OPT_LBFGS!=1)
         err(" Exact visco PSV FWI: OPT_LBFGS must be 0 or 1. ");
-    if(OPT_TAPER_SRC!=0 && OPT_TAPER_SRC!=1)
-        err(" Exact visco PSV FWI: OPT_TAPER_SRC must be 0 or 1. ");
+    if(OPT_BOUNDS!=0 && OPT_BOUNDS!=1)
+        err(" Exact visco PSV FWI: OPT_BOUNDS must be 0 or 1. ");
     if(OPT_DIAG_OUT!=0 && OPT_DIAG_OUT!=1)
         err(" Exact visco PSV FWI: OPT_DIAG_OUT must be 0 or 1. ");
     if(OPT_WEIGHT_PRIMARY!=1.0f || OPT_WEIGHT_RHO!=1.0f || OPT_WEIGHT_Q!=1.0f)
         err(" Exact visco PSV FWI: OPT_WEIGHT_* are not qualified and must be 1. ");
     if(OPT_ALPHA_ADAPT!=0)
         err(" Exact visco PSV FWI: OPT_ALPHA_ADAPT is not qualified and must be 0. ");
-    if((OPT_PRECOND!=0 || OPT_LBFGS!=0 || OPT_TAPER_SRC!=0 || OPT_DIAG_OUT!=0) &&
-       OPT_STEP_SCALING!=2)
-        err(" Exact visco PSV FWI: OPT_PRECOND, OPT_LBFGS, OPT_TAPER_SRC and OPT_DIAG_OUT require OPT_STEP_SCALING = 2. ");
+    if((OPT_PRECOND!=0 || OPT_LBFGS!=0 || P2_TAPER || OPT_DIAG_OUT!=0 ||
+        OPT_BOUNDS!=0) && !visco_psv_exact_direction_enabled())
+        err(" Exact visco PSV FWI: OPT_PRECOND, OPT_LBFGS, SWS_TAPER_CIRCULAR_PER_SHOT, OPT_DIAG_OUT and OPT_BOUNDS require OPT_STEP_SCALING = 2 or 3. ");
     /* Owner decision 2026-11-25 (review M2): only tested combinations. */
-    if(OPT_PRECOND==2 && OPT_TAPER_SRC!=1)
-        err(" Exact visco PSV FWI: OPT_PRECOND = 2 requires OPT_TAPER_SRC = 1. ");
-    if(OPT_LBFGS==1 && !((OPT_TAPER_SRC==0 && OPT_PRECOND==0) ||
-                         (OPT_TAPER_SRC==1 && OPT_PRECOND==2)))
-        err(" Exact visco PSV FWI: OPT_LBFGS = 1 is qualified only with neither or both of OPT_TAPER_SRC = 1 and OPT_PRECOND = 2. ");
+    if(OPT_PRECOND==2 && !P2_TAPER)
+        err(" Exact visco PSV FWI: OPT_PRECOND = 2 requires SWS_TAPER_CIRCULAR_PER_SHOT = 1. ");
+    if(OPT_LBFGS==1 && !((!P2_TAPER && OPT_PRECOND==0) ||
+                         (P2_TAPER && OPT_PRECOND==2)))
+        err(" Exact visco PSV FWI: OPT_LBFGS = 1 is qualified only with neither or both of SWS_TAPER_CIRCULAR_PER_SHOT = 1 and OPT_PRECOND = 2. ");
     if(!isfinite(OPT_PRECOND_EPS) || OPT_PRECOND_EPS<=0.0f || OPT_PRECOND_EPS>1.0f)
         err(" Exact visco PSV FWI: OPT_PRECOND_EPS must be finite, > 0 and <= 1. ");
     if(OPT_LBFGS_M<1 || OPT_LBFGS_M>20)
         err(" Exact visco PSV FWI: OPT_LBFGS_M must be in 1..20. ");
-    if(!isfinite(OPT_TAPER_SRC_RADIUS) || OPT_TAPER_SRC_RADIUS<DH)
-        err(" Exact visco PSV FWI: OPT_TAPER_SRC_RADIUS must be finite and >= DH. ");
-    if(OPT_STEP_SCALING==2 &&
+    if(P2_TAPER){
+        if(SRTSHAPE!=3)
+            err(" Exact visco PSV FWI: SWS_TAPER_CIRCULAR_PER_SHOT = 1 requires SRTSHAPE = 3 (sin^2) on the exact path; SRTSHAPE 1 and 2 are not implemented there. ");
+        if(!isfinite(SRTRADIUS) || SRTRADIUS<DH)
+            err(" Exact visco PSV FWI: SRTRADIUS must be finite and >= DH. ");
+        if(FILTSIZE<0)
+            err(" Exact visco PSV FWI: FILTSIZE must be >= 0. ");
+    }
+    if(visco_psv_exact_direction_enabled() &&
        (INV_VP_ITER>1 || INV_VS_ITER>1 || INV_RHO_ITER<=ITERMAX ||
         INV_QS_ITER<=ITERMAX))
-        err(" Exact visco PSV FWI: OPT_STEP_SCALING = 2 is qualified only for vp and vs active from the first iteration with rho and Q fixed (INV_VP_ITER, INV_VS_ITER <= 1; INV_RHO_ITER, INV_QS_ITER > ITERMAX). ");
+        err(" Exact visco PSV FWI: OPT_STEP_SCALING = 2 or 3 is qualified only for vp and vs active from the first iteration with rho and Q fixed (INV_VP_ITER, INV_VS_ITER <= 1; INV_RHO_ITER, INV_QS_ITER > ITERMAX). ");
     if(OPT_PRECOND==2 && READREC==2)
         err(" Exact visco PSV FWI: OPT_PRECOND = 2 requires one receiver file for all shots (READREC != 2). ");
 }
@@ -97,7 +111,7 @@ static int p2_receiver_count=-1;
 
 static void p2_allocate(void){
     int k;
-    if(OPT_TAPER_SRC==1 && !p2_tapered[0])
+    if(P2_TAPER && !p2_tapered[0])
         for(k=0;k<P2_FIELDS;k++) p2_tapered[k]=matrix(1,NY,1,NX);
     if(OPT_PRECOND==2 && !p2_energy){
         p2_energy=calloc((size_t)NX*NY,sizeof(double));
@@ -114,7 +128,7 @@ void visco_psv_exact_direction_begin_gradient(void){
     int i,j,k;
     if(!visco_psv_exact_direction_enabled()) return;
     p2_allocate();
-    if(OPT_TAPER_SRC==1)
+    if(P2_TAPER)
         for(k=0;k<P2_FIELDS;k++)
             for(j=1;j<=NY;j++) for(i=1;i<=NX;i++) p2_tapered[k][j][i]=0.0f;
     if(OPT_PRECOND==2){
@@ -165,8 +179,11 @@ void visco_psv_exact_direction_energy_add(const double *energy){
 
 static double p2_taper_value(int gi,int gj,int is,int js){
     double dx=(double)(gi-is),dy=(double)(gj-js);
-    double r=(double)DH*sqrt(dx*dx+dy*dy),R=(double)OPT_TAPER_SRC_RADIUS,s;
+    double r=(double)DH*sqrt(dx*dx+dy*dy),R=(double)SRTRADIUS,s;
     if(r==0.0) return 0.0;
+    /* FILTSIZE (legacy meaning): the cells within +-FILTSIZE of the source
+     * are set to zero; FILTSIZE = 0 is the source cell, where T is 0 anyway. */
+    if(abs(gi-is)<=FILTSIZE && abs(gj-js)<=FILTSIZE) return 0.0;
     if(r>=R) return 1.0;
     s=sin(PI*r/(2.0*R));
     return s*s;
@@ -179,7 +196,7 @@ void visco_psv_exact_direction_add_shot(const struct acq *acq,int shot,
         int field,const double *data,size_t pitch,size_t offset){
     int i,j,is,js;
     if(visco_psv_exact_direction_energy_selected()) p2_energy_end_shot();
-    if(!visco_psv_exact_direction_enabled() || OPT_TAPER_SRC!=1) return;
+    if(!visco_psv_exact_direction_enabled() || !P2_TAPER) return;
     if(field<0 || field>=P2_FIELDS || !p2_tapered[0])
         err(" Exact visco PSV FWI: tapered shot sum used before its allocation. ");
     is=iround(acq->srcpos[1][shot]/DH);
@@ -194,7 +211,7 @@ void visco_psv_exact_direction_add_shot(const struct acq *acq,int shot,
 /* 1 inside the taper zone Z of any shot, else 0. */
 static int p2_in_taper_zone(const struct acq *acq,int nsrc,int gi,int gj){
     int s;
-    if(OPT_TAPER_SRC!=1) return 0;
+    if(!P2_TAPER) return 0;
     for(s=1;s<=nsrc;s++)
         if(p2_taper_value(gi,gj,iround(acq->srcpos[1][s]/DH),
                           iround(acq->srcpos[2][s]/DH))<1.0) return 1;
@@ -260,8 +277,8 @@ static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
     }
     stage_base[0]=base[P2_VP]; stage_base[1]=base[P2_VS];
     if(request->iter==1 || request->stage!=p2_lbfgs_stage){
-        status=visco_psv_exact_lbfgs_begin_stage(SHOT_COMM,NX,NY,OPT_LBFGS_M,
-                                                 stage_base,p2_mask_field);
+        status=visco_psv_exact_lbfgs_begin_stage_scaled(SHOT_COMM,NX,NY,
+                OPT_LBFGS_M,stage_base,p2_mask_field,OPT_STEP_SCALING==3);
         if(status!=0) err(" Exact visco PSV FWI: L-BFGS stage start failed. ");
         p2_lbfgs_stage=request->stage;
     }
@@ -272,7 +289,7 @@ static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
     for(c=0;c<VISCO_PSV_EXACT_LBFGS_CLASSES;c++){
         int k=(c==0)?P2_VP:P2_VS;
         step.base[c]=base[k];
-        step.gradient[c]=(OPT_TAPER_SRC==1)?p2_tapered[k]:gradient[k];
+        step.gradient[c]=(P2_TAPER)?p2_tapered[k]:gradient[k];
         step.raw[c]=gradient[k];
         step.model_max[c]=report->model_max[k];
         step.step[c]=direction[k];
@@ -296,6 +313,10 @@ static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
                result.sigma[0],result.sigma[1]);
 }
 
+/* OPT_STEP_SCALING = 3: model m_s at the start of the stage (vp, vs). */
+static float **p2_stage_model[2]={NULL,NULL};
+static int p2_stage_model_stage=-1;
+
 /* Masked global maximum of |field| (contract 3.2). */
 static double p2_masked_max(float **field){
     int i,j,bad=0,any_bad=0;
@@ -315,7 +336,7 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         const int *active,float ***direction,
         const struct visco_psv_exact_fwi_request *request,
         struct visco_psv_exact_direction_report *report){
-    double local_gp=0.0;
+    double local_gp=0.0,local_ratio=0.0;
     int i,j,k,stage=request->stage,iter=request->iter;
     float **work=NULL;
 
@@ -323,10 +344,18 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         err(" Exact visco PSV direction builder called outside its configuration. ");
     if(!active[P2_VP] || !active[P2_VS] || active[P2_RHO] ||
        active[P2_QP] || active[P2_QS])
-        err(" Exact visco PSV FWI: OPT_STEP_SCALING = 2 requires exactly vp and vs active. ");
+        err(" Exact visco PSV FWI: OPT_STEP_SCALING = 2 or 3 requires exactly vp and vs active. ");
     memset(report,0,sizeof(*report));
-    if(OPT_TAPER_SRC==1 && !p2_tapered[0])
+    if(P2_TAPER && !p2_tapered[0])
         err(" Exact visco PSV FWI: tapered shot sum is missing. ");
+    if(OPT_STEP_SCALING==3 && (iter==1 || stage!=p2_stage_model_stage)){
+        for(k=0;k<2;k++){
+            if(!p2_stage_model[k]) p2_stage_model[k]=matrix(1,NY,1,NX);
+            for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
+                p2_stage_model[k][j][i]=base[k?P2_VS:P2_VP][j][i];
+        }
+        p2_stage_model_stage=stage;
+    }
     if(OPT_PRECOND==2){
         if(!p2_energy) err(" Exact visco PSV FWI: source energy is missing. ");
         p2_energy_end_shot();
@@ -334,7 +363,7 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         work=matrix(1,NY,1,NX);
     }
     for(k=0;k<P2_FIELDS;k++){
-        float **q=(OPT_TAPER_SRC==1)?p2_tapered[k]:gradient[k];
+        float **q=(P2_TAPER)?p2_tapered[k]:gradient[k];
         if(active[k] && OPT_PRECOND==2){
             for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
                 work[j][i]=(float)((double)p2_precond[j][i]*(double)q[j][i]);
@@ -349,10 +378,35 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         if(!(report->field_max[k]>0.0) || !isfinite(report->field_max[k]) ||
            !(report->model_max[k]>0.0) || !isfinite(report->model_max[k]))
             err(" Exact visco PSV FWI: masked search-direction or model maximum is zero or non-finite. ");
+        if(OPT_STEP_SCALING==3){
+            /* parameter scaling x = m/m_s: u = M m_s^2 q, scaled jointly below */
+            float **ms=p2_stage_model[k==P2_VS?1:0];
+            for(j=1;j<=NY;j++) for(i=1;i<=NX;i++){
+                double u=0.0;
+                if(p2_mask(j,i)!=0.0f){
+                    u=(double)ms[j][i]*(double)ms[j][i]*(double)q[j][i];
+                    if(fabs(u)/report->model_max[k]>local_ratio)
+                        local_ratio=fabs(u)/report->model_max[k];
+                }
+                direction[k][j][i]=(float)u;
+            }
+            continue;
+        }
         for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
             direction[k][j][i]=(p2_mask(j,i)!=0.0f)
                 ? (float)((double)q[j][i]*report->model_max[k]/
                           report->field_max[k]) : 0.0f;
+    }
+    if(OPT_STEP_SCALING==3){
+        /* step limitation: one common factor, max_c max|u_c|/modelmax_c = 1
+         * (the kappa rule of L-BFGS); not a cell-wise relative bound */
+        double ratio=0.0;
+        MPI_Allreduce(&local_ratio,&ratio,1,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
+        if(!(ratio>0.0) || !isfinite(ratio))
+            err(" Exact visco PSV FWI: joint search direction is zero or non-finite. ");
+        for(k=0;k<P2_FIELDS;k++) if(active[k])
+            for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
+                direction[k][j][i]=(float)((double)direction[k][j][i]/ratio);
     }
     if(OPT_LBFGS==1) p2_lbfgs(gradient,base,direction,request,report);
     for(k=0;k<P2_FIELDS;k++) if(active[k])
@@ -362,7 +416,7 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
     if(OPT_DIAG_OUT==1){
         for(k=0;k<P2_FIELDS;k++) if(active[k]){
             p2_write_field("grad",p2_name[k],stage,iter,gradient[k]);
-            if(OPT_TAPER_SRC==1)
+            if(P2_TAPER)
                 p2_write_field("tapered",p2_name[k],stage,iter,p2_tapered[k]);
             p2_write_field("step",p2_name[k],stage,iter,direction[k]);
         }

@@ -227,6 +227,35 @@ def test_nonzero_code_after_complete_run_is_reported(tmp_path):
     assert b3s2.run_report(write_run(tmp_path / "fine"))["cause"] is None
 
 
+def test_cause_is_the_run_time_error_not_a_file_name(tmp_path):
+    """P-2b.1: the source-signal file name is no cause; the DENISE message and
+    the first CUDA failure are (logs as in the V2 and V2b sandbox runs)."""
+    case = write_run(tmp_path / "v2", returncode=1, rows=30, last_model=False)
+    (case / "stdout.log").write_text(
+        " PE 0 outputs source time function in SU format to start/model_source_signal.0.su.shot5\n"
+        "Message from PE 0\nR U N - T I M E  E R R O R: \n"
+        "context destruction: CUDA PSV FD4/L1 failure during source energy destroy cudaFree at x.cu:2633\n"
+        "...now exiting to system.\n")
+    (case / "stderr.log").write_text(
+        "CUDA PSV FD4/L1 failure during adjoint kernel launch at x.cu:920: cudaErrorUnknown\n"
+        "CUDA PSV FD4/L1 failure during destroy cudaFree at x.cu:1092: cudaErrorUnknown\n"
+        "MPI_ABORT was invoked on rank 0 in communicator MPI_COMM_WORLD\n")
+    cause = b3s2.run_report(case)["cause"]
+    assert cause.startswith("context destruction: CUDA PSV FD4/L1 failure during source energy")
+    assert "first CUDA failure: CUDA PSV FD4/L1 failure during adjoint kernel launch" in cause
+    case = write_run(tmp_path / "v2b", returncode=1, rows=30, last_model=False)
+    (case / "stdout.log").write_text(
+        " PE 0 outputs source time function in SU format to start/model_source_signal.0.su.shot5\n"
+        "Message from PE 0\nR U N - T I M E  E R R O R: \n"
+        " Exact visco PSV line search found no strictly descending valid Trial. \n"
+        "...now exiting to system.\n")
+    assert b3s2.run_report(case)["cause"] == (
+        "Exact visco PSV line search found no strictly descending valid Trial.")
+    case = write_run(tmp_path / "silent", returncode=1, rows=30, last_model=False)
+    (case / "stdout.log").write_text(" PE 0 outputs source time function to start/model_source_signal.0.su.shot2\n")
+    assert b3s2.run_report(case)["cause"] == "not recognisable from the logs"
+
+
 @pytest.mark.parametrize("status", ["not_run", "harness_abort", "error_exit", "external_stop"])
 def test_every_incomplete_status_of_d_is_an_abort(status):
     a = arms(); a["D"] = dict(status=status)

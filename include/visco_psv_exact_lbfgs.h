@@ -38,6 +38,12 @@ struct visco_psv_exact_lbfgs_report {
 
 int visco_psv_exact_lbfgs_begin_stage(MPI_Comm comm, int nx, int ny, int memory,
         float **base[VISCO_PSV_EXACT_LBFGS_CLASSES], float **mask);
+/* As above; local != 0 selects the parameter scaling of OPT_STEP_SCALING = 3:
+ * x = m / m_s per cell, m_s = base at the stage start (fixed in the stage),
+ * instead of x = m / sigma_c. */
+int visco_psv_exact_lbfgs_begin_stage_scaled(MPI_Comm comm, int nx, int ny,
+        int memory, float **base[VISCO_PSV_EXACT_LBFGS_CLASSES], float **mask,
+        int local);
 int visco_psv_exact_lbfgs_step(
         const struct visco_psv_exact_lbfgs_request *request,
         struct visco_psv_exact_lbfgs_report *report);

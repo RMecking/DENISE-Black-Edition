@@ -95,8 +95,7 @@ extern float OPT_PRECOND_EPS, OPT_ALPHA_ADAPT_FACTOR;
 extern int OPT_LBFGS, OPT_LBFGS_M;
 extern float STF_LENGTH;
 extern int SH_EXACT_SEGMENTS;
-extern int OPT_TAPER_SRC;
-extern float OPT_TAPER_SRC_RADIUS;
+extern int OPT_BOUNDS;
 
 /* definition of local variables */
 char s[120];
@@ -534,12 +533,9 @@ int  c=0, lineno=0, l;
 	 case 135 :
 	   fscanf(fp_in,"%s =%i",s,&SH_EXACT_SEGMENTS);
 	    break;
-	 /* PSV-P-2: optional, read in order */
+	 /* PSV-P-2b: optional, read in order; 0 if absent */
 	 case 136 :
-	   fscanf(fp_in,"%s =%i",s,&OPT_TAPER_SRC);
-	    break;
-	 case 137 :
-	   fscanf(fp_in,"%s =%f",s,&OPT_TAPER_SRC_RADIUS);
+	   fscanf(fp_in,"%s =%i",s,&OPT_BOUNDS);
 	    break;
 	 default:
 	    break;

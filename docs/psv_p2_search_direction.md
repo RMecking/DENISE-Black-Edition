@@ -1,5 +1,10 @@
 # PSV-P-2 contract: search direction of the exact visco-PSV FWI
 
+> P-2b (`docs/psv_p2b.md`) replaces the parameter section 4 and the taper
+> rejections of section 5: the source taper is selected with the legacy
+> records 74-77 (`SWS_TAPER_CIRCULAR_PER_SHOT`, `SRTSHAPE = 3`, `SRTRADIUS`,
+> `FILTSIZE`); record 136 is `OPT_BOUNDS`.
+
 Status: frozen before production code (2026-11-25). Base
 `b687c9106020d898179d311292a9b3bd11b6e1b5`. Owner decisions of 2026-11-25
 (thirteen items, section 7). Capability: source taper, illumination
