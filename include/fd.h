@@ -696,6 +696,28 @@ void visco_psv_exact_replay_begin(int first_timestep);
 void visco_psv_exact_replay_end(size_t compared[6], size_t mismatches[6]);
 double visco_psv_exact_active_step(
         const struct visco_psv_exact_fwi_request *request);
+/* PSV-P-2 search direction (docs/psv_p2_search_direction.md). */
+struct visco_psv_exact_direction_report {
+   double gp;              /* sum raw gradient * direction, must be > 0 */
+   double field_max[5];    /* masked maximum of the scaled field per class */
+   double model_max[5];    /* masked maximum of the base model per class */
+   int lbfgs;              /* 1: the L-BFGS fields below are set */
+   int lbfgs_action, lbfgs_pair, lbfgs_pairs_used;
+   double lbfgs_curvature, lbfgs_gamma, lbfgs_descent, lbfgs_raw_descent;
+   double lbfgs_kappa;
+};
+int visco_psv_exact_direction_enabled(void);
+void visco_psv_exact_direction_check_config(void);
+void visco_psv_exact_direction_build(float ***gradient, float ***base,
+        const int *active, float ***direction,
+        const struct visco_psv_exact_fwi_request *request,
+        struct visco_psv_exact_direction_report *report);
+void visco_psv_exact_direction_begin_gradient(void);
+int visco_psv_exact_direction_energy_selected(void);
+void visco_psv_exact_direction_energy_step(float **vx, float **vy);
+void visco_psv_exact_direction_energy_add(const double *energy);
+void visco_psv_exact_direction_add_shot(const struct acq *acq, int shot,
+        int field, const double *data, size_t pitch, size_t offset);
 
 float calc_mat_change_test_PSV(float  **  waveconv, float  **  waveconv_rho, float  **  waveconv_u, float  **  rho, float  **  rhonp1, float **  pi, float **  pinp1, float **  u, float **  unp1, 
 int iter, int epstest, float eps_scale, int itest);

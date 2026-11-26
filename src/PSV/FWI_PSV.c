@@ -404,6 +404,23 @@ void FWI_PSV()
   SHOTINC = 1;
 
   iter_true = 1;
+  /* PSV-P-2 (review N1, Owner variant A): the exact path checks the rules
+   * of contract section 5 for the workflow rows of every stage before stage
+   * 1 starts, read silently, so that a P-2 rejection never follows completed
+   * stages.  The P-1 rules stay per stage, as in the base.  The stage loop
+   * below re-reads stage 1, so the workflow state and the printed output are
+   * those of the base. */
+  if (L > 0)
+  {
+    for (nstage = 1; nstage <= stagemax; nstage++)
+    {
+      FP_stage = fopen(FILEINP1, "r");
+      if (FP_stage == NULL)
+        err(" Exact viscoelastic P/SV FWI cannot open the workflow input file. ");
+      read_par_inv_silent(FP_stage, nstage, stagemax);
+      visco_psv_exact_direction_check_config();
+    }
+  }
   /* Begin of FWI-workflow */
   for (nstage = 1; nstage <= stagemax; nstage++)
   {
@@ -428,6 +445,7 @@ void FWI_PSV()
       if(TIME_FILT && (ORDER<1 || !isfinite(FC_END) || !isfinite(FC_START) ||
          FC_END<=0.0f || FC_END>=0.5f/DT || FC_START<0.0f || FC_START>=FC_END))
         err(" Exact visco PSV frequency stages require positive ORDER and 0 <= FC_START < FC_END < Nyquist. ");
+      visco_psv_exact_direction_check_config();
     }
 
     if ((EPRECOND == 1) || (EPRECOND == 3))

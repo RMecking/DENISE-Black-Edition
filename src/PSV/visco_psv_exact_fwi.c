@@ -171,6 +171,8 @@ double visco_psv_exact_active_step(
     int forward_count=0,forward_min,forward_max,invalid_rank;
     int finite_local,finite_min,finite_max;
     char report_path[STRING_SIZE*2],prefix[STRING_SIZE*2];
+    struct visco_psv_exact_direction_report p2;
+    int p2_enabled=visco_psv_exact_direction_enabled();
     FILE *report;
 
     if(!request || !visco_psv_exact_supported())
@@ -201,10 +203,15 @@ double visco_psv_exact_active_step(
     for(k=0;k<EXACT_FIELDS;k++){
         if(active[k] && (!(gradient_max[k]>0.0) || !isfinite(gradient_max[k])))
             err(" Exact visco PSV active physical gradient is zero or non-finite. ");
+        if(p2_enabled) continue;
         for(i=1;i<=NX;i++) for(j=1;j<=NY;j++)
             direction[k][j][i]=active[k]
                 ? (float)(gradient[k][j][i]*model_max[k]/gradient_max[k]):0.0f;
     }
+    /* PSV-P-2: masked, scaled direction; the raw gradient is only read. */
+    if(p2_enabled)
+        visco_psv_exact_direction_build(gradient,base,active,direction,
+                                        request,&p2);
     MPI_Allreduce(&request->base_objective,&base_min,1,MPI_DOUBLE,MPI_MIN,SHOT_COMM);
     MPI_Allreduce(&request->base_objective,&base_max,1,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
     if(base_min!=base_max) err(" Exact visco PSV base-objective consensus failed. ");
@@ -328,6 +335,18 @@ double visco_psv_exact_active_step(
         write_named_values(report,"update_norms",update_norm);
         fprintf(report,"  \"alphas_attempted\": %d,\n",trial_count);
         fprintf(report,"  \"trial_forwards_min\": %d,\n  \"trial_forwards_max\": %d,\n",forward_min,forward_max);
+        if(p2_enabled){
+            fprintf(report,"  \"p2_gp\": %.17g,\n",p2.gp);
+            write_named_values(report,"p2_masked_field_maxima",p2.field_max);
+            write_named_values(report,"p2_masked_model_maxima",p2.model_max);
+            fprintf(report,"  \"p2_first_trial_accepted\": %s,\n",
+                    trial_count==1?"true":"false");
+            if(p2.lbfgs)
+                fprintf(report,"  \"p2_lbfgs\": {\"action\": %d, \"pair\": %d, \"pairs_used\": %d, \"curvature\": %.17g, \"gamma\": %.17g, \"descent\": %.17g, \"raw_descent\": %.17g, \"kappa\": %.17g},\n",
+                        p2.lbfgs_action,p2.lbfgs_pair,p2.lbfgs_pairs_used,
+                        p2.lbfgs_curvature,p2.lbfgs_gamma,p2.lbfgs_descent,
+                        p2.lbfgs_raw_descent,p2.lbfgs_kappa);
+        }
         fprintf(report,"  \"decision_consensus\": true,\n");
         fprintf(report,"  \"line_search_control_identical\": true,\n");
         fprintf(report,"  \"trial_forwards_forward_only\": true,\n");

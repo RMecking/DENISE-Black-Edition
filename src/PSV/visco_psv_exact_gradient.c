@@ -14,6 +14,15 @@ extern char JACOBIAN[STRING_SIZE];
 extern MPI_Comm SHOT_COMM;
 
 #if defined(__GNUC__)
+extern void visco_psv_exact_direction_begin_gradient(void) __attribute__((weak));
+extern void visco_psv_exact_direction_energy_step(float **vx, float **vy)
+        __attribute__((weak));
+extern void visco_psv_exact_direction_add_shot(const struct acq *acq, int shot,
+        int field, const double *data, size_t pitch, size_t offset)
+        __attribute__((weak));
+#endif
+
+#if defined(__GNUC__)
 extern int denise_cuda_psv_exact_fwi_selected(void) __attribute__((weak));
 extern int denise_cuda_psv_exact_fwi_finish(
         const struct visco_psv_exact_fwi_request *request) __attribute__((weak));
@@ -1059,6 +1068,11 @@ void visco_psv_exact_finish(
         fwi->waveconv_qp_exact[j][i]+=(float)physical[3][p];
         fwi->waveconv_qs_exact[j][i]+=(float)physical[4][p];
     }
+    /* PSV-P-2: separate tapered shot sum; the raw sum above is unchanged. */
+    if (visco_psv_exact_direction_add_shot)
+        for (k=0;k<5;k++)
+            visco_psv_exact_direction_add_shot(acq,request->shot,k,physical[k],
+                (size_t)exact.pitch,(size_t)(3*exact.pitch+3));
     {
         const char *flag=getenv("DENISE_PSV_EXACT_VISCO_GRADIENT");
         if (flag && flag[0]=='1' && flag[1]=='\0') {

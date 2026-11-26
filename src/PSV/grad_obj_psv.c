@@ -85,6 +85,8 @@ double grad_obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, st
 	if(exact_visco_path){
 		init_grad((*fwiPSV).waveconv_qp_exact);
 		init_grad((*fwiPSV).waveconv_qs_exact);
+		/* PSV-P-2: reset the tapered sum and the source energy */
+		visco_psv_exact_direction_begin_gradient();
 	}
 
 	itestshot=TESTSHOT_START;
