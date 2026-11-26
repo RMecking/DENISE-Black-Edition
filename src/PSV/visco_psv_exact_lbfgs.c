@@ -28,6 +28,21 @@ static size_t entry(int c,int j,int i){
     return (size_t)c*lb.cells+(size_t)(j-1)*(size_t)lb.nx+(size_t)(i-1);
 }
 
+/* P-2b.3: entry (c,j,i) takes part in the direction (inside the mask and
+ * not blocked by its bound in this iteration). */
+static int free_entry(const struct visco_psv_exact_lbfgs_request *request,
+                      int c,int j,int i){
+    if(request->mask[j][i]==0.0f) return 0;
+    return !(request->blocked[c] && request->blocked[c][j][i]!=0.0f);
+}
+
+/* Gradient of the curvature pairs: raw gradient of J with raw_pairs (P-2b.3,
+ * D2), else the gradient G of the direction (P-2). */
+static float pair_gradient(const struct visco_psv_exact_lbfgs_request *request,
+                           int c,int j,int i){
+    return request->raw_pairs?request->raw[c][j][i]:request->gradient[c][j][i];
+}
+
 static int collective_failure(MPI_Comm comm,int local){
     int global=0;
     if(MPI_Allreduce(&local,&global,1,MPI_INT,MPI_MAX,comm)!=MPI_SUCCESS) return 1;
@@ -155,6 +170,9 @@ int visco_psv_exact_lbfgs_step(
         if(request->precond &&
            (!isfinite(request->precond[j][i]) || request->precond[j][i]<=0.0f))
             bad=1;
+        for(c=0;c<CLASSES;c++)
+            if(request->blocked[c] && request->blocked[c][j][i]!=0.0f &&
+               request->blocked[c][j][i]!=1.0f) bad=1;
     }
     if(collective_failure(comm,bad)) return -44;
 
@@ -175,7 +193,7 @@ int visco_psv_exact_lbfgs_step(
             e=entry(c,j,i);
             s_new[e]=(float)(((double)request->base[c][j][i]-
                               (double)lb.previous_model[e])/lb.scale[e]);
-            y_new[e]=(float)(lb.scale[e]*((double)request->gradient[c][j][i]-
+            y_new[e]=(float)(lb.scale[e]*((double)pair_gradient(request,c,j,i)-
                                           (double)lb.previous_gradient[e]));
         }
         local[0]=local[1]=local[2]=0.0;
@@ -212,12 +230,15 @@ int visco_psv_exact_lbfgs_step(
         const float *s_last=lb.s+(size_t)(lb.pairs-1)*lb.entries;
         const float *y_last=lb.y+(size_t)(lb.pairs-1)*lb.entries;
         double denominator=0.0,local_d=0.0,s_y_last=0.0;
-        /* q = g_x = sigma*G and metric D = P on the entry set, 0 elsewhere */
+        /* q = g_x = sigma*G and metric D = P on the entry set, 0 elsewhere;
+         * P-2b.3: q = 0 on blocked entries (projection Z before H) */
         for(c=0;c<CLASSES;c++) for(j=1;j<=lb.ny;j++) for(i=1;i<=lb.nx;i++){
             e=entry(c,j,i);
             if(request->mask[j][i]==0.0f){ lb.q[e]=0.0; lb.metric[e]=0.0; continue; }
-            lb.q[e]=lb.scale[e]*(double)request->gradient[c][j][i];
+            lb.q[e]=free_entry(request,c,j,i)?
+                    lb.scale[e]*(double)request->gradient[c][j][i]:0.0;
             lb.metric[e]=request->precond?(double)request->precond[j][i]:1.0;
+            if(!free_entry(request,c,j,i)) out.blocked_entries++;
         }
         for(k=lb.pairs-1;k>=0;k--){
             double product;
@@ -239,11 +260,19 @@ int visco_psv_exact_lbfgs_step(
             for(e=0;e<lb.entries;e++)
                 lb.r[e]+=(alpha[k]-beta)*(double)lb.s[(size_t)k*lb.entries+e];
         }
+        /* P-2b.3: r = 0 on blocked entries (projection Z after H) */
+        for(c=0;c<CLASSES;c++) for(j=1;j<=lb.ny;j++) for(i=1;i<=lb.nx;i++)
+            if(!free_entry(request,c,j,i)) lb.r[entry(c,j,i)]=0.0;
+        {
+            long local_blocked=out.blocked_entries;
+            if(MPI_Allreduce(&local_blocked,&out.blocked_entries,1,MPI_LONG,
+                             MPI_SUM,comm)!=MPI_SUCCESS) return -49;
+        }
         /* descent tests: SH test on G, and the raw gradient of J */
         local[0]=local[1]=local[2]=0.0; local_d=0.0;
         for(c=0;c<CLASSES;c++) for(j=1;j<=lb.ny;j++) for(i=1;i<=lb.nx;i++){
             double gx;
-            if(request->mask[j][i]==0.0f) continue;
+            if(!free_entry(request,c,j,i)) continue;
             e=entry(c,j,i);
             gx=lb.scale[e]*(double)request->gradient[c][j][i];
             local[0]+=gx*lb.r[e];
@@ -284,7 +313,7 @@ int visco_psv_exact_lbfgs_step(
     for(c=0;c<CLASSES;c++) for(j=1;j<=lb.ny;j++) for(i=1;i<=lb.nx;i++){
         e=entry(c,j,i);
         lb.previous_model[e]=request->base[c][j][i];
-        lb.previous_gradient[e]=request->gradient[c][j][i];
+        lb.previous_gradient[e]=pair_gradient(request,c,j,i);
     }
     lb.has_previous=1;
     *report=out;

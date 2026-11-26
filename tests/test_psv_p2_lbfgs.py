@@ -51,14 +51,19 @@ class Reference:
         outer = self._apply(inner, count - 1, gamma, metric)
         return outer - rho * s * (y * outer).sum() + rho * s * (s * vector).sum()
 
-    def step(self, base, gradient, raw, precond, model_max, fallback):
+    def step(self, base, gradient, raw, precond, model_max, fallback,
+             blocked=None, raw_pairs=False):
         mask = self.mask[None, :, :]
         sigma = self.scale
+        # P-2b.3: Z removes the blocked entries before and after H
+        free = mask if blocked is None else mask * (1.0 - blocked)
+        pair_gradient = raw if raw_pairs else gradient
         report = dict(action=SD_EMPTY, pair=NONE, pairs_used=0, curvature=0.0,
-                      gamma=0.0, descent=0.0, raw_descent=0.0, kappa=0.0)
+                      gamma=0.0, descent=0.0, raw_descent=0.0, kappa=0.0,
+                      blocked_entries=0)
         if self.previous is not None:
             s = f32((base - self.previous[0]) / sigma) * mask
-            y = f32(sigma * (gradient - self.previous[1])) * mask
+            y = f32(sigma * (pair_gradient - self.previous[1])) * mask
             ss, yy, sy = (s * s).sum(), (y * y).sum(), (s * y).sum()
             if ss > 0 and yy > 0:
                 report["curvature"] = sy / np.sqrt(ss * yy)
@@ -72,24 +77,27 @@ class Reference:
         if self.pairs:
             metric = (np.ones_like(base[0]) if precond is None else precond) * self.mask
             metric = np.broadcast_to(metric, base.shape)
-            gx = sigma * gradient * mask
+            free_set = np.broadcast_to(free, base.shape).astype(bool)
+            gx = sigma * gradient * free
             s, y, _ = self.pairs[-1]
             gamma = (s * y).sum() / (metric * y * y).sum()
-            d = self._apply(gx, len(self.pairs), gamma, metric)
+            d = self._apply(gx, len(self.pairs), gamma, metric) * free
             gd, gdg = (gx * d).sum(), (metric * gx * gx).sum()
-            ddd = (d[mask.repeat(2, 0)] ** 2 / metric[mask.repeat(2, 0)]).sum()
-            raw_descent = (raw * sigma * d * mask).sum()
+            ddd = (d[free_set] ** 2 / metric[free_set]).sum()
+            raw_descent = (raw * sigma * d * free).sum()
             report.update(pairs_used=len(self.pairs), gamma=gamma,
-                          descent=gd / np.sqrt(gdg * ddd), raw_descent=raw_descent)
+                          descent=gd / np.sqrt(gdg * ddd), raw_descent=raw_descent,
+                          blocked_entries=int(np.broadcast_to(mask, base.shape).sum()
+                                              - free_set.sum()))
             if gd > 1e-8 * np.sqrt(gdg * ddd) and raw_descent > 0:
-                ratio = max(np.abs(sigma[c] * d[c])[self.mask].max() / model_max[c]
+                ratio = max(np.abs(sigma[c] * d[c])[free_set[c]].max() / model_max[c]
                             for c in range(2))
                 report.update(action=LBFGS, kappa=1.0 / ratio)
-                out = f32(sigma * report["kappa"] * d * mask)
+                out = f32(sigma * report["kappa"] * d * free)
             else:
                 report["action"] = SD_FALLBACK
                 self.pairs = []
-        self.previous = (base.copy(), gradient.copy())
+        self.previous = (base.copy(), pair_gradient.copy())
         return out, report
 
 
@@ -118,12 +126,16 @@ def launch(harness: Path, directory: Path, mask, calls, *, memory=3, ranks=1):
     for call in calls:
         flags = (1 if call.get("begin") else 0) | (2 if call.get("no_step") else 0) \
             | (4 if call.get("precond") is not None else 0) \
-            | (8 if call.get("zero_memory") else 0) | (16 if call.get("local") else 0)
+            | (8 if call.get("zero_memory") else 0) | (16 if call.get("local") else 0) \
+            | (32 if call.get("blocked") is not None else 0) \
+            | (64 if call.get("raw_pairs") else 0)
         payload += struct.pack("=i2d", flags, *call["model_max"])
         for name in ("base", "gradient", "raw", "step_in"):
             payload += np.asarray(call[name], dtype="=f4").tobytes()
         if call.get("precond") is not None:
             payload += np.asarray(call["precond"], dtype="=f4").tobytes()
+        if call.get("blocked") is not None:
+            payload += np.asarray(call["blocked"], dtype="=f4").tobytes()
     case = directory / "case.bin"
     case.write_bytes(payload)
     launcher = shutil.which("mpiexec") or shutil.which("mpirun")
@@ -133,7 +145,7 @@ def launch(harness: Path, directory: Path, mask, calls, *, memory=3, ranks=1):
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
     assert run.returncode == 0, run.stdout
     nx = NX // ranks
-    record = struct.Struct(f"=5i7d{2 * NY * nx}f")
+    record = struct.Struct(f"=5i7dq{2 * NY * nx}f")
     results = []
     per_rank = [(directory / f"out.{rank}").read_bytes() for rank in range(ranks)]
     assert all(len(data) == record.size * len(calls) for data in per_rank)
@@ -141,14 +153,15 @@ def launch(harness: Path, directory: Path, mask, calls, *, memory=3, ranks=1):
         slabs, heads = [], []
         for data in per_rank:
             values = record.unpack_from(data, index * record.size)
-            heads.append(values[:12])
-            slabs.append(np.array(values[12:], dtype=np.float64).reshape(2, NY, nx))
+            heads.append(values[:13])
+            slabs.append(np.array(values[13:], dtype=np.float64).reshape(2, NY, nx))
         assert all(head == heads[0] for head in heads), "reports differ between ranks"
         head = heads[0]
         results.append(dict(
             begin_status=head[0], step_status=head[1], action=head[2], pair=head[3],
             pairs_used=head[4], curvature=head[5], gamma=head[6], descent=head[7],
             raw_descent=head[8], kappa=head[9], sigma=head[10:12],
+            blocked_entries=head[12],
             step=np.concatenate(slabs, axis=2)))
     return results
 
@@ -193,9 +206,10 @@ def check(results, calls, mask, memory):
             reference.begin(call["base"], local=bool(call.get("local")))
         want_step, want = reference.step(call["base"], call["gradient"], call["raw"],
                                          call.get("precond"), call["model_max"],
-                                         call["step_in"])
+                                         call["step_in"], blocked=call.get("blocked"),
+                                         raw_pairs=bool(call.get("raw_pairs")))
         assert got["step_status"] == 0
-        for key in ("action", "pair", "pairs_used"):
+        for key in ("action", "pair", "pairs_used", "blocked_entries"):
             assert got[key] == want[key], (key, got[key], want[key])
         for key in ("curvature", "gamma", "descent", "raw_descent", "kappa"):
             assert got[key] == pytest.approx(want[key], rel=SCALAR_TOLERANCE, abs=1e-300), key
@@ -205,6 +219,8 @@ def check(results, calls, mask, memory):
                 scale = np.abs(want_step[c]).max()
                 assert np.abs(got["step"][c] - want_step[c]).max() <= STEP_TOLERANCE * scale
                 assert np.all(got["step"][c][mask == 0] == 0.0)
+                if call.get("blocked") is not None:
+                    assert np.all(got["step"][c][call["blocked"][c] != 0] == 0.0)
             ratio = max(np.abs(got["step"][c]).max() / call["model_max"][c] for c in range(2))
             assert ratio == pytest.approx(1.0, rel=1e-6)
             assert (call["raw"] * got["step"] * mask).sum() > 0.0
@@ -371,3 +387,69 @@ def test_invalid_input_is_rejected_collectively(harness, tmp_path, ranks):
                        [dict(good, precond=precond), base_call], ranks=ranks)
         assert results[2]["action"] == clean[1]["action"] == LBFGS
         assert np.array_equal(results[2]["step"], clean[1]["step"])
+
+
+# ---------------------------------------------------------------- P-2b.3
+def bounded_sequence(raw_pairs=True, seed=11):
+    """Six iterations with a changing blocked set: cells are blocked, released
+    and blocked again; the pair gradient is the raw gradient (D2)."""
+    rng, gradient, model = problem()
+    mask = frame_mask()
+    local = np.random.default_rng(seed)
+    calls = []
+    for k in range(6):
+        base = model(k)
+        g = gradient(base)
+        raw = f32(g * (1.0 + 0.2 * local.uniform(size=g.shape)))  # raw != G
+        blocked = (local.uniform(size=g.shape) < 0.25).astype(np.float64) * mask
+        if k == 3:
+            blocked[:] = 0.0                                   # all released
+        calls.append(make_call(rng, base, g, raw=raw, begin=(k == 0),
+                               blocked=f32(blocked), raw_pairs=raw_pairs))
+    return mask, calls
+
+
+@pytest.mark.parametrize("raw_pairs", [True, False])
+def test_blocked_entries_match_projected_reference(harness, tmp_path, raw_pairs):
+    """q and r vanish on blocked entries (d = Z H Z g); a released cell takes
+    part again; with raw_pairs the pairs use the raw gradient."""
+    mask, calls = bounded_sequence(raw_pairs)
+    results = launch(harness, tmp_path, mask, calls)
+    actions = check(results, calls, mask, memory=3)
+    assert any(a[0] == LBFGS for a in actions)
+    assert any(r["blocked_entries"] > 0 for r in results)
+    assert results[3]["blocked_entries"] == 0
+
+
+def test_raw_pairs_change_the_memory(harness, tmp_path):
+    """The raw-gradient pairs differ from the G pairs (the flag is active)."""
+    mask, raw_calls = bounded_sequence(True)
+    _, g_calls = bounded_sequence(False)
+    a = launch(harness, tmp_path / "raw", mask, raw_calls)
+    b = launch(harness, tmp_path / "g", mask, g_calls)
+    assert any(x["curvature"] != y["curvature"] for x, y in zip(a, b))
+
+
+def test_no_blocked_cells_equal_the_p2_rule(harness, tmp_path):
+    """blocked all zero and raw_pairs off: bit for bit the P-2 direction."""
+    mask, calls = sequence(False)
+    zero = [dict(c, blocked=np.zeros_like(c["base"])) for c in calls]
+    a = launch(harness, tmp_path / "plain", mask, calls)
+    b = launch(harness, tmp_path / "zero", mask, zero)
+    for x, y in zip(a, b):
+        assert x["step"].tobytes() == y["step"].tobytes()
+        assert (x["action"], x["pair"], x["kappa"]) == (y["action"], y["pair"], y["kappa"])
+
+
+@pytest.mark.parametrize("ranks", [2, 4])
+def test_blocked_entries_are_decomposition_independent(harness, tmp_path, ranks):
+    mask, calls = bounded_sequence(True)
+    one = launch(harness, tmp_path / "one", mask, calls)
+    many = launch(harness, tmp_path / "many", mask, calls, ranks=ranks)
+    check(many, calls, mask, 3)
+    for x, y in zip(one, many):
+        assert (x["action"], x["pair"], x["pairs_used"], x["blocked_entries"]) == \
+               (y["action"], y["pair"], y["pairs_used"], y["blocked_entries"])
+        for c in range(2):
+            scale = np.abs(x["step"][c]).max()
+            assert np.abs(x["step"][c] - y["step"][c]).max() <= STEP_TOLERANCE * scale

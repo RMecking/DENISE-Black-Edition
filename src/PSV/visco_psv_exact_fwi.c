@@ -11,7 +11,8 @@ extern float RHOLOWERLIM, RHOUPPERLIM, QSLOWERLIM, QSUPPERLIM;
 extern float *FL, Q_APPROX_FMIN, Q_APPROX_FMAX, Q_APPROX_DF;
 extern char INV_MODELFILE[STRING_SIZE], JACOBIAN[STRING_SIZE];
 extern MPI_Comm SHOT_COMM;
-extern int OPT_BOUNDS;
+extern int OPT_BOUNDS, OPT_DIAG_OUT;
+extern float SRTRADIUS;
 
 
 enum { EXACT_VP, EXACT_VS, EXACT_RHO, EXACT_QP, EXACT_QS, EXACT_FIELDS };
@@ -228,6 +229,7 @@ double visco_psv_exact_active_step(
     long local_clamped=0,clamped=0;
     float **raw_active[EXACT_FIELDS];
     int valid_trials=0,moved_trials=0,descending_trials=0;
+    double update_share[3]={0.0,0.0,0.0};   /* P-2b diagnostics (D3) */
     int finite_local,finite_min,finite_max;
     char report_path[STRING_SIZE*2],prefix[STRING_SIZE*2];
     struct visco_psv_exact_direction_report p2;
@@ -419,6 +421,14 @@ double visco_psv_exact_active_step(
     if(forward_min!=forward_max)
         err(" Exact visco PSV trial-forward-count consensus failed. ");
 
+    if(p2_enabled && OPT_BOUNDS==1 && OPT_DIAG_OUT==1){
+        visco_psv_exact_direction_update_share(base,material,request,update_share);
+        if(MYID_SHOT==0)
+            printf("Exact PSV update energy: stage %d iteration %d |s|^2 %.9e source zone %.6f receiver zone %.6f\n",
+                   request->stage,request->iter,update_share[0],update_share[1],
+                   update_share[2]);
+    }
+
     snprintf(prefix,sizeof(prefix),"%s_stage_%d_it_%d",INV_MODELFILE,
              request->stage,request->iter);
     persist_model(prefix,material);
@@ -463,6 +473,22 @@ double visco_psv_exact_active_step(
                         p2.lbfgs_action,p2.lbfgs_pair,p2.lbfgs_pairs_used,
                         p2.lbfgs_curvature,p2.lbfgs_gamma,p2.lbfgs_descent,
                         p2.lbfgs_raw_descent,p2.lbfgs_kappa);
+            if(p2.lbfgs && OPT_BOUNDS==1)
+                fprintf(report,"  \"p2b_lbfgs_bounds\": {\"blocked_entries\": %ld, \"restarts\": %d},\n",
+                        p2.lbfgs_blocked_entries,p2.lbfgs_restarts);
+            if(p2.diagnostics){
+                int c;
+                fprintf(report,"  \"p2b_diagnostics\": {");
+                for(c=0;c<2;c++)
+                    fprintf(report,"\"%s\": {\"at_lower\": %ld, \"at_upper\": %ld, \"blocked_lower\": %ld, \"blocked_upper\": %ld, \"first_blocked_lower\": %ld, \"first_blocked_upper\": %ld, \"max_residence\": %d}, ",
+                            c?"vs":"vp",p2.at_bound[c][0],p2.at_bound[c][1],
+                            p2.blocked[c][0],p2.blocked[c][1],
+                            p2.first_blocked[c][0],p2.first_blocked[c][1],
+                            p2.max_residence[c]);
+                fprintf(report,"\"update_energy\": %.17g, \"source_zone_share\": %.17g, \"receiver_zone_share\": %.17g, \"zone_radius\": %.17g},\n",
+                        update_share[0],update_share[1],update_share[2],
+                        (double)SRTRADIUS);
+            }
         }
         fprintf(report,"  \"decision_consensus\": true,\n");
         fprintf(report,"  \"line_search_control_identical\": true,\n");

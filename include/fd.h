@@ -705,8 +705,23 @@ struct visco_psv_exact_direction_report {
    int lbfgs_action, lbfgs_pair, lbfgs_pairs_used;
    double lbfgs_curvature, lbfgs_gamma, lbfgs_descent, lbfgs_raw_descent;
    double lbfgs_kappa;
+   /* P-2b.3 (OPT_BOUNDS = 1): fallbacks so far, entries removed from q, r */
+   int lbfgs_restarts;
+   long lbfgs_blocked_entries;
+   /* P-2b diagnostics (OPT_BOUNDS = 1 and OPT_DIAG_OUT = 1), class 0 vp, 1 vs; side 0 lower,
+    * 1 upper.  first_blocked: smallest global cell index (gj-1)*NXG+gi-1 of
+    * a blocked cell, -1 if none.  residence: longest run of consecutive
+    * iterations a cell of the class has been at a bound in this stage. */
+   int diagnostics;
+   long at_bound[2][2], blocked[2][2], first_blocked[2][2];
+   int max_residence[2];
 };
 int visco_psv_exact_direction_enabled(void);
+/* P-2b diagnostics: squared norm of the executed vp/vs step and its shares
+ * within SRTRADIUS of a source and of a receiver (global, all ranks). */
+void visco_psv_exact_direction_update_share(float ***base,
+        const struct matPSV *material,
+        const struct visco_psv_exact_fwi_request *request, double share[3]);
 void visco_psv_exact_direction_check_config(void);
 void visco_psv_exact_direction_build(float ***gradient, float ***base,
         const int *active, float ***direction,

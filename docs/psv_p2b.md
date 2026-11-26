@@ -100,37 +100,54 @@ is evaluated and, on acceptance, stored.
   `tests/test_psv_p2b_bounds_rules.py` drives them through a C harness
   without wave propagation.
 
-## 4. L-BFGS with active bounds (`OPT_BOUNDS = 1`, `OPT_LBFGS = 1`, P-2b.3)
+## 4. Active bounds in the direction (`OPT_BOUNDS = 1`, P-2b.3)
 
-- **Blocked cells.** A cell is blocked if it lies at the lower bound with
-  g_raw > 0, or at the upper bound with g_raw < 0. A blocked cell is taken
-  out of the search direction for this iteration only, both for the
-  fallback and inside the two-loop recursion. When its gradient turns, it
-  is free again.
+- **Blocked cells.** A cell is blocked for a class (vp or vs) if its base
+  value lies at the lower bound (m ≤ low) with g_raw > 0, or at the upper
+  bound (m ≥ high) with g_raw < 0. The step is −α·p with p along the
+  gradient, so these are the cells the step would push out of the box. The
+  set is recomputed in every iteration from the base model and the raw
+  gradient. A cell whose gradient turns inward is free again.
+- **Fallback direction.** The blocked cells are set to zero in the field the
+  direction is built from (after the preconditioner); the class maximum
+  and the joint ratio of section 2 are taken over that field. A class in
+  which every cell with a non-zero field is blocked gets no step. If no
+  class has a step, the run stops with "stationary under the bounds". This
+  holds with and without L-BFGS.
+- **L-BFGS (`OPT_LBFGS = 1`).** With Z the projection onto the free
+  entries, the direction is d = Z·H·Z·g_x: q = 0 on blocked entries
+  before the two-loop recursion, r = 0 after it. The descent tests and
+  κ use the free entries only. The unit takes the blocked fields as
+  `blocked[]` in its request; NULL keeps the P-2 behaviour.
 - **Curvature pairs.** They are formed in the scaled space from the
-  executed step and the raw gradient:
-  - s_k = S⁻¹(m_{k+1} − m_k)
-  - y_k = S(g_raw,k+1 − g_raw,k)
+  executed step and the raw gradient (`raw_pairs`):
+  - s_k = S⁻¹(m_{k+1} − m_k), m_{k+1} being the stored projected trial;
+  - y_k = S(g_raw,k+1 − g_raw,k).
 
   The taper and the preconditioner act only on the input of the recursion
   and on the start metric H₀ = γ·P, not on y_k. Pairs with too little
   positive curvature are discarded.
 - **Memory (D2 (ii)).** Pairs are kept when the set of blocked cells
-  changes. The memory is cleared only on a fallback. Fallback: if the
-  direction, after removing the blocked cells, is not a descent direction
-  for the raw gradient, the fallback direction of section 2 (diagonal
-  scaling, blocked cells removed) is used. The number of restarts is
-  reported.
+  changes. The memory is cleared only by the descent-guard fallback; the
+  fallback direction is then the one above. The number of fallbacks in the
+  stage and the number of blocked entries are reported (stdout line
+  "Exact PSV L-BFGS bounds", lifecycle `p2b_lbfgs_bounds`).
 
 ## 5. Diagnostics (D3)
 
-Every iteration with `OPT_BOUNDS = 1` reports in the lifecycle report:
+With `OPT_BOUNDS = 1` and `OPT_DIAG_OUT = 1`, each iteration reports on
+stdout ("Exact PSV bounds", "Exact PSV update energy") and in the lifecycle
+report (`p2b_diagnostics`):
 
-- the number of cells at the bounds and of blocked cells, per class and
-  bound, with the first cells;
-- the share of the update energy ‖s‖² in the source zone (cells within
-  `SRTRADIUS` of a source) and in the receiver zone (cells within
-  `SRTRADIUS` of a receiver);
-- the longest residence of a cell at a bound, in iterations.
+- per class and bound: the number of cells at the bound and of blocked
+  cells, and the first blocked cell as the global index
+  (gj − 1)·NXG + (gi − 1), or −1;
+- the longest residence of a cell at a bound: consecutive iterations of
+  the stage in which the base value of the cell lay at a bound;
+- the update energy ‖s‖² = Σ (Δvp² + Δvs²) of the executed step and its
+  shares in the source zone and the receiver zone. A zone holds the cells
+  at a distance below `SRTRADIUS` from a source (`srcpos`) or from a
+  receiver grid point (`recpos`·DH); with `SRTRADIUS` = 0 both are empty.
 
-There is no receiver taper.
+With `OPT_BOUNDS = 0` none of this is computed and every output of the
+program stays byte-identical. There is no receiver taper.

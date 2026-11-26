@@ -7,6 +7,7 @@ the implementation.
 from __future__ import annotations
 import json
 import math
+import re
 import numpy as np
 import pytest
 from tests.physics.test_visco_psv_physical_gradient_oracle import PHYSICAL_FIELDS
@@ -116,3 +117,238 @@ def test_reported_misfit_is_the_misfit_of_the_stored_model(experiment, projected
     _, restart = e["active"]("bounds_restart", records=dict(PRECONDITIONED, OPT_BOUNDS=1),
                              parameters={name: value}, model=stored)
     assert restart["lifecycle"]["base_objective"] == result["lifecycle"]["accepted_objective"]
+
+
+# ---------------------------------------------------------------- P-2b.3
+from tests.physics.test_psv_p2_search_direction import (  # noqa: E402,F401
+    QUASI_NEWTON, DIAGNOSTICS, base_model, cuda_denise_binary, grid, lbfgs_log,
+    scaled_reference,
+)
+from tests.test_psv_p2_lbfgs import Reference, LBFGS  # noqa: E402
+
+BOUNDED_LBFGS = dict(QUASI_NEWTON, OPT_BOUNDS=1)
+BOUNDS_LINE = re.compile(
+    r"Exact PSV bounds: stage (\d+) iteration (\d+) at bound vp (\d+)/(\d+) vs (\d+)/(\d+) "
+    r"blocked vp (\d+)/(\d+) vs (\d+)/(\d+) residence vp (\d+) vs (\d+)")
+ENTRIES_LINE = re.compile(
+    r"Exact PSV L-BFGS bounds: stage (\d+) iteration (\d+) blocked entries (\d+) restarts (\d+)")
+
+
+def deck(case):
+    """name = value records of the written parameter file."""
+    values = {}
+    for line in (case / "denise.inp").read_text().splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            name, value = line.split("=", 1)
+            values[name.strip()] = value.strip()
+    return values
+
+
+def limits(case):
+    d = deck(case)
+    return {f: (float(f32(float(d[lo]))), float(f32(float(d[hi]))))
+            for f, (lo, hi) in LIMIT_NAMES.items()}
+
+
+def blocked_cells(base, raw, low, high, mask):
+    """D2 rule, written from docs/psv_p2b.md 4: at the lower bound with
+    g_raw > 0 or at the upper bound with g_raw < 0."""
+    base, raw = np.asarray(base), np.asarray(raw)
+    lower = mask & (base <= low) & (raw > 0.0)
+    upper = mask & (base >= high) & (raw < 0.0)
+    return lower, upper, mask & (base <= low), mask & (base >= high)
+
+
+@pytest.fixture(scope="module")
+def bounded_lbfgs(experiment, projected):
+    side, name, value = projected["limit"]
+    return experiment["active"]("bounds_lbfgs", records=BOUNDED_LBFGS,
+                                parameters={"ITERMAX": 3, name: value},
+                                workflow=dict(PRO=0.0))
+
+
+def replay(case, config, iterations=3):
+    """Iteration by iteration through the recursive-BFGS reference with the
+    projection Z and raw-gradient pairs."""
+    mask_list = masked(config); mask = np.array(mask_list)
+    mask_grid = grid([float(m) for m in mask_list], config)
+    bound = limits(case)
+    reference = Reference(5, mask_grid); rows = []
+    for k in range(1, iterations + 1):
+        base = [np.array(v, dtype=np.float64) for v in base_model(case, config, k)]
+        raw = [np.array(diag(case, "grad", f, config, k), dtype=np.float64) for f in ACTIVE]
+        tapered = [np.array(diag(case, "tapered", f, config, k), dtype=np.float64) for f in ACTIVE]
+        p = np.array(diag(case, "precond", "all", config, k), dtype=np.float64)
+        cells = [blocked_cells(b, g, *bound[f], mask) for b, g, f in zip(base, raw, ACTIVE)]
+        blocked = [lower | upper for lower, upper, _, _ in cells]
+        field = [np.where(x, 0.0, f32_array(p * t)) for x, t in zip(blocked, tapered)]
+        fallback = [np.array(scaled_reference(list(q), list(b), mask_list)) for q, b in zip(field, base)]
+        model_max = [float(np.abs(b[mask]).max()) for b in base]
+        stack = lambda group: np.stack([grid(list(v), config) for v in group])
+        if k == 1:
+            reference.begin(stack(base))
+        want, report = reference.step(stack(base), stack(tapered), stack(raw), grid(list(p), config),
+                                      model_max, stack(fallback),
+                                      blocked=stack([x.astype(float) for x in blocked]),
+                                      raw_pairs=True)
+        got = stack([diag(case, "step", f, config, k) for f in ACTIVE])
+        rows.append(dict(want=want, got=got, report=report, fallback=stack(fallback),
+                         blocked=stack([x.astype(float) for x in blocked]), cells=cells))
+    return rows
+
+
+def f32_array(values):
+    return np.asarray(values, dtype=np.float32).astype(np.float64)
+
+
+def test_blocked_cells_are_removed_and_lbfgs_matches_reference(experiment, bounded_lbfgs):
+    """P-2b.3 at driver level: blocked cells carry no step, the fallback is
+    the class-max direction of the projected field, the L-BFGS direction is
+    Z H Z g with raw-gradient pairs; every iteration is a projected step."""
+    e = experiment; config = e["config"]
+    case, result = bounded_lbfgs
+    rows = replay(case, config)
+    assert any(r["blocked"].sum() > 0 for r in rows), "no blocked cell in three iterations"
+    entries = [dict(zip(("stage", "iter", "entries", "restarts"), map(int, m.groups())))
+               for m in ENTRIES_LINE.finditer(result["stdout"])]
+    for row in rows:
+        assert np.all(row["got"][row["blocked"] != 0] == 0.0)
+        if row["report"]["action"] == LBFGS:
+            for c in range(2):
+                scale = np.abs(row["want"][c]).max()
+                assert np.abs(row["got"][c] - row["want"][c]).max() <= 1e-6 * scale
+        else:
+            assert np.array_equal(row["got"], row["fallback"])
+    assert any(r["report"]["action"] == LBFGS for r in rows)
+    assert [x["entries"] for x in entries] == [r["report"]["blocked_entries"] for r in rows]
+    bound = limits(case)
+    for k in (1, 2, 3):
+        model = base_model(case, config, k + 1) if k < 3 else \
+            [result["model"][f] for f in ACTIVE]
+        for f, values in zip(ACTIVE, model):
+            low, high = bound[f]
+            assert min(values) >= low and max(values) <= high, (k, f)
+
+
+def test_bound_diagnostics_match_the_written_fields(experiment, bounded_lbfgs):
+    """D3: counts and location of the bound cells, residence and update
+    energy, recomputed from the base models, raw gradients and acquisition."""
+    e = experiment; config = e["config"]
+    case, result = bounded_lbfgs
+    rows = replay(case, config)
+    printed = [tuple(map(int, m.groups())) for m in BOUNDS_LINE.finditer(result["stdout"])]
+    assert [p[1] for p in printed] == [1, 2, 3]
+    mask = np.array(masked(config))
+    residence = {f: np.zeros(mask.shape, dtype=int) for f in ACTIVE}
+    for row, line in zip(rows, printed):
+        want = []
+        for f, (lower, upper, at_lower, at_upper) in zip(ACTIVE, row["cells"]):
+            residence[f] = np.where(at_lower | at_upper, residence[f] + 1, 0)
+            want.append((int(at_lower.sum()), int(at_upper.sum()),
+                         int(lower.sum()), int(upper.sum()), int(residence[f].max())))
+        assert line[2:6] == (want[0][0], want[0][1], want[1][0], want[1][1])
+        assert line[6:10] == (want[0][2], want[0][3], want[1][2], want[1][3])
+        assert line[10:12] == (want[0][4], want[1][4])
+    diagnostics = result["lifecycle"]["p2b_diagnostics"]
+    nx, ny = config.nx, config.ny
+    for f, (lower, upper, at_lower, at_upper) in zip(ACTIVE, rows[-1]["cells"]):
+        got = diagnostics[f]
+        assert (got["at_lower"], got["at_upper"], got["blocked_lower"], got["blocked_upper"]) == \
+            (int(at_lower.sum()), int(at_upper.sum()), int(lower.sum()), int(upper.sum()))
+        for name, cells in (("first_blocked_lower", lower), ("first_blocked_upper", upper)):
+            # file order n = (i-1)*ny + (j-1); report index (j-1)*nx + (i-1)
+            index = [(n % ny) * nx + n // ny for n in np.flatnonzero(cells)]
+            assert got[name] == (min(index) if index else -1), (f, name)
+        assert got["max_residence"] == int(residence[f].max())
+    # update energy of the last iteration
+    d = deck(case); dh = float(d["DH"]); radius = float(d["SRTRADIUS"])
+    sources = [tuple(map(float, line.split()))
+               for line in (case / "source.dat").read_text().splitlines()[1:] if line.strip()]
+    receivers = [tuple(map(float, line.split()))
+                 for line in (case / "receiver.dat").read_text().splitlines() if line.strip()]
+    base = base_model(case, config, 3)
+    energy = np.zeros(mask.shape)
+    for f, b in zip(ACTIVE, base):
+        energy += (np.array(result["model"][f], dtype=np.float64) - np.array(b, dtype=np.float64)) ** 2
+    n = np.arange(mask.size); gi = n // ny + 1; gj = n % ny + 1
+    x, y = dh * gi, dh * gj
+    near = lambda px, py: np.hypot(x - px, y - py) < radius
+    source = np.zeros(mask.shape, dtype=bool)
+    for s in sources:
+        source |= near(s[0], s[2])
+    receiver = np.zeros(mask.shape, dtype=bool)
+    for r in receivers:
+        receiver |= near(dh * math.floor(r[0] / dh + 0.5), dh * math.floor(r[1] / dh + 0.5))
+    total = math.fsum(energy)
+    assert diagnostics["update_energy"] == pytest.approx(total, rel=1e-12)
+    assert diagnostics["source_zone_share"] == pytest.approx(math.fsum(energy[source]) / total, rel=1e-12)
+    assert diagnostics["receiver_zone_share"] == pytest.approx(math.fsum(energy[receiver]) / total, rel=1e-12)
+    assert diagnostics["zone_radius"] == radius
+    bounds = result["lifecycle"]["p2b_lbfgs_bounds"]
+    assert bounds["restarts"] == sum(1 for r in rows if r["report"]["action"] == 2)
+
+
+@pytest.mark.parametrize("layout", [(2, 1), (1, 2), (2, 2)])
+def test_projected_search_is_bitwise_mpi_invariant(experiment, projected, layout):
+    """Projection, blocked cells and the class-max direction are cell-local:
+    the bounded fallback run is byte-identical on every layout."""
+    e = experiment; config = e["config"]
+    side, name, value = projected["limit"]
+    reference_case, reference = projected["bounded"]
+    case, result = e["active"](f"bounds_active_{layout[0]}_{layout[1]}", layout=layout,
+                               records=dict(PRECONDITIONED, OPT_BOUNDS=1),
+                               parameters={name: value})
+    for f in ACTIVE:
+        assert diag(case, "step", f, config).tobytes() == \
+            diag(reference_case, "step", f, config).tobytes(), f
+    for f in PHYSICAL_FIELDS:
+        assert result["model"][f].tobytes() == reference["model"][f].tobytes(), f
+    got = result["lifecycle"]["p2b_projected_line_search"]["trials"]
+    want = reference["lifecycle"]["p2b_projected_line_search"]["trials"]
+    assert [(t["changed_cells"], t["clamped_values"]) for t in got] == \
+        [(t["changed_cells"], t["clamped_values"]) for t in want]
+    for a, b in zip(got, want):
+        assert a["gts"] == pytest.approx(b["gts"], rel=1e-12)
+
+
+@pytest.mark.parametrize("layout", [(2, 1), (1, 2)])
+def test_bounded_lbfgs_mpi_within_tolerance(experiment, projected, bounded_lbfgs, layout):
+    e = experiment; config = e["config"]
+    side, name, value = projected["limit"]
+    reference_case, reference = bounded_lbfgs
+    case, result = e["active"](f"bounds_lbfgs_{layout[0]}_{layout[1]}", layout=layout,
+                               records=BOUNDED_LBFGS, parameters={"ITERMAX": 3, name: value},
+                               workflow=dict(PRO=0.0))
+    assert [(r["action"], r["pair"], r["pairs"]) for r in lbfgs_log(result["stdout"])] == \
+        [(r["action"], r["pair"], r["pairs"]) for r in lbfgs_log(reference["stdout"])]
+    assert BOUNDS_LINE.findall(result["stdout"]) == BOUNDS_LINE.findall(reference["stdout"])
+    for iteration in (1, 2, 3):
+        for f in ACTIVE:
+            got = diag(case, "step", f, config, iteration)
+            want = diag(reference_case, "step", f, config, iteration)
+            scale = max(abs(v) for v in want)
+            assert max(abs(a - b) for a, b in zip(got, want)) <= 1e-6 * scale, (iteration, f)
+
+
+@pytest.mark.optional_prerequisite
+def test_bounded_runs_cpu_cuda_bitwise(experiment, projected, bounded_lbfgs, cuda_denise_binary):
+    e = experiment; config = e["config"]
+    side, name, value = projected["limit"]
+    for label, records, parameters, workflow, (reference_case, reference), iterations in (
+            ("bounds_active_cuda", dict(PRECONDITIONED, OPT_BOUNDS=1), {name: value}, None,
+             projected["bounded"], 1),
+            ("bounds_lbfgs_cuda", BOUNDED_LBFGS, {"ITERMAX": 3, name: value}, dict(PRO=0.0),
+             bounded_lbfgs, 3)):
+        kwargs = dict(records=records, parameters=parameters)
+        if workflow:
+            kwargs["workflow"] = workflow
+        case, result = e["active"](label, backend="cuda", binary=cuda_denise_binary, **kwargs)
+        for iteration in range(1, iterations + 1):
+            for kind, names in DIAGNOSTICS:
+                for n in names:
+                    assert diag(case, kind, n, config, iteration).tobytes() == \
+                        diag(reference_case, kind, n, config, iteration).tobytes(), \
+                        (label, iteration, kind, n)
+        for f in PHYSICAL_FIELDS:
+            assert result["model"][f].tobytes() == reference["model"][f].tobytes(), (label, f)
+        assert result["misfit"] == reference["misfit"], label

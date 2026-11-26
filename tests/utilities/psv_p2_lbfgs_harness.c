@@ -6,13 +6,16 @@
  *   float mask[nyg*nxg]                       (row-major [j][i])
  *   per call: int flags (1: begin_stage first, 2: no step, 4: precond given,
  *                        8: begin_stage with memory 0,
- *                        16: begin_stage with local scaling, P-2b)
+ *                        16: begin_stage with local scaling, P-2b,
+ *                        32: blocked fields given, 64: raw pairs, P-2b.3)
  *             double model_max[2]
  *             float base[2], gradient[2], raw[2], step_in[2] (, precond)
+ *             (, blocked[2])
  * Output file <prefix>.<rank>:
  *   per call: int begin_status (or 999), int step_status (or 999),
  *             int action, pair, pairs_used; double curvature, gamma, descent,
- *             raw_descent, kappa, sigma[2]; float step[2][ny*nx] (local slab)
+ *             raw_descent, kappa, sigma[2]; long blocked_entries;
+ *             float step[2][ny*nx] (local slab)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,7 +52,7 @@ static void read_slab(FILE *in,float **local,int nxg,int nyg,int nx,int offset){
 
 int main(int argc,char **argv){
     int rank,size,header[5],nxg,nyg,memory,ncalls,nx,offset,call,c,i,j;
-    float **mask,**base[2],**gradient[2],**raw[2],**step[2],**precond;
+    float **mask,**base[2],**gradient[2],**raw[2],**step[2],**precond,**blocked[2];
     char name[4096];
     FILE *in,*out;
     MPI_Init(&argc,&argv);
@@ -64,7 +67,7 @@ int main(int argc,char **argv){
     mask=grid(nyg,nx); precond=grid(nyg,nx);
     for(c=0;c<2;c++){
         base[c]=grid(nyg,nx); gradient[c]=grid(nyg,nx);
-        raw[c]=grid(nyg,nx); step[c]=grid(nyg,nx);
+        raw[c]=grid(nyg,nx); step[c]=grid(nyg,nx); blocked[c]=grid(nyg,nx);
     }
     read_slab(in,mask,nxg,nyg,nx,offset);
     snprintf(name,sizeof(name),"%s.%d",argv[2],rank);
@@ -82,6 +85,7 @@ int main(int argc,char **argv){
         for(c=0;c<2;c++) read_slab(in,raw[c],nxg,nyg,nx,offset);
         for(c=0;c<2;c++) read_slab(in,step[c],nxg,nyg,nx,offset);
         if(flags&4) read_slab(in,precond,nxg,nyg,nx,offset);
+        if(flags&32) for(c=0;c<2;c++) read_slab(in,blocked[c],nxg,nyg,nx,offset);
         if(flags&1)
             begin_status=(flags&16)
                 ? visco_psv_exact_lbfgs_begin_stage_scaled(MPI_COMM_WORLD,nx,nyg,
@@ -97,7 +101,9 @@ int main(int argc,char **argv){
                 request.base[c]=base[c]; request.gradient[c]=gradient[c];
                 request.raw[c]=raw[c]; request.step[c]=step[c];
                 request.model_max[c]=model_max[c];
+                request.blocked[c]=(flags&32)?blocked[c]:NULL;
             }
+            request.raw_pairs=(flags&64)?1:0;
             step_status=visco_psv_exact_lbfgs_step(&request,&report);
         }
         ints[0]=report.action; ints[1]=report.pair; ints[2]=report.pairs_used;
@@ -109,6 +115,7 @@ int main(int argc,char **argv){
         fwrite(&step_status,sizeof(int),1,out);
         fwrite(ints,sizeof(int),3,out);
         fwrite(doubles,sizeof(double),7,out);
+        fwrite(&report.blocked_entries,sizeof(long),1,out);
         for(c=0;c<2;c++) for(j=1;j<=nyg;j++) for(i=1;i<=nx;i++)
             fwrite(&step[c][j][i],sizeof(float),1,out);
     }

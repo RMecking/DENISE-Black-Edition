@@ -4,6 +4,8 @@
  * the raw gradient fields are never modified. */
 #include "fd.h"
 #include "visco_psv_exact_lbfgs.h"
+#include "visco_psv_exact_bounds.h"
+#include <limits.h>
 
 extern int NX, NY, NXG, NYG, FW, POS[3], MYID_SHOT, ITERMAX, READREC;
 extern int INV_VP_ITER, INV_VS_ITER, INV_RHO_ITER, INV_QS_ITER;
@@ -14,6 +16,7 @@ extern float OPT_PRECOND_EPS, DH;
 extern int SWS_TAPER_GRAD_VERT, SWS_TAPER_GRAD_HOR, SWS_TAPER_GRAD_SOURCES;
 extern int SWS_TAPER_CIRCULAR_PER_SHOT, SWS_TAPER_FILE, SRTSHAPE, FILTSIZE;
 extern float SRTRADIUS;
+extern float VPLOWERLIM, VPUPPERLIM, VSLOWERLIM, VSUPPERLIM;
 extern char JACOBIAN[STRING_SIZE];
 extern MPI_Comm SHOT_COMM;
 
@@ -258,6 +261,13 @@ static void p2_build_precond(const struct acq *acq,int nsrc,int ntr_glob){
     }
 }
 
+/* P-2b.3: blocked cells of this iteration (vp, vs), 1.0f or 0.0f, and the
+ * residence counters of the diagnostics (cells x 2 classes). */
+static float **p2_blocked[2]={NULL,NULL};
+static int *p2_residence=NULL;
+static int p2_residence_stage=-1;
+static int p2_restarts=0;
+
 /* L-BFGS of contract 3.4 on the fallback direction already in direction[]. */
 static float **p2_mask_field=NULL;
 static int p2_lbfgs_stage=-1;
@@ -281,6 +291,7 @@ static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
                 OPT_LBFGS_M,stage_base,p2_mask_field,OPT_STEP_SCALING==3);
         if(status!=0) err(" Exact visco PSV FWI: L-BFGS stage start failed. ");
         p2_lbfgs_stage=request->stage;
+        p2_restarts=0;
     }
     memset(&step,0,sizeof(step));
     step.comm=SHOT_COMM; step.nx=NX; step.ny=NY;
@@ -293,9 +304,15 @@ static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
         step.raw[c]=gradient[k];
         step.model_max[c]=report->model_max[k];
         step.step[c]=direction[k];
+        step.blocked[c]=(OPT_BOUNDS==1)?p2_blocked[c]:NULL;
     }
+    step.raw_pairs=(OPT_BOUNDS==1);   /* D2: pairs from the raw gradient */
     status=visco_psv_exact_lbfgs_step(&step,&result);
     if(status!=0) err(" Exact visco PSV FWI: L-BFGS direction failed. ");
+    /* D2 (ii): the memory is cleared only by the descent-guard fallback */
+    if(result.action==VISCO_PSV_EXACT_LBFGS_SD_FALLBACK) p2_restarts++;
+    report->lbfgs_restarts=p2_restarts;
+    report->lbfgs_blocked_entries=result.blocked_entries;
     report->lbfgs=1;
     report->lbfgs_action=result.action;
     report->lbfgs_pair=result.pair;
@@ -311,6 +328,106 @@ static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
                pair_name[result.pair],result.pairs_used,result.curvature,
                result.gamma,result.descent,result.raw_descent,result.kappa,
                result.sigma[0],result.sigma[1]);
+    if(MYID_SHOT==0 && OPT_BOUNDS==1)
+        printf("Exact PSV L-BFGS bounds: stage %d iteration %d blocked entries %ld restarts %d\n",
+               request->stage,request->iter,result.blocked_entries,p2_restarts);
+}
+
+/* P-2b.3 / D3: blocked cells of this iteration from the base model and the
+ * raw gradient, and the bound diagnostics. */
+static void p2_bounds_scan(float ***gradient,float ***base,
+        const struct visco_psv_exact_fwi_request *request,
+        struct visco_psv_exact_direction_report *report){
+    static const float *low[2]={&VPLOWERLIM,&VSLOWERLIM};
+    static const float *high[2]={&VPUPPERLIM,&VSUPPERLIM};
+    long local[8],global[8],first[4],first_global[4];
+    int local_res[2]={0,0},c,i,j;
+    if(!p2_residence){
+        p2_residence=calloc((size_t)2*(size_t)NX*(size_t)NY,sizeof(int));
+        if(!p2_residence) err(" Exact visco PSV FWI: bound diagnostics allocation failed. ");
+    }
+    if(request->iter==1 || request->stage!=p2_residence_stage){
+        memset(p2_residence,0,(size_t)2*(size_t)NX*(size_t)NY*sizeof(int));
+        p2_residence_stage=request->stage;
+    }
+    for(c=0;c<8;c++) local[c]=0;
+    for(c=0;c<4;c++) first[c]=LONG_MAX;
+    for(c=0;c<2;c++){
+        int k=c?P2_VS:P2_VP;
+        if(!p2_blocked[c]) p2_blocked[c]=matrix(1,NY,1,NX);
+        for(j=1;j<=NY;j++) for(i=1;i<=NX;i++){
+            float m=base[k][j][i];
+            int *res=&p2_residence[(size_t)c*NX*NY+(size_t)(j-1)*NX+(i-1)];
+            int side,blocked;
+            long index;
+            p2_blocked[c][j][i]=0.0f;
+            if(p2_mask(j,i)==0.0f){ *res=0; continue; }
+            side=(m<=*low[c])?0:((m>=*high[c])?1:-1);
+            if(side<0){ *res=0; continue; }
+            (*res)++;
+            if(*res>local_res[c]) local_res[c]=*res;
+            local[c*4+side]++;
+            blocked=visco_psv_exact_bounds_blocked(m,*low[c],*high[c],gradient[k][j][i]);
+            if(!blocked) continue;
+            p2_blocked[c][j][i]=1.0f;
+            local[c*4+2+side]++;
+            index=(long)(j+POS[2]*NY-1)*(long)NXG+(long)(i+POS[1]*NX-1);
+            if(index<first[c*2+side]) first[c*2+side]=index;
+        }
+    }
+    MPI_Allreduce(local,global,8,MPI_LONG,MPI_SUM,SHOT_COMM);
+    MPI_Allreduce(first,first_global,4,MPI_LONG,MPI_MIN,SHOT_COMM);
+    MPI_Allreduce(local_res,report->max_residence,2,MPI_INT,MPI_MAX,SHOT_COMM);
+    report->diagnostics=(OPT_DIAG_OUT==1);
+    for(c=0;c<2;c++){
+        int side;
+        for(side=0;side<2;side++){
+            report->at_bound[c][side]=global[c*4+side];
+            report->blocked[c][side]=global[c*4+2+side];
+            report->first_blocked[c][side]=
+                first_global[c*2+side]==LONG_MAX?-1:first_global[c*2+side];
+        }
+    }
+    if(MYID_SHOT==0 && OPT_DIAG_OUT==1)
+        printf("Exact PSV bounds: stage %d iteration %d at bound vp %ld/%ld vs %ld/%ld blocked vp %ld/%ld vs %ld/%ld residence vp %d vs %d\n",
+               request->stage,request->iter,
+               report->at_bound[0][0],report->at_bound[0][1],
+               report->at_bound[1][0],report->at_bound[1][1],
+               report->blocked[0][0],report->blocked[0][1],
+               report->blocked[1][0],report->blocked[1][1],
+               report->max_residence[0],report->max_residence[1]);
+}
+
+static int p2_near(int gi,int gj,double x,double y){
+    double dx=(double)DH*(double)gi-x,dy=(double)DH*(double)gj-y;
+    return SRTRADIUS>0.0f && sqrt(dx*dx+dy*dy)<(double)SRTRADIUS;
+}
+
+void visco_psv_exact_direction_update_share(float ***base,
+        const struct matPSV *material,
+        const struct visco_psv_exact_fwi_request *request,double share[3]){
+    const struct acq *acq=request->acquisition;
+    double local[3]={0.0,0.0,0.0},global[3];
+    int i,j,s;
+    for(j=1;j<=NY;j++) for(i=1;i<=NX;i++){
+        int gi=i+POS[1]*NX,gj=j+POS[2]*NY,source=0,receiver=0;
+        double dvp=(double)material->ppi[j][i]-(double)base[P2_VP][j][i];
+        double dvs=(double)material->pu[j][i]-(double)base[P2_VS][j][i];
+        double e=dvp*dvp+dvs*dvs;
+        if(e==0.0) continue;
+        local[0]+=e;
+        for(s=1;s<=request->nsrc && !source;s++)
+            source=p2_near(gi,gj,(double)acq->srcpos[1][s],(double)acq->srcpos[2][s]);
+        for(s=1;s<=request->ntr_glob && !receiver;s++)
+            receiver=p2_near(gi,gj,(double)DH*(double)acq->recpos[1][s],
+                             (double)DH*(double)acq->recpos[2][s]);
+        if(source) local[1]+=e;
+        if(receiver) local[2]+=e;
+    }
+    MPI_Allreduce(local,global,3,MPI_DOUBLE,MPI_SUM,SHOT_COMM);
+    share[0]=global[0];
+    share[1]=global[0]>0.0?global[1]/global[0]:0.0;
+    share[2]=global[0]>0.0?global[2]/global[0]:0.0;
 }
 
 /* OPT_STEP_SCALING = 3: model m_s at the start of the stage (vp, vs). */
@@ -356,17 +473,25 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         }
         p2_stage_model_stage=stage;
     }
+    if(OPT_BOUNDS==1) p2_bounds_scan(gradient,base,request,report);
     if(OPT_PRECOND==2){
         if(!p2_energy) err(" Exact visco PSV FWI: source energy is missing. ");
         p2_energy_end_shot();
         p2_build_precond(request->acquisition,request->nsrc,request->ntr_glob);
-        work=matrix(1,NY,1,NX);
     }
+    if(OPT_PRECOND==2 || OPT_BOUNDS==1) work=matrix(1,NY,1,NX);
     for(k=0;k<P2_FIELDS;k++){
         float **q=(P2_TAPER)?p2_tapered[k]:gradient[k];
         if(active[k] && OPT_PRECOND==2){
             for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
                 work[j][i]=(float)((double)p2_precond[j][i]*(double)q[j][i]);
+            q=work;
+        }
+        if(active[k] && OPT_BOUNDS==1){
+            /* P-2b.3: blocked cells are removed from the direction (D2) */
+            float **blocked=p2_blocked[k==P2_VS?1:0];
+            for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
+                work[j][i]=(blocked[j][i]!=0.0f)?0.0f:q[j][i];
             q=work;
         }
         if(!active[k]){
@@ -375,6 +500,12 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         }
         report->field_max[k]=p2_masked_max(q);
         report->model_max[k]=p2_masked_max(base[k]);
+        if(OPT_BOUNDS==1 && report->field_max[k]==0.0 &&
+           report->blocked[k==P2_VS?1:0][0]+report->blocked[k==P2_VS?1:0][1]>0){
+            /* every non-zero cell of the class is blocked: no step in it */
+            for(j=1;j<=NY;j++) for(i=1;i<=NX;i++) direction[k][j][i]=0.0f;
+            continue;
+        }
         if(!(report->field_max[k]>0.0) || !isfinite(report->field_max[k]) ||
            !(report->model_max[k]>0.0) || !isfinite(report->model_max[k]))
             err(" Exact visco PSV FWI: masked search-direction or model maximum is zero or non-finite. ");
@@ -402,6 +533,8 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
          * (the kappa rule of L-BFGS); not a cell-wise relative bound */
         double ratio=0.0;
         MPI_Allreduce(&local_ratio,&ratio,1,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
+        if(OPT_BOUNDS==1 && ratio==0.0)
+            err(" Exact visco PSV FWI: stationary under the bounds (every cell with a non-zero direction is blocked). ");
         if(!(ratio>0.0) || !isfinite(ratio))
             err(" Exact visco PSV FWI: joint search direction is zero or non-finite. ");
         for(k=0;k<P2_FIELDS;k++) if(active[k])
@@ -428,6 +561,8 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         }
     }
     if(work) free_matrix(work,1,NY,1,NX);
+    if(OPT_BOUNDS==1 && report->gp==0.0)
+        err(" Exact visco PSV FWI: stationary under the bounds (every cell with a non-zero direction is blocked). ");
     if(!(report->gp>0.0) || !isfinite(report->gp))
         err(" Exact visco PSV FWI: search direction is not a descent direction for the raw gradient (g.p <= 0). ");
 }

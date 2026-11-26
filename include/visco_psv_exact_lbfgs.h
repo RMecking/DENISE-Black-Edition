@@ -24,6 +24,10 @@ struct visco_psv_exact_lbfgs_request {
    float **precond;                                   /* P > 0, or NULL: 1 */
    double model_max[VISCO_PSV_EXACT_LBFGS_CLASSES];   /* masked max |m_c| */
    float **step[VISCO_PSV_EXACT_LBFGS_CLASSES];       /* in: fallback; out */
+   /* P-2b.3 (OPT_BOUNDS = 1); both zero/NULL keep the P-2 behaviour */
+   float **blocked[VISCO_PSV_EXACT_LBFGS_CLASSES];    /* 1.0f: cell blocked
+                                                          this iteration; or NULL */
+   int raw_pairs;                                     /* y from raw, not G */
 };
 
 struct visco_psv_exact_lbfgs_report {
@@ -34,6 +38,7 @@ struct visco_psv_exact_lbfgs_report {
    double raw_descent;   /* sum raw gradient * sigma * d, must be > 0 */
    double kappa;         /* output scaling; 1/kappa is the natural step */
    double sigma[VISCO_PSV_EXACT_LBFGS_CLASSES];
+   long blocked_entries; /* P-2b.3: entries removed from q and r */
 };
 
 int visco_psv_exact_lbfgs_begin_stage(MPI_Comm comm, int nx, int ny, int memory,
