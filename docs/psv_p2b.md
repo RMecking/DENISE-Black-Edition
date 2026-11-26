@@ -82,12 +82,23 @@ is evaluated and, on acceptance, stored.
   example vp/vs) is introduced.
 - **Acceptance.** A trial is accepted if g_rawᵀs < 0 and
   J(m_trial) ≤ J(m_k) + c₁ · g_rawᵀs, with c₁ = 10⁻⁴ (constant).
-- **A trial that changes nothing** (s = 0) is not a step. No forward run is
-  made for it.
+- **Trials without a forward run.** A trial that changes nothing (s = 0) is
+  not a step. A trial with g_rawᵀs ≥ 0 (or not finite) does not descend.
+  Neither is evaluated; the search halves α and continues.
 - **Stops.** The three reasons are reported separately:
-  - "stationary under the bounds": every trial had s = 0;
-  - "no descent direction": g_rawᵀs ≥ 0 at the first trial with s ≠ 0;
+  - "stationary under the bounds": every valid trial had s = 0;
+  - "no descent direction": g_rawᵀs ≥ 0 for every valid trial with s ≠ 0;
   - "no trial satisfied the Armijo condition".
+
+  If no trial is valid at all, the base message is kept.
+- **Report.** The lifecycle JSON gets `p2b_projected_line_search` with
+  `armijo_c1` and, per trial, the global g_rawᵀs, the number of changed
+  cells and the number of clamped values. g_raw is the raw gradient of the
+  active classes; the sums are reduced over the shot communicator.
+- **Unit.** The rules (projection, trial outcome, Armijo, stop reason,
+  blocked cell) are pure functions in `src/PSV/visco_psv_exact_bounds.c`.
+  `tests/test_psv_p2b_bounds_rules.py` drives them through a C harness
+  without wave propagation.
 
 ## 4. L-BFGS with active bounds (`OPT_BOUNDS = 1`, `OPT_LBFGS = 1`, P-2b.3)
 
