@@ -205,7 +205,7 @@ def test_masked_maximum_scaling_matches_closed_form(experiment):
         base = _read_floats(case / "model" / f"current.{f}", config.cell_count)
         assert result["model"][f].tobytes() == base.tobytes(), f
     assert gp > 0.0
-    assert lifecycle["p2_gp"] == pytest.approx(gp, rel=1e-12)
+    assert lifecycle["p2_gp"] == pytest.approx(gp, rel=1e-12, abs=0)
     assert lifecycle["accepted_objective"] < lifecycle["base_objective"]
     assert lifecycle["base_objective"] == off["lifecycle"]["base_objective"]
     assert isinstance(lifecycle["p2_first_trial_accepted"], bool)
@@ -321,7 +321,7 @@ def test_source_taper_is_a_separate_per_shot_sum(experiment, operators):
         assert list(step) == scaled_reference(tapered, base, mask), f
         gp += math.fsum(g * s for g, s in zip(result["raw"][f], step))
     lifecycle = result["lifecycle"]
-    assert gp > 0.0 and lifecycle["p2_gp"] == pytest.approx(gp, rel=1e-12)
+    assert gp > 0.0 and lifecycle["p2_gp"] == pytest.approx(gp, rel=1e-12, abs=0)
     assert lifecycle["accepted_objective"] < lifecycle["base_objective"]
     assert lifecycle["base_objective"] == off["lifecycle"]["base_objective"]
 
@@ -364,7 +364,7 @@ def test_illumination_preconditioner_matches_closed_form(experiment, operators):
         assert list(step) == scaled_reference(q, base, mask), f
         gp += math.fsum(g * s for g, s in zip(result["raw"][f], step))
     lifecycle = result["lifecycle"]
-    assert gp > 0.0 and lifecycle["p2_gp"] == pytest.approx(gp, rel=1e-12)
+    assert gp > 0.0 and lifecycle["p2_gp"] == pytest.approx(gp, rel=1e-12, abs=0)
     assert lifecycle["accepted_objective"] < lifecycle["base_objective"]
 
 
@@ -394,7 +394,7 @@ def test_joint_local_direction_matches_closed_form(experiment, operators):
     for f in PHYSICAL_FIELDS:
         assert result["raw"][f].tobytes() == off["raw"][f].tobytes(), f
     lifecycle = result["lifecycle"]
-    assert gp > 0.0 and lifecycle["p2_gp"] == pytest.approx(gp, rel=1e-12)
+    assert gp > 0.0 and lifecycle["p2_gp"] == pytest.approx(gp, rel=1e-12, abs=0)
     assert lifecycle["accepted_objective"] < lifecycle["base_objective"]
 
 
@@ -539,8 +539,8 @@ def test_lbfgs_driver_matches_reference(experiment, operators, quasi_newton):
             scale = np.abs(row["want"][c]).max()
             assert np.abs(row["got"][c] - row["want"][c]).max() <= 1e-6 * scale
         for name in ("curvature", "gamma", "descent", "kappa"):
-            assert printed[name] == pytest.approx(report[name], rel=2e-6), name
-        assert printed["raw"] == pytest.approx(report["raw_descent"], rel=2e-6)
+            assert printed[name] == pytest.approx(report[name], rel=2e-6, abs=0), name
+        assert printed["raw"] == pytest.approx(report["raw_descent"], rel=2e-6, abs=0)
         assert printed["raw"] > 0.0
         # the quasi-Newton direction differs from the fallback direction
         assert not np.array_equal(row["got"], row["fallback"])

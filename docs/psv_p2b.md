@@ -1,6 +1,7 @@
 # PSV-P-2b: joint scaling and bound handling of the exact visco-PSV FWI
 
-Status: implementation of stage 1 of the P-2b task packet (2026-11-26).
+Status: implementation of stage 1 of the P-2b task packet (2026-11-26),
+with the corrections of the review of 2026-11-27.
 Base: `modernization` `c76ce8ba`. This document supersedes the parameter
 section (4) and parts of the rejection section (5) of
 `docs/psv_p2_search_direction.md`. Everything else in that contract stays
@@ -50,6 +51,20 @@ end the run.
 
   The tested combinations of P-2 apply unchanged, with 74 in place of
   `OPT_TAPER_SRC`.
+- **Rejections on other paths.** The exact visco-SH FWI rejects
+  `OPT_BOUNDS` ≠ 0 (and, as before, 74 and `OPT_STEP_SCALING` = 3). The
+  legacy per-shot taper (74 outside the exact visco-PSV path) rejects
+  `SRTSHAPE` = 3; its message names the two paths where sin² exists.
+- **Same records, different taper rules (SH and PSV).** The exact visco-SH
+  FWI also uses `SRTSHAPE` = 3, `SRTRADIUS` and `FILTSIZE`, with the same
+  formula T = sin²(πr/2R), T = 0 within ±`FILTSIZE` and the same source
+  cell. It switches the taper with record 73, takes the minimum over the
+  shots, keeps cells with T = 0 fixed (a mask) and applies T as a metric
+  factor. The PSV path switches it with record 74, applies it per shot
+  before the sum, and T = 0 only sets the direction field to zero; there
+  is no mask, and with L-BFGS H can still move a source cell. Each path
+  rejects the other's switch, but the same parameter file does not mean
+  the same in both.
 
 ## 2. Joint scaling (`OPT_STEP_SCALING = 3`, P-2b.1)
 
@@ -114,6 +129,15 @@ is evaluated and, on acceptance, stored.
   which every cell with a non-zero field is blocked gets no step. If no
   class has a step, the run stops with "stationary under the bounds". This
   holds with and without L-BFGS.
+- **Two fields.** The blocking rule uses the sign of the raw gradient; the
+  direction is built from the tapered and preconditioned field. In the
+  taper zones the two signs can differ. A free cell at a bound can then
+  point outward; the projection gives s = 0 there (it counts as clamped),
+  so the blocked count underestimates the cells that actually stay put.
+- **Normalisation over the free cells.** The class maximum and the joint
+  factor are taken after the blocked cells are removed. If the former
+  maximum sat in a blocked cell, the step of the free cells is larger at
+  the same `EPS_SCALE`; this matters when runs are compared.
 - **L-BFGS (`OPT_LBFGS = 1`).** With Z the projection onto the free
   entries, the direction is d = Z·H·Z·g_x: q = 0 on blocked entries
   before the two-loop recursion, r = 0 after it. The descent tests and
@@ -131,7 +155,16 @@ is evaluated and, on acceptance, stored.
   changes. The memory is cleared only by the descent-guard fallback; the
   fallback direction is then the one above. The number of fallbacks in the
   stage and the number of blocked entries are reported (stdout line
-  "Exact PSV L-BFGS bounds", lifecycle `p2b_lbfgs_bounds`).
+  "Exact PSV L-BFGS bounds", lifecycle `p2b_lbfgs_bounds`). The blocked
+  entries are counted in the recursion only, so the line shows 0 in an
+  iteration without pairs; the diagnostics of section 5 count the cells.
+- **MPI and CUDA.** The projected search without L-BFGS is byte-identical
+  on every layout (cell-local operations and maxima). With L-BFGS the
+  tests allow 1e-6 of the field maximum between layouts, a margin for a
+  changed summation order of the inner products. Measured on the test
+  grid (3 iterations, 2×1 and 1×2 against 1×1, and CUDA against CPU) the
+  difference is 0; bitwise equality is not guaranteed on larger grids. The
+  margin is not widened.
 
 ## 5. Diagnostics (D3)
 
