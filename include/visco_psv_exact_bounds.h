@@ -6,6 +6,15 @@
 
 #define VISCO_PSV_EXACT_BOUNDS_C1 1.0e-4      /* Armijo constant (D1) */
 
+/* H-1 (Owner decision 2026-11-27): a projected trial is admissible only if
+ * every cell has vp > 0, vs > 0 and vp/vs > 2/sqrt(3) (about 1.155), that is
+ * K = rho (vp^2 - 4/3 vs^2) > 0.  The bound is held as the square of the
+ * ratio, (vp/vs)^2 > NUM/DEN = 4/3, and evaluated as DEN vp^2 > NUM vs^2 in
+ * double from the stored FP32 values; this is exact (no rounding).  This is
+ * the only place of the threshold. */
+#define VISCO_PSV_EXACT_BOUNDS_VPVS_SQ_NUM 4.0
+#define VISCO_PSV_EXACT_BOUNDS_VPVS_SQ_DEN 3.0
+
 enum { VISCO_PSV_EXACT_BOUNDS_NO_STEP = 0,        /* s = 0: not evaluated */
        VISCO_PSV_EXACT_BOUNDS_NOT_DESCENDING = 1, /* g_raw.s >= 0 */
        VISCO_PSV_EXACT_BOUNDS_EVALUATE = 2 };
@@ -31,5 +40,8 @@ int visco_psv_exact_bounds_failure(int valid_trials, int moved_trials,
  * with p along g), or at the upper bound with g < 0. */
 int visco_psv_exact_bounds_blocked(float value, float low, float high,
                                    float gradient);
+/* H-1: 1 if the FP32 cell values satisfy vp > 0, vs > 0 and
+ * vp/vs > 2/sqrt(3) (strict); NaN and infinity are not admissible. */
+int visco_psv_exact_bounds_admissible(float vp, float vs);
 
 #endif

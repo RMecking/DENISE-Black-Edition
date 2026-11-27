@@ -7,14 +7,17 @@ the implementation.
 from __future__ import annotations
 import json
 import math
+import os
 import re
+from pathlib import Path
 import numpy as np
 import pytest
 from tests.physics.test_visco_psv_physical_gradient_oracle import PHYSICAL_FIELDS
 from tests.physics.test_visco_psv_distributed_gradient import _read_floats
 from tests.physics.test_psv_p2_search_direction import (  # noqa: F401  (fixtures)
-    ACTIVE, PRECONDITIONED, diag, experiment, f32, masked,
+    ACTIVE, PRECONDITIONED, diag, experiment, f32, make_case, masked,
 )
+from tests.utilities.runner import run_denise, result_summary
 
 pytestmark = pytest.mark.integration
 C1 = 1.0e-4
@@ -80,6 +83,8 @@ def test_wide_bounds_equal_the_base_rule(experiment, projected):
         assert free["model"][f].tobytes() == plain["model"][f].tobytes(), f
         assert free["raw"][f].tobytes() == plain["raw"][f].tobytes(), f
     assert "p2b_projected_line_search" not in plain["lifecycle"]
+    assert "Exact PSV vp/vs check" not in plain["stdout"]          # H-1 off with OPT_BOUNDS = 0
+    assert free["lifecycle"]["p2b_projected_line_search"]["vpvs_rejected_trials"] == 0
     base, _, model, raw = arrays(case, config, free)
     accepted = check_executed_step(free, base, model, raw)
     assert accepted["clamped_values"] == 0
@@ -452,3 +457,115 @@ def test_joint_local_lbfgs_with_bounds_matches_reference(experiment, joint_bound
                 assert np.abs(row["got"][c] - row["want"][c]).max() <= 1e-6 * scale, (k, c)
         else:
             assert np.array_equal(row["got"], row["fallback"]), k
+
+
+# --- H-1 (Owner decision 2026-11-27): vp > 0, vs > 0, vp/vs > 2/sqrt(3) ---
+# The reference evaluates the condition exactly, as 3 vp^2 > 4 vs^2 on the
+# FP32 trial values (their squares are exact in double).
+
+def violates(vp, vs):
+    vp = np.asarray(vp, dtype=np.float64); vs = np.asarray(vs, dtype=np.float64)
+    return ~((vp > 0.0) & (vs > 0.0) & (3.0 * vp * vp > 4.0 * vs * vs))
+
+
+def projected_trial(base, step, alpha, config):
+    limits = {"vp": (config_limit(config, "VPLOWERLIM"), config_limit(config, "VPUPPERLIM")),
+              "vs": (config_limit(config, "VSLOWERLIM"), config_limit(config, "VSUPPERLIM"))}
+    return {f: np.clip(base[f] - alpha * step[f], *limits[f]).astype(np.float32).astype(np.float64)
+            for f in ACTIVE}
+
+
+def config_limit(config, name):
+    # bounds of the PSV test deck (tests/cases/homogeneous_psv.py)
+    return dict(VPLOWERLIM=0.0, VPUPPERLIM=5000.0, VSLOWERLIM=0.0, VSUPPERLIM=4000.0)[name]
+
+
+def near_limit_model(e, ratio):
+    """Start model with vs = vp / ratio in every cell (FP32)."""
+    model = {f: list(v) for f, v in e["model"].items()}
+    model["vs"] = [float(f32(vp / ratio)) for vp in model["vp"]]
+    assert not violates(model["vp"], model["vs"]).any()
+    return model
+
+
+def test_vpvs_violation_invalidates_the_trial(experiment):
+    """A projected trial with a cell at vp/vs <= 2/sqrt(3) is invalid: no
+    forward, alpha is halved, the next admissible trial is evaluated."""
+    e = experiment; config = e["config"]
+    records = dict(PRECONDITIONED, OPT_BOUNDS=1, OPT_DIAG_OUT=1)
+    case, result = e["active"]("vpvs_violation", records=records,
+                               parameters={"STEPMAX": 5}, model=near_limit_model(e, 1.16))
+    lifecycle = result["lifecycle"]; search = lifecycle["p2b_projected_line_search"]
+    base, step, model, raw = arrays(case, config, result)
+    flags = [t["vpvs_violation"] for t in search["trials"]]
+    assert len(flags) == len(lifecycle["trials"])
+    for k, trial in enumerate(lifecycle["trials"]):
+        candidate = projected_trial(base, step, trial["alpha"], config)
+        expected = bool(violates(candidate["vp"], candidate["vs"]).any())
+        assert flags[k] == expected, k
+        if expected:
+            assert not trial["valid"] and not trial["forward_executed"], k
+    assert any(flags), "fixture: no trial reaches the vp/vs bound; choose a ratio closer to 2/sqrt(3)"
+    assert lifecycle["trials"][-1]["accepted"] and not flags[-1]
+    assert search["vpvs_rejected_trials"] == sum(flags)
+    assert not violates(model["vp"], model["vs"]).any()
+    accepted = check_executed_step(result, base, model, raw)
+    candidate = projected_trial(base, step, lifecycle["accepted_alpha"], config)
+    for f in ACTIVE:
+        assert np.array_equal(model[f], candidate[f]), f
+    lines = re.findall(r"Exact PSV vp/vs check: stage 1 iteration 1 rejected trials (\d+) of (\d+)",
+                       result["stdout"])
+    assert lines == [(str(sum(flags)), str(len(flags)))]
+    assert accepted["clamped_values"] == 0
+
+
+def test_vpvs_violation_in_every_trial_aborts(experiment):
+    """A cell outside the mask (s = 0) below the vp/vs bound makes every trial
+    invalid; the run stops with its own message and runs no trial forward."""
+    e = experiment; config = e["config"]
+    model = {f: list(v) for f, v in e["model"].items()}
+    cell = masked(config).index(False)                 # first cell of the frame
+    model["vs"][cell] = float(f32(model["vp"][cell] / 1.15))
+    assert violates(model["vp"][cell], model["vs"][cell])
+    case = make_case(e, "vpvs_abort", records=dict(PRECONDITIONED, OPT_BOUNDS=1),
+                     parameters={"STEPMAX": 3}, model=model)
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("DENISE_PSV_BACKEND", "cpu")
+        env.setenv("DENISE_PSV_EXACT_VISCO_GRADIENT", "1")
+        env.setenv("DENISE_PSV_EXACT_SEGMENTS", "4")
+        env.delenv("DENISE_PSV_EXACT_DISTRIBUTED_GRADIENT_ONLY", raising=False)
+        run = run_denise(repository_root=e["repository_root"], case_directory=case,
+                         denise_binary=e["denise_binary"], mpiexec=e["mpiexec"], ranks=1,
+                         configuration={"gate": "PSV-P-2b H-1", "backend": "cpu"},
+                         timeout_seconds=240.0)
+    text = run.stdout_path.read_text() + run.stderr_path.read_text()
+    assert run.returncode != 0, result_summary(run)
+    assert "every trial violates the vp/vs condition" in text, result_summary(run)
+    assert re.search(r" 4 of 4 trials violate vp > 0, vs > 0, vp/vs > 2/sqrt\(3\); "
+                     r"no trial forward was run", text), result_summary(run)
+    assert "accepted alpha" not in text
+
+
+@pytest.mark.optional_prerequisite   # needs a binary of the state before H-1
+def test_without_violation_equals_the_state_before_the_check(experiment, projected):
+    """No trial reaches the vp/vs bound: model, gradient and misfit are those
+    of the build before H-1 (DENISE_P2B_PRE_H1_BINARY), bit for bit, for the
+    free and the actively bounded case."""
+    e = experiment; config = e["config"]
+    binary = os.environ.get("DENISE_P2B_PRE_H1_BINARY")
+    if not binary:
+        pytest.skip("DENISE_P2B_PRE_H1_BINARY is not set")
+    side, name, value = projected["limit"]
+    for label, parameters, (_, new) in (("free", None, projected["free"]),
+                                        ("active", {name: value}, projected["bounded"])):
+        _, old = e["active"](f"pre_h1_{label}", records=dict(PRECONDITIONED, OPT_BOUNDS=1),
+                             parameters=parameters, binary=Path(binary))
+        assert new["misfit"] == old["misfit"], label
+        for f in PHYSICAL_FIELDS:
+            assert new["model"][f].tobytes() == old["model"][f].tobytes(), (label, f)
+            assert new["raw"][f].tobytes() == old["raw"][f].tobytes(), (label, f)
+        search = new["lifecycle"]["p2b_projected_line_search"]
+        assert search["vpvs_rejected_trials"] == 0
+        assert [{k: v for k, v in t.items() if k != "vpvs_violation"} for t in search["trials"]] \
+            == old["lifecycle"]["p2b_projected_line_search"]["trials"], label
+        assert new["lifecycle"]["trials"] == old["lifecycle"]["trials"], label

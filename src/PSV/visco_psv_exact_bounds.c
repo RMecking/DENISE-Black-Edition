@@ -29,6 +29,12 @@ int visco_psv_exact_bounds_failure(int valid_trials,int moved_trials,
     return VISCO_PSV_EXACT_BOUNDS_FAIL_ARMIJO;
 }
 
+int visco_psv_exact_bounds_admissible(float vp,float vs){
+    double p=(double)vp, s=(double)vs;   /* squares of FP32 values are exact */
+    return isfinite(p) && isfinite(s) && p>0.0 && s>0.0 &&
+           VISCO_PSV_EXACT_BOUNDS_VPVS_SQ_DEN*p*p>VISCO_PSV_EXACT_BOUNDS_VPVS_SQ_NUM*s*s;
+}
+
 int visco_psv_exact_bounds_blocked(float value,float low,float high,
                                    float gradient){
     return (value<=low && gradient>0.0f) || (value>=high && gradient<0.0f);

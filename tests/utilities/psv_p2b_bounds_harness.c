@@ -6,6 +6,7 @@
  *   failure <valid> <moved> <desc>  -> <reason>
  *   blocked <value> <low> <high> <g>-> <0|1>
  *   c1                              -> <Armijo constant>
+ *   admissible <vp> <vs>            -> <0|1>  (H-1 vp/vs check)
  * float arguments are rounded to FP32 as in the production call sites. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,8 @@ int main(void){
             printf("%d\n",visco_psv_exact_bounds_failure((int)a,(int)b,(int)c));
         } else if(!strcmp(name,"blocked") && n==5){
             printf("%d\n",visco_psv_exact_bounds_blocked((float)a,(float)b,(float)c,(float)d));
+        } else if(!strcmp(name,"admissible") && n==3){
+            printf("%d\n",visco_psv_exact_bounds_admissible((float)a,(float)b));
         } else if(!strcmp(name,"c1") && n==1){
             printf("%.17g\n",VISCO_PSV_EXACT_BOUNDS_C1);
         } else {

@@ -93,8 +93,19 @@ is evaluated and, on acceptance, stored.
 
 - **Further checks.** After the projection, the remaining checks of the
   base apply unchanged: finiteness, the rho bounds, Q > 0 and the Q bounds.
-  A violation still makes the trial invalid. No new coupled condition (for
-  example vp/vs) is introduced.
+  A violation still makes the trial invalid.
+- **vp/vs condition (H-1, Owner decision 2026-11-27, threshold 2/√3 ≈ 1.155).**
+  After the projection, every cell of the trial must satisfy vp > 0,
+  vs > 0 and vp/vs > 2/√3 (strict), that is K = ρ(vp² − 4/3·vs²) > 0. A
+  violation in one cell on one rank makes the trial invalid on all ranks
+  (collective decision over the shot communicator): no forward run, α is
+  halved, as for the rho and Q checks. Objective, projection, pair formation
+  and optimizer are unchanged; nothing is projected onto the coupled set.
+  The condition is checked on the FP32 values that would be stored,
+  converted to double and compared as 3·vp² > 4·vs²; the squares of FP32
+  values are exact in double, so the comparison has no rounding. The
+  threshold is held once, in `include/visco_psv_exact_bounds.h`, as the
+  square of the ratio (4/3). The start model is not checked.
 - **Acceptance.** A trial is accepted if g_rawᵀs < 0 and
   J(m_trial) ≤ J(m_k) + c₁ · g_rawᵀs, with c₁ = 10⁻⁴ (constant).
 - **Trials without a forward run.** A trial that changes nothing (s = 0) is
@@ -105,13 +116,17 @@ is evaluated and, on acceptance, stored.
   - "no descent direction": g_rawᵀs ≥ 0 for every valid trial with s ≠ 0;
   - "no trial satisfied the Armijo condition".
 
-  If no trial is valid at all, the base message is kept.
+  If every trial violates the vp/vs condition, the run stops with its own
+  message ("every trial violates the vp/vs condition") and the number of
+  trials. If no trial is valid for other reasons, the base message is kept.
 - **Report.** The lifecycle JSON gets `p2b_projected_line_search` with
   `armijo_c1` and, per trial, the global g_rawᵀs, the number of changed
-  cells and the number of clamped values. g_raw is the raw gradient of the
-  active classes; the sums are reduced over the shot communicator.
+  cells, the number of clamped values and `vpvs_violation`, and the number
+  of trials rejected by the vp/vs condition (`vpvs_rejected_trials`).
+  g_raw is the raw gradient of the active classes; the sums are reduced
+  over the shot communicator.
 - **Unit.** The rules (projection, trial outcome, Armijo, stop reason,
-  blocked cell) are pure functions in `src/PSV/visco_psv_exact_bounds.c`.
+  blocked cell, vp/vs condition) are pure functions in `src/PSV/visco_psv_exact_bounds.c`.
   `tests/test_psv_p2b_bounds_rules.py` drives them through a C harness
   without wave propagation.
 
@@ -169,8 +184,9 @@ is evaluated and, on acceptance, stored.
 ## 5. Diagnostics (D3)
 
 With `OPT_BOUNDS = 1` and `OPT_DIAG_OUT = 1`, each iteration reports on
-stdout ("Exact PSV bounds", "Exact PSV update energy") and in the lifecycle
-report (`p2b_diagnostics`):
+stdout ("Exact PSV bounds", "Exact PSV update energy", "Exact PSV vp/vs
+check" with the number of trials rejected by the vp/vs condition) and in the
+lifecycle report (`p2b_diagnostics`):
 
 - per class and bound: the number of cells at the bound and of blocked
   cells, and the first blocked cell as the global index

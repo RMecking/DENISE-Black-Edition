@@ -96,3 +96,26 @@ def test_blocked_cells(harness):
              ((1400, 1500, 4000, 1.0), 1), ((4100, 1500, 4000, -1.0), 1)]
     out = call(harness, [f"blocked {v} {l} {h} {g}" for (v, l, h, g), _ in cases])
     assert [int(x) for x in out] == [e for _, e in cases]
+
+
+# H-1 (Owner decision 2026-11-27): vp > 0, vs > 0 and vp/vs > 2/sqrt(3).
+# 2/sqrt(3) * 1000 = 1154.7005383792515290..., written down here as a
+# decimal; the FP32 neighbours of that value decide the strict comparison.
+VPVS_1000 = 1154.7005383792515290
+
+
+def test_vpvs_admissibility(harness):
+    above = float(np.nextafter(np.float32(VPVS_1000), np.float32(2000.0)))
+    below = float(np.nextafter(np.float32(VPVS_1000), np.float32(0.0)))
+    nearest = float(np.float32(VPVS_1000))
+    assert below < VPVS_1000 < above
+    cases = [((2900.0, 1550.0), 1), ((above, 1000.0), 1), ((below, 1000.0), 0),
+             ((nearest, 1000.0), int(nearest > VPVS_1000)),
+             ((1155.0, 1000.0), 1), ((1154.7, 1000.0), 0), ((1000.0, 1000.0), 0),
+             ((2.0 * above, 2000.0), 1), ((2.0 * below, 2000.0), 0),
+             ((1500.0, 0.0), 0), ((0.0, 0.0), 0), ((0.0, 1000.0), 0),
+             ((-1200.0, -1000.0), 0), ((1500.0, -1.0), 0),
+             (("nan", 1000.0), 0), ((1500.0, "nan"), 0),
+             (("inf", 1000.0), 0), ((1.0e-30, 1.0e-31), 1), ((1.0e30, 1.0e29), 1)]
+    out = call(harness, [f"admissible {vp} {vs}" for (vp, vs), _ in cases])
+    assert [int(x) for x in out] == [e for _, e in cases]
