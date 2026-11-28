@@ -3,6 +3,7 @@
 Commands (set DENISE_P2_B3S2_ROOT to a directory outside the repository):
     prepare       models, decks and jobs.json; no solver is launched
     rewrite-gradients  rev 2: gradient decks with OPT_DIAG_OUT = 1 (no solver)
+    add-inversion-r3   rev 3: the inversion case with STEPMAX 12 (no solver)
     observe       copy the bank data into the gradient and inversion cases
     run CASE      one run under an explicit budget (Owner release), as in B3-S2
     sensitivity   S1-S4 from the banks and gradients (fixed thresholds)
@@ -30,7 +31,9 @@ SPEC = base.W / "benchmarks" / "psv_p2b_vsres01.json"
 BANKS = ("bank-background", "bank-vs-plus", "bank-vs-minus", "bank-vp-plus")
 GRADIENTS = {"grad-vs-plus": "bank-vs-plus", "grad-vs-minus": "bank-vs-minus",
              "grad-vp-plus": "bank-vp-plus"}
-INVERSION = ("inversion", "bank-vs-plus")
+# rev 3: the assessed inversion (STEPMAX 12); the first one ("inversion",
+# STEPMAX 6) stays in the root as the missed run of rev 1/2.
+INVERSION = ("inversion-r3", "bank-vs-plus")
 # rev 2 (Owner release 2026-11-28): the gradient decks write the raw gradient
 # as the P-2 diagnostic file (OPT_DIAG_OUT = 1); the harness drops the
 # variable that writes jacobian/gradient.raw.*, and the diagnostic only writes
@@ -256,6 +259,28 @@ def rewrite_gradients():
     print("gradient decks rewritten - no solver launched", flush=True)
 
 
+def add_inversion_r3():
+    """rev 3: write the new inversion case next to the first one (no solver)."""
+    r1.install(); s = spec(); rr = rules(s); r = base.root()
+    jobs = json.loads((r / "jobs.json").read_text())
+    name, bank = INVERSION
+    if (r / name).exists() or name in jobs:
+        raise FileExistsError(r / name)
+    with acquisition(s):
+        jobs[name] = base.write_case(r / name, rr, mode=1, model=r / "models" / "background",
+                                     shots_x=rr["training_x_m"], backend="cuda", arm="D")
+    jobs[name]["bank"] = bank
+    jobs[name]["input_sha256"] = base.bindings(r / name)
+    base.save(r / "jobs.json", jobs)
+    prep = json.loads((r / "preparation.json").read_text())
+    prep.setdefault("revisions", []).append(dict(
+        rev=3, change=f"new inversion case {name} with STEPMAX {rr['stepmax']}",
+        spec_sha256=base.sha(SPEC), criteria_sha256=base.sha(r1.CRITERIA),
+        harness_sha256=base.sha(__file__)))
+    base.save(r / "preparation.json", prep)
+    print(f"{name} written - no solver launched", flush=True)
+
+
 def observe():
     r = base.root(); jobs = json.loads((r / "jobs.json").read_text())
     for name, job in jobs.items():
@@ -327,7 +352,8 @@ def assess():
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("prepare", "rewrite-gradients", "observe", "sensitivity", "assess"):
+    for name in ("prepare", "rewrite-gradients", "add-inversion-r3", "observe", "sensitivity",
+                 "assess"):
         sub.add_parser(name)
     p = sub.add_parser("run"); p.add_argument("case")
     p.add_argument("--wall-seconds", type=float, required=True)
@@ -339,7 +365,8 @@ def main():
         run(a.case, a.wall_seconds, a.rss_gib, a.owner_release, a.segments)
     else:
         dict(prepare=prepare, observe=observe, sensitivity=sensitivity, assess=assess,
-             **{"rewrite-gradients": rewrite_gradients})[a.command]()
+             **{"rewrite-gradients": rewrite_gradients,
+                "add-inversion-r3": add_inversion_r3})[a.command]()
 
 
 if __name__ == "__main__":

@@ -68,7 +68,7 @@
   "filter_order": 6,
   "iterations_per_stage": 25,
   "eps_scale": 0.01,
-  "stepmax": 6,
+  "stepmax": 12,
   "scalefac": 2.0,
   "pro": 0.0,
   "limits": {
@@ -100,7 +100,7 @@
   "K1": "vs error in the anomaly region, e(m) = ||vs_m - vs_true||_2 over the region: (e(start) - e(final)) / e(start) >= 0.30",
   "K2": "the maximum of (vs_final - vs_start) over the mask lies within 50 m of the true centre, and its value is 30 % to 130 % of the true peak change (0.05 * 1300 m/s)",
   "K3": "RMS over the mask of (vp_final - vp_start) / vp_start < 0.25 * RMS over the mask of (vs_final - vs_start) / vs_start (R9, mandatory part of claim B)",
-  "final": "model of the last iteration of the last stage; if the inversion does not complete, K1-K3 are missed (E-15)"
+  "final": "model of the last iteration of the last stage; if the inversion does not complete, K1-K3 are missed (E-15); rev 3: the assessed inversion is 'inversion-r3'"
  },
  "budget": {
   "sensitivity": "7 runs, each <= 5 min wall, <= 2 GiB host, together <= 1 h",
@@ -109,6 +109,7 @@
  },
  "abort": "a time or memory limit is an abort; a CUDA failure ends the run and is reported with its first failure line, at most one repetition with identical inputs after an Owner release; a line-search stop ends the inversion and K1-K3 are missed",
  "revisions": [
-  "rev 2 (2026-11-28, Owner release in the worker session): the raw gradients of the sensitivity check are read from the P-2 diagnostic files gradient_p2_stage_1_it_1.grad.{vp,vs} (OPT_DIAG_OUT = 1 in the three gradient decks, output only); rev 1 read jacobian/gradient.raw.*, which the harness does not write. Thresholds, models, banks and criteria unchanged; no S or K value had been computed."
+  "rev 2 (2026-11-28, Owner release in the worker session): the raw gradients of the sensitivity check are read from the P-2 diagnostic files gradient_p2_stage_1_it_1.grad.{vp,vs} (OPT_DIAG_OUT = 1 in the three gradient decks, output only); rev 1 read jacobian/gradient.raw.*, which the harness does not write. Thresholds, models, banks and criteria unchanged; no S or K value had been computed.",
+  "rev 3 (2026-11-28): inversion stepmax 6 -> 12 in a new inversion case 'inversion-r3'; the first inversion ('inversion', STEPMAX 6) stays as missed (E-15). Owner decision 2026-11-28 'Ja, STEPMAX 12' (coordination session): STEPMAX 12 instead of 6, chosen after the missed first control-case run and an EXPLORATORY sandbox run with STEPMAX 12 (PSV-P2B-SANDBOX-ARMIJO-20261128); thresholds, limits, stages, iterations, EPS_SCALE and abort rules unchanged"
  ]
 }

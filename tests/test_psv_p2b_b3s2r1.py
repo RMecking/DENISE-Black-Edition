@@ -59,7 +59,7 @@ def test_arm_decks_carry_the_decided_records(harness, tmp_path, arm, lbfgs):
     base.write_case(tmp_path / "case", rules, mode=1, model=model,
                     shots_x=rules["training_x_m"], backend="cuda", arm=arm)
     d = deck(tmp_path / "case")
-    expected = dict(COMMON, **(LBFGS if lbfgs else dict(OPT_LBFGS=0)))
+    expected = dict(COMMON, STEPMAX=12, **(LBFGS if lbfgs else dict(OPT_LBFGS=0)))
     for key, value in expected.items():
         assert float(d[key]) == float(value), (arm, key, d[key])
     for key, value in dict(VPLOWERLIM=1400.0, VPUPPERLIM=5000.0, VSLOWERLIM=350.0,
@@ -79,10 +79,11 @@ def test_unchanged_reconstruction_criteria(harness):
         assert new["reconstruction_b3s2"][key] == old["reconstruction_b3s2"][key], key
     for key in ("grid", "model_sha256", "source_sha256", "acquisition", "physics"):
         assert new["b3s2"][key] == old["b3s2"][key], key
-    for key in ("stages_hz", "filter_order", "iterations_per_stage", "eps_scale", "stepmax",
-                "scalefac"):
+    for key in ("stages_hz", "filter_order", "iterations_per_stage", "eps_scale", "scalefac"):
         assert new["b3s2"]["inversion"][key] == old["b3s2"]["inversion"][key], key
     assert new["evaluation"] == old["evaluation"]
+    # rev 2 of the P-2b criteria (Owner decision 2026-11-28): STEPMAX 12 instead of 6
+    assert old["b3s2"]["inversion"]["stepmax"] == 6 and new["b3s2"]["inversion"]["stepmax"] == 12
     assert set(base.ARMS) == {"C", "D", "X"}
 
 

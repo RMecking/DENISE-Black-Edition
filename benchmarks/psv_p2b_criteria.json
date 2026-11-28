@@ -2,9 +2,10 @@
  "package": "PSV-P-2b",
  "frozen": "2026-11-28",
  "revisions": [
-  "rev 1 (2026-11-28): derived from benchmarks/psv_p2_criteria.json (sha256 cefaa1ccc07f7ae1e942475304aa7038e5c74876b85426da588f56478b651e21) for B3-S2-R1; Owner decision 2026-11-28 'Ja, wie vorgeschlagen' (run proposal PSV-P2B-LAUFVORSCHLAG-20261128, decisions 1, 4, 6 and the claims): new limits, new settings (records of docs/psv_p2b.md), arms C-R1, D-R1, X-R1; R1-R9 and their thresholds unchanged"
+  "rev 1 (2026-11-28): derived from benchmarks/psv_p2_criteria.json (sha256 cefaa1ccc07f7ae1e942475304aa7038e5c74876b85426da588f56478b651e21) for B3-S2-R1; Owner decision 2026-11-28 'Ja, wie vorgeschlagen' (run proposal PSV-P2B-LAUFVORSCHLAG-20261128, decisions 1, 4, 6 and the claims): new limits, new settings (records of docs/psv_p2b.md), arms C-R1, D-R1, X-R1; R1-R9 and their thresholds unchanged",
+  "rev 2 (2026-11-28): b3s2.inversion.stepmax 6 -> 12 for all arms; Owner decision 2026-11-28 'Ja, STEPMAX 12' (coordination session): STEPMAX 12 instead of 6, chosen after the missed first control-case run and an EXPLORATORY sandbox run with STEPMAX 12 (PSV-P2B-SANDBOX-ARMIJO-20261128); thresholds, limits, stages, iterations, EPS_SCALE and abort rules unchanged"
  ],
- "status": "frozen before any B3-S2-R1 run and before any candidate output of P-2b on B3-S2",
+ "status": "frozen before any B3-S2-R1 run and before any candidate output of P-2b on B3-S2; rev 2 frozen before any B3-S2-R1 arm run",
  "base": "7f33860ed2a02d35cd85c83d416bfac503b726de",
  "contract": "docs/psv_p2b.md",
  "rule": "Capability and reconstruction criteria are separate (E-15). A missed criterion stays missed and is not reinterpreted; integration of the capability is then a separate Owner decision. Thresholds R3, R4 and R6 are reasoned estimates set by the Owner, not measurements. Claims of P-2b (D4): A (optimizer) = tests and reviews, every arm runs complete, R1 and R2 in arm D-R1; B (Vs reconstruction) = K1-K3 of the control case PSV-VS-RES-01; C (Marmousi2 quality) = R1-R7 with unchanged thresholds. R8 and R9 are report values on B3-S2-R1.",
@@ -61,7 +62,7 @@
    "filter_order": 6,
    "iterations_per_stage": 25,
    "eps_scale": 0.01,
-   "stepmax": 6,
+   "stepmax": 12,
    "scalefac": 2.0,
    "limits": {
     "vp": [

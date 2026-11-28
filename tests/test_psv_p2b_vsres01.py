@@ -109,26 +109,27 @@ def test_prepare_writes_decks_without_a_solver(vsres, tmp_path, monkeypatch):
     root = tmp_path / "root"
     jobs = json.loads((root / "jobs.json").read_text())
     assert set(jobs) == {"bank-background", "bank-vs-plus", "bank-vs-minus", "bank-vp-plus",
-                         "grad-vs-plus", "grad-vs-minus", "grad-vp-plus", "inversion"}
+                         "grad-vs-plus", "grad-vs-minus", "grad-vp-plus", "inversion-r3"}
     assert not list(root.glob("*/stdout.log"))
-    sources = (root / "inversion" / "source.dat").read_text().splitlines()
+    sources = (root / "inversion-r3" / "source.dat").read_text().splitlines()
     assert sources[0] == "5" and [float(l.split()[0]) for l in sources[1:]] == [300, 650, 1000, 1350, 1700]
     assert all(float(l.split()[2]) == 220.0 for l in sources[1:])
-    receivers = (root / "inversion" / "receivers.dat").read_text().splitlines()
+    receivers = (root / "inversion-r3" / "receivers.dat").read_text().splitlines()
     assert len(receivers) == 79 and receivers[0] == "220.0 240.0" and receivers[-1] == "1780.0 240.0"
-    deck = (root / "inversion" / "denise.inp").read_text()
+    deck = (root / "inversion-r3" / "denise.inp").read_text()
     for line in ("(NX) = 200", "(NY) = 100", "\nOPT_BOUNDS = 1\n", "\nOPT_LBFGS = 1\n",
                  "\nOPT_STEP_SCALING = 3\n", "(SRTSHAPE) = 3", "(SWS_TAPER_CIRCULAR_PER_SHOT) = 1",
                  "(VSUPPERLIM) = 3000.0", "(VPLOWERLIM) = 1400.0", "(TIME) = 2.0"):
         assert line.replace(" ", "") in deck.replace(" ", ""), line
-    flow = (root / "inversion" / "workflow.inp").read_text().splitlines()
+    flow = (root / "inversion-r3" / "workflow.inp").read_text().splitlines()
     assert len(flow) == 3
     assert "\nOPT_DIAG_OUT =0\n" in deck              # the inversion writes no diagnostics
     for g in ("grad-vs-plus", "grad-vs-minus", "grad-vp-plus"):
         assert "\nOPT_DIAG_OUT = 1\n" in (root / g / "denise.inp").read_text(), g
     grad_flow = (root / "grad-vs-plus" / "workflow.inp").read_text().splitlines()
     assert len(grad_flow) == 2 and jobs["grad-vs-plus"]["iterations"] == 1
-    assert jobs["inversion"]["bank"] == "bank-vs-plus"
+    assert jobs["inversion-r3"]["bank"] == "bank-vs-plus"
+    assert "(STEPMAX) = 12" in deck                   # rev 3
     model = np.fromfile(root / "models" / "vs-plus" / "model.vs", "<f4").reshape(200, 100)
     assert model[99, 49] == pytest.approx(1365.0, rel=1e-6)
 
@@ -152,8 +153,32 @@ def test_rewrite_gradients_keeps_the_first_cases(vsres, tmp_path, monkeypatch):
         new = (root / g / "denise.inp").read_text().splitlines()
         old = (root / f"{g}-r0" / "denise.inp").read_text().splitlines()
         assert [(a, b) for a, b in zip(old, new) if a != b] == [("OPT_DIAG_OUT =0", "OPT_DIAG_OUT = 1")]
-    for name in list(vsres.BANKS) + ["inversion"]:
+    for name in list(vsres.BANKS) + ["inversion-r3"]:
         assert jobs[name] == before[name], name
     assert json.loads((root / "preparation.json").read_text())["revisions"][0]["rev"] == 2
     with pytest.raises(FileExistsError):
         vsres.rewrite_gradients()
+
+
+def test_add_inversion_r3_keeps_the_first_inversion(vsres, tmp_path, monkeypatch):
+    """rev 3: the new case differs from the first inversion deck (STEPMAX 6)
+    only in STEPMAX; the first case and all other cases stay."""
+    monkeypatch.setenv("DENISE_P2_B3S2_ROOT", str(tmp_path / "root"))
+    vsres.prepare()
+    root = tmp_path / "root"
+    jobs = json.loads((root / "jobs.json").read_text())
+    (root / "inversion-r3").rename(root / "inversion")          # a root of rev 1/2
+    first = root / "inversion" / "denise.inp"
+    first.write_text(first.read_text().replace("(STEPMAX) = 12", "(STEPMAX) = 6"))
+    jobs["inversion"] = jobs.pop("inversion-r3")
+    (root / "jobs.json").write_text(json.dumps(jobs))
+    vsres.add_inversion_r3()
+    after = json.loads((root / "jobs.json").read_text())
+    assert after["inversion"] == jobs["inversion"] and "inversion-r3" in after
+    old = first.read_text().splitlines()
+    new = (root / "inversion-r3" / "denise.inp").read_text().splitlines()
+    assert [(a, b) for a, b in zip(old, new) if a != b] == [
+        ("maximum_number_of_attemps_to_find_a_step_length_(STEPMAX) = 6",
+         "maximum_number_of_attemps_to_find_a_step_length_(STEPMAX) = 12")]
+    with pytest.raises(FileExistsError):
+        vsres.add_inversion_r3()
