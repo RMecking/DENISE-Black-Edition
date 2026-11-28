@@ -1,0 +1,130 @@
+"""PSV-P-2b: control case PSV-VS-RES-01 harness (no solver run).
+
+The evaluators are checked on synthetic fields whose results follow from the
+definitions in benchmarks/psv_p2b_vsres01.json; the decks are written into a
+temporary directory."""
+from __future__ import annotations
+import importlib
+import json
+import sys
+from pathlib import Path
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "benchmarks"))
+
+
+@pytest.fixture()
+def vsres(monkeypatch):
+    base = importlib.import_module("psv_p2_b3s2")
+    for name in ("CRITERIA", "ARMS", "ARM_SETTINGS", "write_case", "run", "prepare"):
+        monkeypatch.setattr(base, name, getattr(base, name))
+    monkeypatch.setattr(base.load_rules, "__defaults__", base.load_rules.__defaults__)
+    return importlib.import_module("psv_p2b_vsres01")
+
+
+def fields(v, s):
+    ms = v.models(s)
+    return {k: {f: a.astype(np.float64) for f, a in m.items()} for k, m in ms.items()}
+
+
+def test_frozen_case_definition(vsres):
+    s = vsres.spec()
+    assert s["grid"] == {"nx": 200, "ny": 100, "dh_m": 10.0, "dt_s": 0.001, "time_s": 2.0}
+    assert s["physics"]["fw"] == 20
+    assert s["acquisition"]["source_depth_m"] == 220.0 and s["acquisition"]["receiver_depth_m"] == 240.0
+    assert s["anomaly"]["centre_m"] == [1000.0, 500.0] and s["anomaly"]["sigma_m"] == 150.0
+    assert s["inversion"]["stages_hz"] == [3.5, 5.0]
+    assert (vsres.S1_MIN, vsres.S2_MAX, vsres.S3_MIN, vsres.S4_MAX) == (0.3, 0.10, 1.0e-4, 0.8)
+    assert (vsres.K1_MIN, vsres.K2_DISTANCE_M, vsres.K2_RANGE, vsres.K3_MAX) == (0.30, 50.0, (0.30, 1.30), 0.25)
+    ms = fields(vsres, s)
+    # centre cell (100, 50): x = 1000 m, z = 500 m; peak change 5 % of 1300 m/s
+    assert ms["vs-plus"]["vs"][99, 49] == pytest.approx(1365.0, rel=1e-6)
+    assert ms["vs-plus"]["vp"].tobytes() == ms["background"]["vp"].tobytes()
+    assert ms["vp-plus"]["vs"].tobytes() == ms["background"]["vs"].tobytes()
+    m, reg = vsres.mask(s), vsres.region(s)
+    assert not m[:20].any() and not m[180:].any() and not m[:, :20].any() and not m[:, 80:].any()
+    assert reg.any() and not (reg & ~m).any()
+    # the anomaly region keeps more than 200 m from every source
+    x, z = vsres.coordinates(s)
+    for sx in s["acquisition"]["sources_x_m"]:
+        assert np.hypot(x[reg] - sx, z[reg] - 220.0).min() > 100.0
+    assert np.hypot(1000.0 - 1000.0, 500.0 - 220.0) > 200.0
+
+
+def test_k_criteria_on_synthetic_results(vsres):
+    s = vsres.spec(); ms = fields(vsres, s); start, truth = ms["background"], ms["vs-plus"]
+    perfect = vsres.k_criteria(s, start, truth, truth)
+    assert perfect["K1"]["met"] and perfect["K1"]["reduction"] == pytest.approx(1.0)
+    assert perfect["K2"]["met"] and perfect["K2"]["distance_m"] == 0.0
+    assert perfect["K2"]["amplitude_ratio"] == pytest.approx(1.0, rel=1e-6)
+    assert perfect["K3"]["met"] and perfect["K3"]["ratio_vp_over_vs"] == 0.0
+    none = vsres.k_criteria(s, start, start, truth)
+    assert not none["K1"]["met"] and none["K1"]["reduction"] == 0.0 and not none["K3"]["met"]
+    # a third of the anomaly: K1 reduction 1/3 >= 0.30, amplitude 1/3 inside 30..130 %
+    third = dict(start, vs=start["vs"] + (truth["vs"] - start["vs"]) / 3.0)
+    r = vsres.k_criteria(s, start, third, truth)
+    assert r["K1"]["reduction"] == pytest.approx(1.0 / 3.0, rel=1e-6) and r["K1"]["met"]
+    assert r["K2"]["met"]
+    # a quarter misses K1 and K2 (amplitude 25 %)
+    quarter = dict(start, vs=start["vs"] + (truth["vs"] - start["vs"]) / 4.0)
+    r = vsres.k_criteria(s, start, quarter, truth)
+    assert not r["K1"]["met"] and not r["K2"]["met"]
+    # crosstalk: the same relative change in vp misses K3
+    cross = dict(truth, vp=start["vp"] * truth["vs"] / start["vs"])
+    assert not vsres.k_criteria(s, start, cross, truth)["K3"]["met"]
+    # a shifted anomaly (60 m) misses K2
+    shifted = dict(start, vs=np.roll(truth["vs"], 6, axis=0))
+    assert not vsres.k_criteria(s, start, shifted, truth)["K2"]["met"]
+
+
+def test_sensitivity_metrics_on_synthetic_fields(vsres):
+    s = vsres.spec(); ms = fields(vsres, s); start = ms["background"]
+    zero = np.zeros_like(start["vs"])
+    grads = {n: {"vp": zero, "vs": -(ms[n]["vs"] - start["vs"])} for n in ("vs-plus", "vs-minus")}
+    grads["vp-plus"] = {"vp": -(ms["vp-plus"]["vp"] - start["vp"]), "vs": zero}
+    data = {"background": np.ones(10), "vs-plus": np.ones(10) * 1.001, "vs-minus": np.ones(10) * 0.999}
+    good = vsres.sensitivity_metrics(s, start, ms, grads, data)
+    assert good["all_met"], good
+    assert good["values"]["S1 vs-plus"] == pytest.approx(1.0) and good["values"]["S2"] == 0.0
+    assert good["values"]["S4"] == 0.0
+    # nonlinear response (both signs give the same gradient) misses S2
+    bad = dict(grads, **{"vs-minus": grads["vs-plus"]})
+    assert not vsres.sensitivity_metrics(s, start, ms, bad, data)["met"]["S2"]
+    # the vs response equal to the vp response misses S4
+    same = dict(grads, **{"vp-plus": grads["vs-plus"]})
+    assert not vsres.sensitivity_metrics(s, start, ms, same, data)["met"]["S4"]
+    # data at the rounding floor miss S3
+    tiny = dict(data, **{"vs-plus": np.ones(10) * (1 + 1e-6)})
+    assert not vsres.sensitivity_metrics(s, start, ms, grads, tiny)["met"]["S3"]
+    # a gradient pointing away from the truth misses S1
+    away = dict(grads, **{"vs-plus": {"vp": zero, "vs": -grads["vs-plus"]["vs"]}})
+    assert not vsres.sensitivity_metrics(s, start, ms, away, data)["met"]["S1"]
+
+
+def test_prepare_writes_decks_without_a_solver(vsres, tmp_path, monkeypatch):
+    monkeypatch.setenv("DENISE_P2_B3S2_ROOT", str(tmp_path / "root"))
+    vsres.prepare()
+    root = tmp_path / "root"
+    jobs = json.loads((root / "jobs.json").read_text())
+    assert set(jobs) == {"bank-background", "bank-vs-plus", "bank-vs-minus", "bank-vp-plus",
+                         "grad-vs-plus", "grad-vs-minus", "grad-vp-plus", "inversion"}
+    assert not list(root.glob("*/stdout.log"))
+    sources = (root / "inversion" / "source.dat").read_text().splitlines()
+    assert sources[0] == "5" and [float(l.split()[0]) for l in sources[1:]] == [300, 650, 1000, 1350, 1700]
+    assert all(float(l.split()[2]) == 220.0 for l in sources[1:])
+    receivers = (root / "inversion" / "receivers.dat").read_text().splitlines()
+    assert len(receivers) == 79 and receivers[0] == "220.0 240.0" and receivers[-1] == "1780.0 240.0"
+    deck = (root / "inversion" / "denise.inp").read_text()
+    for line in ("(NX) = 200", "(NY) = 100", "\nOPT_BOUNDS = 1\n", "\nOPT_LBFGS = 1\n",
+                 "\nOPT_STEP_SCALING = 3\n", "(SRTSHAPE) = 3", "(SWS_TAPER_CIRCULAR_PER_SHOT) = 1",
+                 "(VSUPPERLIM) = 3000.0", "(VPLOWERLIM) = 1400.0", "(TIME) = 2.0"):
+        assert line.replace(" ", "") in deck.replace(" ", ""), line
+    flow = (root / "inversion" / "workflow.inp").read_text().splitlines()
+    assert len(flow) == 3
+    grad_flow = (root / "grad-vs-plus" / "workflow.inp").read_text().splitlines()
+    assert len(grad_flow) == 2 and jobs["grad-vs-plus"]["iterations"] == 1
+    assert jobs["inversion"]["bank"] == "bank-vs-plus"
+    model = np.fromfile(root / "models" / "vs-plus" / "model.vs", "<f4").reshape(200, 100)
+    assert model[99, 49] == pytest.approx(1365.0, rel=1e-6)

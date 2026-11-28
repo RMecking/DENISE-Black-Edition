@@ -1,0 +1,231 @@
+{
+ "package": "PSV-P-2b",
+ "frozen": "2026-11-28",
+ "revisions": [
+  "rev 1 (2026-11-28): derived from benchmarks/psv_p2_criteria.json (sha256 cefaa1ccc07f7ae1e942475304aa7038e5c74876b85426da588f56478b651e21) for B3-S2-R1; Owner decision 2026-11-28 'Ja, wie vorgeschlagen' (run proposal PSV-P2B-LAUFVORSCHLAG-20261128, decisions 1, 4, 6 and the claims): new limits, new settings (records of docs/psv_p2b.md), arms C-R1, D-R1, X-R1; R1-R9 and their thresholds unchanged"
+ ],
+ "status": "frozen before any B3-S2-R1 run and before any candidate output of P-2b on B3-S2",
+ "base": "7f33860ed2a02d35cd85c83d416bfac503b726de",
+ "contract": "docs/psv_p2b.md",
+ "rule": "Capability and reconstruction criteria are separate (E-15). A missed criterion stays missed and is not reinterpreted; integration of the capability is then a separate Owner decision. Thresholds R3, R4 and R6 are reasoned estimates set by the Owner, not measurements. Claims of P-2b (D4): A (optimizer) = tests and reviews, every arm runs complete, R1 and R2 in arm D-R1; B (Vs reconstruction) = K1-K3 of the control case PSV-VS-RES-01; C (Marmousi2 quality) = R1-R7 with unchanged thresholds. R8 and R9 are report values on B3-S2-R1.",
+ "b3s2": {
+  "name": "B3-S2: derived from elastic Marmousi2, with Vs floor (not the original truth)",
+  "preparation": "benchmarks/psv_p2_b3s2_prepare.py",
+  "grid": {
+   "nx": 1000,
+   "ny": 304,
+   "dh_m": 10.0,
+   "dt_s": 0.001,
+   "nt": 6000,
+   "time_s": 6.0
+  },
+  "footprint": "fine columns 3166..11165, fine rows 361..2792 of the 1.25 m model; 8x8 box means",
+  "vs_floor_m_per_s": 420.0,
+  "start": "B: lateral median per depth row, Gaussian sigma 200 m, per field",
+  "model_sha256": {
+   "truth/model.vp": "7ad5e8e97227ac9cc9445e4a9f8c4fd0d0f1e579e71b68257d7ba63ebd097fc3",
+   "truth/model.vs": "32f6dda21fad8725c0b2ffbe9ea718735794d9b5084c3641eaef32ad73c648fc",
+   "truth/model.rho": "20846aaa17d411f6db694652a1028cd0de5e7d76a24752b24884ad36489738a4",
+   "start-b/model.vp": "4b05b7e3518e74abc0686e9528e630b9b8e6e10cfacce9954ba5270cae455ffe",
+   "start-b/model.vs": "100374a984945ba3a6df1eec84ea126467663e5e085723b1e5a9ce513eca2da2",
+   "start-b/model.rho": "a7738d2e65820cbbf3c00d2e3f9677b02b491f6ac4edb55c80a25bbf08fc16ad"
+  },
+  "source_sha256": {
+   "vp_marmousi-ii.segy.gz": "2c7a0c4170c95a15620c2146573711c61a4cef8dc27338ef6c211a81ffa68920",
+   "vs_marmousi-ii.segy.gz": "c88bec68fc4bd7c6e624737a20ecd3241c90e10512103e28e61b344fb5baed7d",
+   "density_marmousi-ii.segy.gz": "9832e20ce1f79470fa8c100e79d66566cf8c1c162baa4289f37e7ee0b96f1e67"
+  },
+  "physics": "FD4 Holberg (max_relative_error 1), L=1, FL 3 Hz, physical Qp = Qs = 80 fixed, four-sided CPML FW 20 (200 m), DAMPING 1500, FPML 10, no free surface",
+  "acquisition": {
+   "source": "explosive, QUELLART 6 as B3-S, depth 220 m (row 22)",
+   "training_x_m": [
+    800,
+    2800,
+    4800,
+    6800,
+    8720
+   ],
+   "control_x_m": [
+    3760,
+    5760
+   ],
+   "receivers": "400 receivers, x = 800..8780 m every 20 m, depth 240 m (row 24), both velocity components"
+  },
+  "inversion": {
+   "parameters": "vp and vs jointly; density fixed at start-B density; Q fixed",
+   "stages_hz": [
+    2.5,
+    3.5,
+    5.0
+   ],
+   "filter_order": 6,
+   "iterations_per_stage": 25,
+   "eps_scale": 0.01,
+   "stepmax": 6,
+   "scalefac": 2.0,
+   "limits": {
+    "vp": [
+     1400.0,
+     5000.0
+    ],
+    "vs": [
+     350.0,
+     3000.0
+    ],
+    "rho": [
+     1000.0,
+     3000.0
+    ]
+   },
+   "limits_note": "Owner decision 2026-11-28: lower bounds > 0, vp and vs independent; vp 1400-5000 m/s (truth 1489.7-4700.0; VPUPPERLIM 5000 keeps every admissible trial below the FD4 stability limit at DT 1 ms), vs 350-3000 m/s (truth 420.0-2752.0). With OPT_BOUNDS = 1 the vp/vs condition of H-1 (vp/vs > 2/sqrt(3)) also applies; start B and truth satisfy it (minimum 1.790 and 1.578)."
+  },
+  "observations": "one bank from the production forward at the truth model, shared by all arms; external stage objectives with the E-7/R4 operator as in P-1"
+ },
+ "settings": {
+  "taper": {
+   "SWS_TAPER_CIRCULAR_PER_SHOT": 1,
+   "SRTSHAPE": 3,
+   "SRTRADIUS": 200.0,
+   "FILTSIZE": 0
+  },
+  "precond": {
+   "OPT_PRECOND": 2,
+   "OPT_PRECOND_EPS": 0.005
+  },
+  "scaling": {
+   "OPT_STEP_SCALING": 3
+  },
+  "bounds": {
+   "OPT_BOUNDS": 1
+  },
+  "lbfgs": {
+   "OPT_LBFGS": 1,
+   "OPT_LBFGS_M": 5
+  }
+ },
+ "arms": {
+  "C": "C-R1: taper, preconditioner, joint_local, projection (OPT_BOUNDS 1), no L-BFGS",
+  "D": "D-R1: as C-R1, with L-BFGS (M = 5)",
+  "X": "X-R1: as D-R1 on the crosstalk bank (observations from true vp, start-B vs and rho)",
+  "note": "arms A and B of the P-2 campaign are dropped (PSV-P-2b task packet D4); C and D have the same bound treatment, so R7 measures L-BFGS only"
+ },
+ "evaluation": {
+  "mask": "columns 21..980, rows 21..284 (1-based, CPML excluded)",
+  "bands_rows": {
+   "upper_0_1km": [
+    21,
+    100
+   ],
+   "middle_1_2km": [
+    101,
+    200
+   ],
+   "lower_below_2km": [
+    201,
+    284
+   ]
+  },
+  "model_error": "relative L2 against the truth inside mask and band, FP64 evaluation of the FP32 files; changes are relative to the start error of the same band",
+  "near_zone": "cells within 400 m (Euclidean) of a training source, or within 200 m vertical distance of the receiver row",
+  "update_energy_share": "sum of (final vs - start vs)^2 over masked cells outside the near zone, divided by the same sum over all masked cells"
+ },
+ "capability": {
+  "note": "the capability evidence of P-2b is the test suite of docs/psv_p2b.md and the reviews of 2026-11-26 to 2026-11-28; it is claim A together with complete arms and R1/R2 of D-R1"
+ },
+ "reconstruction_b3s_diagnosis": {
+  "inputs": "unchanged B3-S freeze of 2026-11-23 (criteria-input-freeze.json c93fcb92fa6c6670f495cf3dca1f7893e60ebf0f91e200f413fbe6bc19cc0701), arms A-equivalent result already on record, arm D new",
+  "K4": "evaluated with its unchanged definition and 2 % threshold and reported as met or missed; report only, not an integration condition. The P-1 K4 result stays missed."
+ },
+ "reconstruction_b3s2": {
+  "R1": {
+   "arm": "D",
+   "criterion": "external training objective decreases in each stage"
+  },
+  "R2": {
+   "arm": "D",
+   "criterion": "external sum of both control-shot objectives decreases in each stage"
+  },
+  "R3": {
+   "arm": "D",
+   "criterion": "vs model error, upper band, decreases by at least 5 % of its start error"
+  },
+  "R4": {
+   "arm": "D",
+   "criterion": "vp model error, upper band, decreases by at least 3 % of its start error"
+  },
+  "R5": {
+   "arm": "D",
+   "criterion": "no band of vp or vs ends more than 0.5 % of its start error above the start error"
+  },
+  "R6": {
+   "arm": "D",
+   "criterion": "update energy share of vs outside the near zone at least 30 %"
+  },
+  "R7": {
+   "arms": [
+    "C",
+    "D"
+   ],
+   "criterion": "with the same number of gradient evaluations, end-of-stage external training objective of D not above C in each stage, and final vs upper-band error of D not above C"
+  },
+  "R8": {
+   "arms": [
+    "C",
+    "D"
+   ],
+   "criterion": "report only: objectives, model errors per band, update energy share, share of first-trial acceptances"
+  },
+  "R9": {
+   "arm": "X",
+   "criterion": "report only; expectation noted beforehand: masked RMS of the relative vs change stays below 25 % of the masked RMS of the relative vp change"
+  },
+  "amendment_rev_2": {
+   "source": "Owner decision 2026-11-25 on review finding M3 (PSV-P-2 diff review); fixed before any B3-S2 run; no threshold changed",
+   "abort": "an arm that ends before the last iteration of the last stage (error exit) misses R1 to R7 of that arm; R8 and R9 are reported with the last persisted model",
+   "R1_R2_reading": "decreases in each stage = the external objective at the end of the stage is smaller than at the start of the same stage",
+   "qualification": "B3-S2 passed = R1 to R7 all met"
+  },
+  "amendment_rev_3": {
+   "source": "Owner decision 2026-11-25 on the R7 gap of review finding M3; fixed before any B3-S2 run; no threshold changed",
+   "PRO": "PRO = 0 in every stage of every arm, so each stage runs 25 iterations and arms C and D use the same number of gradient evaluations",
+   "abort_of_C": "if arm C ends before the last iteration of the last stage, R7 cannot be evaluated and counts as missed"
+  },
+  "amendment_rev_4": {
+   "source": "Owner decision 2026-11-25 on delta-review finding D-1; fixed before any B3-S2 run; no threshold changed",
+   "abort": "every end of an arm before the last iteration of the last stage is an abort, including an end by a time or memory limit; consequences as in rev. 2 and rev. 3 (R1 to R7 of the arm missed, R8 and R9 reported with the last persisted model, abort of C = R7 missed)"
+  },
+  "amendment_rev_5": {
+   "source": "Owner decision 2026-11-25 on script-review finding S-1; fixed before any B3-S2 run; no threshold changed",
+   "complete": "an arm is complete when the last iteration of the last stage is reached, i.e. the final model of the last stage and all 3 x 25 iteration rows exist, and no time or memory limit stopped it; a nonzero return code after a complete run is not an abort and is reported with the code and, where recognisable, its cause"
+  }
+ },
+ "runs": {
+  "released": "none; every run needs the Owner's direct release in the worker session, with number of runs and budget",
+  "program": "binaries built from the sources of 7f33860 (production identical to 6c55eaf)",
+  "proposed_budget": "stage 3: pre-run arm D-R1 stage 1 (1 run, <= 1 h, <= 2 GiB host); stage 5: arms C-R1, D-R1, X-R1 (each <= 2 h wall, <= 2 GiB host), banks (2 runs, each <= 20 min) unless reused by Owner decision, evaluation forwards (each <= 10 min); local GPU",
+  "abort": "a time or memory limit is an abort (amendment rev 4); a CUDA failure ends the run and is reported with its first failure line, at most one repetition with identical inputs after an Owner release; a wrong input hash or a rejected start model means no start; a line-search stop ends the arm and the criteria count as missed (E-15)"
+ },
+ "settings_note": "taper: legacy records 74-77 (record 74 = 1, SRTSHAPE 3 = sin^2, SRTRADIUS 200 m, FILTSIZE 0); the records OPT_TAPER_SRC and OPT_TAPER_SRC_RADIUS of the parked P-2 candidate do not exist on this program and are dropped. scaling 3 = joint_local; bounds 1 = projected line search with active bounds and the vp/vs condition.",
+ "arm_settings": {
+  "C": [
+   "taper",
+   "precond",
+   "scaling",
+   "bounds"
+  ],
+  "D": [
+   "taper",
+   "precond",
+   "scaling",
+   "bounds",
+   "lbfgs"
+  ],
+  "X": [
+   "taper",
+   "precond",
+   "scaling",
+   "bounds",
+   "lbfgs"
+  ]
+ }
+}
