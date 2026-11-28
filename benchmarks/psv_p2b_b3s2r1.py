@@ -31,6 +31,7 @@ PRE_RUN = "pre-D-stage1"
 DROPPED = ("cal-D", "cpu-four-D")
 _write_case = base.write_case
 _run = base.run
+_prepare = base.prepare
 
 
 def _rules():
@@ -60,7 +61,7 @@ def run(name, wall_seconds, rss_gib, release, segments):
 
 
 def prepare(models_dir):
-    base.prepare(models_dir)
+    _prepare(models_dir)
     rules = base.load_rules(); r = base.root()
     jobs = json.loads((r / "jobs.json").read_text())
     for name in DROPPED:

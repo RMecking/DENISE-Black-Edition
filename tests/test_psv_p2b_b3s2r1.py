@@ -84,3 +84,34 @@ def test_unchanged_reconstruction_criteria(harness):
         assert new["b3s2"]["inversion"][key] == old["b3s2"]["inversion"][key], key
     assert new["evaluation"] == old["evaluation"]
     assert set(base.ARMS) == {"C", "D", "X"}
+
+
+def test_prepare_adds_the_pre_run_and_drops_the_p2_extras(harness, tmp_path, monkeypatch):
+    """prepare calls the P-2 preparation once (not itself), then writes the
+    stage-3 pre-run case and removes cal-D and cpu-four-D."""
+    base, r1 = harness
+    assert base.prepare is r1.prepare and r1._prepare is not r1.prepare
+    root = tmp_path / "root"; monkeypatch.setenv("DENISE_P2_B3S2_ROOT", str(root))
+    calls = []
+
+    def p2_prepare(models_dir):
+        calls.append(models_dir)
+        (root / "models" / "start-b").mkdir(parents=True)
+        for field in base.FIELDS:
+            (root / "models" / "start-b" / f"model.{field}").write_bytes(b"\0" * 4)
+        for name in ("cal-D", "cpu-four-D"):
+            (root / name).mkdir()
+        base.save(root / "jobs.json", {"cal-D": {}, "cpu-four-D": {}, "arm-D": {}})
+        base.save(root / "preparation.json", {})
+    monkeypatch.setattr(r1, "_prepare", p2_prepare)
+    r1.prepare("models-dir")
+    assert calls == ["models-dir"]
+    jobs = json.loads((root / "jobs.json").read_text())
+    assert set(jobs) == {"arm-D", r1.PRE_RUN}
+    assert not (root / "cal-D").exists() and not (root / "cpu-four-D").exists()
+    pre = jobs[r1.PRE_RUN]
+    rules = base.load_rules()
+    assert pre["arm"] == "D" and pre["stages_hz"] == list(rules["stages_hz"][:1])
+    assert pre["iterations"] == rules["iterations"] and pre["mode"] == 1
+    assert float(deck(root / r1.PRE_RUN)["OPT_LBFGS"]) == 1.0
+    assert "r1_harness_sha256" in json.loads((root / "preparation.json").read_text())
