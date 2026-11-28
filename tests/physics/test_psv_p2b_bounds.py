@@ -468,16 +468,11 @@ def violates(vp, vs):
     return ~((vp > 0.0) & (vs > 0.0) & (3.0 * vp * vp > 4.0 * vs * vs))
 
 
-def projected_trial(base, step, alpha, config):
-    limits = {"vp": (config_limit(config, "VPLOWERLIM"), config_limit(config, "VPUPPERLIM")),
-              "vs": (config_limit(config, "VSLOWERLIM"), config_limit(config, "VSUPPERLIM"))}
-    return {f: np.clip(base[f] - alpha * step[f], *limits[f]).astype(np.float32).astype(np.float64)
+def projected_trial(base, step, alpha, case):
+    """P(base - alpha step) in FP32 with the bounds read from the case deck."""
+    bounds = limits(case)
+    return {f: np.clip(base[f] - alpha * step[f], *bounds[f]).astype(np.float32).astype(np.float64)
             for f in ACTIVE}
-
-
-def config_limit(config, name):
-    # bounds of the PSV test deck (tests/cases/homogeneous_psv.py)
-    return dict(VPLOWERLIM=0.0, VPUPPERLIM=5000.0, VSLOWERLIM=0.0, VSUPPERLIM=4000.0)[name]
 
 
 def near_limit_model(e, ratio):
@@ -500,7 +495,7 @@ def test_vpvs_violation_invalidates_the_trial(experiment):
     flags = [t["vpvs_violation"] for t in search["trials"]]
     assert len(flags) == len(lifecycle["trials"])
     for k, trial in enumerate(lifecycle["trials"]):
-        candidate = projected_trial(base, step, trial["alpha"], config)
+        candidate = projected_trial(base, step, trial["alpha"], case)
         expected = bool(violates(candidate["vp"], candidate["vs"]).any())
         assert flags[k] == expected, k
         if expected:
@@ -510,7 +505,7 @@ def test_vpvs_violation_invalidates_the_trial(experiment):
     assert search["vpvs_rejected_trials"] == sum(flags)
     assert not violates(model["vp"], model["vs"]).any()
     accepted = check_executed_step(result, base, model, raw)
-    candidate = projected_trial(base, step, lifecycle["accepted_alpha"], config)
+    candidate = projected_trial(base, step, lifecycle["accepted_alpha"], case)
     for f in ACTIVE:
         assert np.array_equal(model[f], candidate[f]), f
     lines = re.findall(r"Exact PSV vp/vs check: stage 1 iteration 1 rejected trials (\d+) of (\d+)",
@@ -519,26 +514,36 @@ def test_vpvs_violation_invalidates_the_trial(experiment):
     assert accepted["clamped_values"] == 0
 
 
-def test_vpvs_violation_in_every_trial_aborts(experiment):
-    """A cell outside the mask (s = 0) below the vp/vs bound makes every trial
-    invalid; the run stops with its own message and runs no trial forward."""
-    e = experiment; config = e["config"]
-    model = {f: list(v) for f, v in e["model"].items()}
-    cell = masked(config).index(False)                 # first cell of the frame
-    model["vs"][cell] = float(f32(model["vp"][cell] / 1.15))
-    assert violates(model["vp"][cell], model["vs"][cell])
-    case = make_case(e, "vpvs_abort", records=dict(PRECONDITIONED, OPT_BOUNDS=1),
-                     parameters={"STEPMAX": 3}, model=model)
+def run_expecting_failure(e, case, layout=(1, 1)):
     with pytest.MonkeyPatch.context() as env:
         env.setenv("DENISE_PSV_BACKEND", "cpu")
         env.setenv("DENISE_PSV_EXACT_VISCO_GRADIENT", "1")
         env.setenv("DENISE_PSV_EXACT_SEGMENTS", "4")
         env.delenv("DENISE_PSV_EXACT_DISTRIBUTED_GRADIENT_ONLY", raising=False)
         run = run_denise(repository_root=e["repository_root"], case_directory=case,
-                         denise_binary=e["denise_binary"], mpiexec=e["mpiexec"], ranks=1,
+                         denise_binary=e["denise_binary"], mpiexec=e["mpiexec"],
+                         ranks=layout[0] * layout[1],
                          configuration={"gate": "PSV-P-2b H-1", "backend": "cpu"},
                          timeout_seconds=240.0)
-    text = run.stdout_path.read_text() + run.stderr_path.read_text()
+    return run, run.stdout_path.read_text() + run.stderr_path.read_text()
+
+
+VP_CAP = 1800.0      # below 2/sqrt(3) vs wherever vs > 1558.8 m/s
+
+
+def test_vpvs_violation_in_every_trial_aborts(experiment):
+    """An admissible start model and an upper vp bound of 1800 m/s: the
+    projection clamps cells to the cap whatever the step, so every trial
+    falls below the vp/vs bound in some cell; the run stops with its own
+    message and runs no trial forward."""
+    e = experiment
+    model = e["model"]
+    assert not violates(model["vp"], model["vs"]).any()
+    capped = np.minimum(np.asarray(model["vp"], dtype=np.float32), np.float32(VP_CAP))
+    assert violates(capped, np.asarray(model["vs"], dtype=np.float32)).any()
+    case = make_case(e, "vpvs_abort", records=dict(PRECONDITIONED, OPT_BOUNDS=1),
+                     parameters={"STEPMAX": 3, "VPUPPERLIM": VP_CAP})
+    run, text = run_expecting_failure(e, case)
     assert run.returncode != 0, result_summary(run)
     assert "every trial violates the vp/vs condition" in text, result_summary(run)
     assert re.search(r" 4 of 4 trials violate vp > 0, vs > 0, vp/vs > 2/sqrt\(3\); "
@@ -569,3 +574,96 @@ def test_without_violation_equals_the_state_before_the_check(experiment, project
         assert [{k: v for k, v in t.items() if k != "vpvs_violation"} for t in search["trials"]] \
             == old["lifecycle"]["p2b_projected_line_search"]["trials"], label
         assert new["lifecycle"]["trials"] == old["lifecycle"]["trials"], label
+
+
+# --- Start-model check (Owner decision 2026-11-28, "Ja, abweisen") ---------
+
+def global_index(gi, gj, config):
+    return (gj - 1) * config.nx + (gi - 1)
+
+
+def file_index(gi, gj, config):
+    """File order: x outer, y inner (see masked)."""
+    return (gi - 1) * config.ny + (gj - 1)
+
+
+@pytest.mark.parametrize("layout", [(1, 1), (2, 1)], ids=["1x1", "2x1"])
+def test_violating_start_model_is_rejected_before_stage_1(experiment, layout):
+    """Two violating cells: one in the CPML frame (vp/vs = 1.15) in the right
+    half, one interior cell with vs = 0. The run is rejected before stage 1
+    with the count, the vs = 0 count and the first cell; on 2x1 the first
+    cell lies on rank 1."""
+    e = experiment; config = e["config"]
+    model = {f: list(v) for f, v in e["model"].items()}
+    frame = (config.nx - 2, 2); interior = (config.nx // 2, config.ny // 2)
+    k = file_index(*frame, config)
+    assert not masked(config)[k]
+    model["vs"][k] = float(f32(model["vp"][k] / 1.15))
+    model["vs"][file_index(*interior, config)] = 0.0
+    assert int(violates(model["vp"], model["vs"]).sum()) == 2
+    first = global_index(*frame, config)
+    assert first < global_index(*interior, config)
+    case = make_case(e, f"start_reject_{layout[0]}x{layout[1]}",
+                     records=dict(PRECONDITIONED, OPT_BOUNDS=1), model=model, layout=layout)
+    run, text = run_expecting_failure(e, case, layout)
+    assert run.returncode != 0, result_summary(run)
+    assert "is rejected before stage 1" in text, result_summary(run)
+    assert "Models with vs = 0 (water, acoustic cells) cannot be inverted with OPT_BOUNDS = 1" in text
+    expected = (f"in 2 cells (1 of them with vs = 0); first violating cell: global index {first}, "
+                f"gi {frame[0]}, gj {frame[1]}, vp {f32(model['vp'][k]):.9g}, vs {f32(model['vs'][k]):.9g}.")
+    assert expected in text, result_summary(run)
+    assert "accepted alpha" not in text
+    assert not (case / "jacobian" / "gradient.active_fwi.json").exists()
+
+
+@pytest.mark.optional_prerequisite   # needs a binary of e02e3d6
+def test_admissible_start_model_equals_the_state_before_the_start_check(experiment, projected):
+    """Admissible start models: outputs and stdout equal those of e02e3d6
+    (DENISE_P2B_PRE_START_BINARY) bit for bit, without and with an active
+    bound and with trials rejected by the vp/vs condition."""
+    e = experiment
+    binary = os.environ.get("DENISE_P2B_PRE_START_BINARY")
+    if not binary:
+        pytest.skip("DENISE_P2B_PRE_START_BINARY is not set")
+    side, name, value = projected["limit"]
+    runs = (("free", dict(records=dict(PRECONDITIONED, OPT_BOUNDS=1))),
+            ("active", dict(records=dict(PRECONDITIONED, OPT_BOUNDS=1), parameters={name: value})),
+            ("vpvs", dict(records=dict(PRECONDITIONED, OPT_BOUNDS=1, OPT_DIAG_OUT=1),
+                          parameters={"STEPMAX": 5}, model=near_limit_model(e, 1.16))))
+    for label, kwargs in runs:
+        _, new = e["active"](f"start_new_{label}", **kwargs)
+        _, old = e["active"](f"start_old_{label}", binary=Path(binary), **kwargs)
+        assert new["lifecycle_bytes"].replace(b"start_new_", b"start_old_") == old["lifecycle_bytes"], label
+        assert new["misfit"] == old["misfit"], label
+        for f in PHYSICAL_FIELDS:
+            assert new["model"][f].tobytes() == old["model"][f].tobytes(), (label, f)
+            assert new["raw"][f].tobytes() == old["raw"][f].tobytes(), (label, f)
+
+        def normalized(stdout, prefix):
+            return [line.replace(prefix + label, "<case>") for line in stdout.splitlines()
+                    if "Total real time of program" not in line]
+        assert normalized(new["stdout"], "start_new_") == normalized(old["stdout"], "start_old_"), label
+    assert "Exact PSV vp/vs check" in new["stdout"]
+    assert "rejected trials 0 of" not in new["stdout"]       # the vpvs case rejects trials
+
+
+@pytest.mark.optional_prerequisite   # needs base-commit binaries
+def test_switch_off_ignores_the_vpvs_condition_like_the_base(experiment):
+    """OPT_BOUNDS = 0: a start model below the vp/vs bound in a frame cell runs
+    and equals the base build bit for bit (DENISE_P2_BASE_BINARY)."""
+    e = experiment; config = e["config"]
+    base_binary = os.environ.get("DENISE_P2_BASE_BINARY")
+    if not base_binary:
+        pytest.skip("DENISE_P2_BASE_BINARY is not set")
+    model = {f: list(v) for f, v in e["model"].items()}
+    k = file_index(config.nx - 2, 2, config)
+    model["vs"][k] = float(f32(model["vp"][k] / 1.15))
+    assert violates(model["vp"], model["vs"]).any()
+    _, new = e["active"]("off_violating_new", model=model, fixed_rho_q=False)
+    _, old = e["active"]("off_violating_base", model=model, fixed_rho_q=False,
+                         binary=Path(base_binary))
+    assert new["lifecycle_bytes"] == old["lifecycle_bytes"]
+    assert new["misfit"] == old["misfit"]
+    for f in PHYSICAL_FIELDS:
+        assert new["model"][f].tobytes() == old["model"][f].tobytes(), f
+        assert new["raw"][f].tobytes() == old["raw"][f].tobytes(), f

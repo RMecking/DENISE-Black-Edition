@@ -105,7 +105,22 @@ is evaluated and, on acceptance, stored.
   converted to double and compared as 3·vp² > 4·vs²; the squares of FP32
   values are exact in double, so the comparison has no rounding. The
   threshold is held once, in `include/visco_psv_exact_bounds.h`, as the
-  square of the ratio (4/3). The start model is not checked.
+  square of the ratio (4/3).
+- **Start model (Owner decision 2026-11-28).** With `OPT_BOUNDS` = 1 the
+  start model is checked before stage 1 with the same rule and on the same
+  cells as the trials: all cells of every rank, the CPML frame included.
+  The decision is collective. A violation rejects the run before stage 1;
+  the message gives the number of violating cells, how many of them have
+  vs = 0, and the first violating cell (global index (gj − 1)·NXG + (gi − 1)
+  with gi, gj, vp and vs). With `OPT_BOUNDS` = 0 nothing is checked.
+- **Known limits.**
+  - Models with vs = 0 (water, acoustic cells) cannot be inverted with
+    `OPT_BOUNDS` = 1; they are rejected before stage 1. How such models are
+    treated is decided when a PSV inversion with water is due.
+  - Lower bounds of 0 in a deck (`VPLOWERLIM`, `VSLOWERLIM`) are not
+    changed by the code. A trial projected onto vp = 0 or vs = 0 is invalid.
+    Meaningful lower bounds belong in the criteria file of the respective
+    run.
 - **Acceptance.** A trial is accepted if g_rawᵀs < 0 and
   J(m_trial) ≤ J(m_k) + c₁ · g_rawᵀs, with c₁ = 10⁻⁴ (constant).
 - **Trials without a forward run.** A trial that changes nothing (s = 0) is

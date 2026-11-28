@@ -696,6 +696,8 @@ void visco_psv_exact_replay_begin(int first_timestep);
 void visco_psv_exact_replay_end(size_t compared[6], size_t mismatches[6]);
 double visco_psv_exact_active_step(
         const struct visco_psv_exact_fwi_request *request);
+/* PSV-P-2b: start-model check of the vp/vs condition (OPT_BOUNDS = 1). */
+void visco_psv_exact_check_start_model(float **vp, float **vs);
 /* PSV-P-2 search direction (docs/psv_p2_search_direction.md). */
 struct visco_psv_exact_direction_report {
    double gp;              /* sum raw gradient * direction, must be > 0 */

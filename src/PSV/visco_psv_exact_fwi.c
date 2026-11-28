@@ -1,6 +1,7 @@
 /* Active five-parameter viscoelastic P/SV steepest-descent lifecycle. */
 #include "fd.h"
 #include "visco_psv_exact_bounds.h"
+#include <limits.h>
 
 extern int NX, NY, MYID_SHOT, POS[3], STEPMAX, NPROCX, NPROCY;
 extern int INV_VP_ITER, INV_VS_ITER, INV_RHO_ITER, INV_QS_ITER;
@@ -12,6 +13,7 @@ extern float *FL, Q_APPROX_FMIN, Q_APPROX_FMAX, Q_APPROX_DF;
 extern char INV_MODELFILE[STRING_SIZE], JACOBIAN[STRING_SIZE];
 extern MPI_Comm SHOT_COMM;
 extern int OPT_BOUNDS, OPT_DIAG_OUT;
+extern int NXG;
 extern float SRTRADIUS;
 
 
@@ -135,6 +137,40 @@ static int trial_projected(struct matPSV *material,float ***base,
         material->pqs[j][i]=trial[EXACT_QS];
     }
     return 1;
+}
+
+/* PSV-P-2b (Owner decision 2026-11-28, "Ja, abweisen"): with OPT_BOUNDS = 1
+ * the start model must satisfy the H-1 condition (vp > 0, vs > 0,
+ * vp/vs > 2/sqrt(3)) with the rule of the trial check, in the same cells
+ * (i = 1..NX, j = 1..NY of every rank, the CPML frame included).  The
+ * decision is collective over SHOT_COMM and is taken before stage 1; a
+ * violation rejects the run with the number of violating cells, of those
+ * with vs = 0, and the first violating cell (global index
+ * (gj - 1)*NXG + (gi - 1)).  With OPT_BOUNDS = 0 nothing is checked. */
+void visco_psv_exact_check_start_model(float **vp,float **vs){
+    long local[2]={0,0},global[2],first=LONG_MAX,first_global;
+    int i,j;
+    if(OPT_BOUNDS!=1) return;
+    for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
+        long index;
+        if(visco_psv_exact_bounds_admissible(vp[j][i],vs[j][i])) continue;
+        index=(long)(j+POS[2]*NY-1)*(long)NXG+(long)(i+POS[1]*NX-1);
+        local[0]++;
+        if(vs[j][i]==0.0f) local[1]++;
+        if(index<first) first=index;
+    }
+    MPI_Allreduce(local,global,2,MPI_LONG,MPI_SUM,SHOT_COMM);
+    if(global[0]==0) return;
+    MPI_Allreduce(&first,&first_global,1,MPI_LONG,MPI_MIN,SHOT_COMM);
+    if(first==first_global){
+        long gi=first_global%NXG+1,gj=first_global/NXG+1;
+        int li=(int)(gi-(long)POS[1]*NX),lj=(int)(gj-(long)POS[2]*NY);
+        printf(" Exact visco PSV FWI: the start model violates vp > 0, vs > 0, vp/vs > 2/sqrt(3) in %ld cells (%ld of them with vs = 0); first violating cell: global index %ld, gi %ld, gj %ld, vp %.9g, vs %.9g.\n",
+               global[0],global[1],first_global,gi,gj,(double)vp[lj][li],(double)vs[lj][li]);
+        fflush(stdout);
+    }
+    MPI_Barrier(SHOT_COMM);
+    err(" Exact visco PSV FWI (OPT_BOUNDS = 1): the start model violates the vp/vs condition of H-1 (vp > 0, vs > 0, vp/vs > 2/sqrt(3)) and is rejected before stage 1. Models with vs = 0 (water, acoustic cells) cannot be inverted with OPT_BOUNDS = 1. ");
 }
 
 static void restore_base(struct matPSV *material,float ***base,

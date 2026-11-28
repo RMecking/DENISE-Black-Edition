@@ -420,6 +420,9 @@ void FWI_PSV()
       read_par_inv_silent(FP_stage, nstage, stagemax);
       visco_psv_exact_direction_check_config();
     }
+    /* PSV-P-2b (Owner decision 2026-11-28): with OPT_BOUNDS = 1 a start
+     * model that violates the vp/vs condition is rejected before stage 1. */
+    visco_psv_exact_check_start_model(matPSV.ppi, matPSV.pu);
   }
   /* Begin of FWI-workflow */
   for (nstage = 1; nstage <= stagemax; nstage++)
