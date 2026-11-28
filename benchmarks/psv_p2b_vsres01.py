@@ -2,6 +2,7 @@
 
 Commands (set DENISE_P2_B3S2_ROOT to a directory outside the repository):
     prepare       models, decks and jobs.json; no solver is launched
+    rewrite-gradients  rev 2: gradient decks with OPT_DIAG_OUT = 1 (no solver)
     observe       copy the bank data into the gradient and inversion cases
     run CASE      one run under an explicit budget (Owner release), as in B3-S2
     sensitivity   S1-S4 from the banks and gradients (fixed thresholds)
@@ -30,6 +31,12 @@ BANKS = ("bank-background", "bank-vs-plus", "bank-vs-minus", "bank-vp-plus")
 GRADIENTS = {"grad-vs-plus": "bank-vs-plus", "grad-vs-minus": "bank-vs-minus",
              "grad-vp-plus": "bank-vp-plus"}
 INVERSION = ("inversion", "bank-vs-plus")
+# rev 2 (Owner release 2026-11-28): the gradient decks write the raw gradient
+# as the P-2 diagnostic file (OPT_DIAG_OUT = 1); the harness drops the
+# variable that writes jacobian/gradient.raw.*, and the diagnostic only writes
+# output.  The file is the unchanged raw gradient (tests of P-2).
+GRADIENT_RECORDS = {"OPT_DIAG_OUT": 1}
+GRADIENT_FILE = "gradient_p2_stage_1_it_1.grad.{field}"
 # frozen thresholds (spec "sensitivity" and "criteria")
 S1_MIN, S2_MAX, S3_MIN, S4_MAX = 0.3, 0.10, 1.0e-4, 0.8
 K1_MIN, K2_DISTANCE_M, K2_RANGE, K3_MAX = 0.30, 50.0, (0.30, 1.30), 0.25
@@ -199,10 +206,7 @@ def prepare():
             jobs[bank] = base.write_case(r / bank, rr, mode=0, model=r / "models" / bank[5:],
                                          shots_x=shots, backend="cuda")
         for name, bank in GRADIENTS.items():
-            jobs[name] = base.write_case(r / name, rr, mode=1, model=r / "models" / "background",
-                                         shots_x=shots, backend="cuda", arm="D",
-                                         stages=rr["stages_hz"][:1], iterations=1)
-            jobs[name]["bank"] = bank
+            jobs[name] = write_gradient_case(r, name, bank, rr, shots)
         name, bank = INVERSION
         jobs[name] = base.write_case(r / name, rr, mode=1, model=r / "models" / "background",
                                      shots_x=shots, backend="cuda", arm="D")
@@ -216,6 +220,40 @@ def prepare():
         p2_harness_sha256=base.sha(base.__file__),
         models={str(p.relative_to(r)): base.sha(p) for p in sorted((r / "models").glob("*/*"))}))
     print("prepared", r, "- no solver launched", flush=True)
+
+
+def write_gradient_case(r, name, bank, rr, shots):
+    job = base.write_case(r / name, rr, mode=1, model=r / "models" / "background",
+                          shots_x=shots, backend="cuda", arm="D",
+                          stages=rr["stages_hz"][:1], iterations=1)
+    path = r / name / "denise.inp"
+    path.write_text(base.replace_parameters(path.read_text(), GRADIENT_RECORDS))
+    job["bank"] = bank
+    return job
+
+
+def rewrite_gradients():
+    """rev 2: keep the first gradient cases as <name>-r0 (evidence) and write
+    the gradient decks again with GRADIENT_RECORDS; nothing else changes."""
+    r1.install(); s = spec(); rr = rules(s); r = base.root()
+    jobs = json.loads((r / "jobs.json").read_text())
+    with acquisition(s):
+        for name, bank in GRADIENTS.items():
+            old = r / f"{name}-r0"
+            if old.exists():
+                raise FileExistsError(old)
+            if (r / name).exists():
+                (r / name).rename(old)
+                jobs[f"{name}-r0"] = jobs.pop(name)
+            jobs[name] = write_gradient_case(r, name, bank, rr, rr["training_x_m"])
+            jobs[name]["input_sha256"] = base.bindings(r / name)
+    base.save(r / "jobs.json", jobs)
+    prep = json.loads((r / "preparation.json").read_text())
+    prep.setdefault("revisions", []).append(dict(
+        rev=2, change="gradient decks with OPT_DIAG_OUT = 1; first gradient cases kept as *-r0",
+        spec_sha256=base.sha(SPEC), harness_sha256=base.sha(__file__)))
+    base.save(r / "preparation.json", prep)
+    print("gradient decks rewritten - no solver launched", flush=True)
 
 
 def observe():
@@ -261,8 +299,8 @@ def sensitivity():
         if not base.eval_done(r / name):
             raise SystemExit(f"{name}: no complete run")
     ms = {k: {f: v.astype(np.float64) for f, v in m.items()} for k, m in models(s).items()}
-    grads = {g[5:]: {f: _read(r / g / "jacobian" / f"gradient.raw.{f}", rr) for f in ("vp", "vs")}
-             for g in GRADIENTS}
+    grads = {g[5:]: {f: _read(r / g / "jacobian" / GRADIENT_FILE.format(field=f), rr)
+                     for f in ("vp", "vs")} for g in GRADIENTS}
     data = {b[5:]: _bank_data(r / b, s, rr) for b in BANKS}
     result = sensitivity_metrics(s, ms["background"], ms, grads, data)
     result.update(spec_sha256=base.sha(SPEC), harness_sha256=base.sha(__file__))
@@ -289,7 +327,7 @@ def assess():
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("prepare", "observe", "sensitivity", "assess"):
+    for name in ("prepare", "rewrite-gradients", "observe", "sensitivity", "assess"):
         sub.add_parser(name)
     p = sub.add_parser("run"); p.add_argument("case")
     p.add_argument("--wall-seconds", type=float, required=True)
@@ -300,7 +338,8 @@ def main():
     if a.command == "run":
         run(a.case, a.wall_seconds, a.rss_gib, a.owner_release, a.segments)
     else:
-        dict(prepare=prepare, observe=observe, sensitivity=sensitivity, assess=assess)[a.command]()
+        dict(prepare=prepare, observe=observe, sensitivity=sensitivity, assess=assess,
+             **{"rewrite-gradients": rewrite_gradients})[a.command]()
 
 
 if __name__ == "__main__":

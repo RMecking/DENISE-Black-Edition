@@ -123,8 +123,37 @@ def test_prepare_writes_decks_without_a_solver(vsres, tmp_path, monkeypatch):
         assert line.replace(" ", "") in deck.replace(" ", ""), line
     flow = (root / "inversion" / "workflow.inp").read_text().splitlines()
     assert len(flow) == 3
+    assert "\nOPT_DIAG_OUT =0\n" in deck              # the inversion writes no diagnostics
+    for g in ("grad-vs-plus", "grad-vs-minus", "grad-vp-plus"):
+        assert "\nOPT_DIAG_OUT = 1\n" in (root / g / "denise.inp").read_text(), g
     grad_flow = (root / "grad-vs-plus" / "workflow.inp").read_text().splitlines()
     assert len(grad_flow) == 2 and jobs["grad-vs-plus"]["iterations"] == 1
     assert jobs["inversion"]["bank"] == "bank-vs-plus"
     model = np.fromfile(root / "models" / "vs-plus" / "model.vs", "<f4").reshape(200, 100)
     assert model[99, 49] == pytest.approx(1365.0, rel=1e-6)
+
+
+def test_rewrite_gradients_keeps_the_first_cases(vsres, tmp_path, monkeypatch):
+    """rev 2: the first gradient cases stay as *-r0; the new decks differ only
+    in OPT_DIAG_OUT; banks and inversion are untouched."""
+    monkeypatch.setenv("DENISE_P2_B3S2_ROOT", str(tmp_path / "root"))
+    vsres.prepare()
+    root = tmp_path / "root"
+    before = json.loads((root / "jobs.json").read_text())
+    for g in vsres.GRADIENTS:          # simulate rev-1 decks (no diagnostics)
+        path = root / g / "denise.inp"
+        path.write_text(path.read_text().replace("\nOPT_DIAG_OUT = 1\n", "\nOPT_DIAG_OUT =0\n"))
+        (root / g / "stdout.log").write_text("first run")
+    vsres.rewrite_gradients()
+    jobs = json.loads((root / "jobs.json").read_text())
+    for g in vsres.GRADIENTS:
+        assert (root / f"{g}-r0" / "stdout.log").read_text() == "first run"
+        assert f"{g}-r0" in jobs and g in jobs and not (root / g / "stdout.log").exists()
+        new = (root / g / "denise.inp").read_text().splitlines()
+        old = (root / f"{g}-r0" / "denise.inp").read_text().splitlines()
+        assert [(a, b) for a, b in zip(old, new) if a != b] == [("OPT_DIAG_OUT =0", "OPT_DIAG_OUT = 1")]
+    for name in list(vsres.BANKS) + ["inversion"]:
+        assert jobs[name] == before[name], name
+    assert json.loads((root / "preparation.json").read_text())["revisions"][0]["rev"] == 2
+    with pytest.raises(FileExistsError):
+        vsres.rewrite_gradients()
