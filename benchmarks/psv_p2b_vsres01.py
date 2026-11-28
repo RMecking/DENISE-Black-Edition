@@ -4,6 +4,8 @@ Commands (set DENISE_P2_B3S2_ROOT to a directory outside the repository):
     prepare       models, decks and jobs.json; no solver is launched
     rewrite-gradients  rev 2: gradient decks with OPT_DIAG_OUT = 1 (no solver)
     add-inversion-r3   rev 3: the inversion case with STEPMAX 12 (no solver)
+    add-inversion-blind  rev 4: blind inversion on the -vs bank (no solver)
+    assess-blind       rev 4: K1-K3 of the blind inversion against the -vs truth
     observe       copy the bank data into the gradient and inversion cases
     run CASE      one run under an explicit budget (Owner release), as in B3-S2
     sensitivity   S1-S4 from the banks and gradients (fixed thresholds)
@@ -34,6 +36,8 @@ GRADIENTS = {"grad-vs-plus": "bank-vs-plus", "grad-vs-minus": "bank-vs-minus",
 # rev 3: the assessed inversion (STEPMAX 12); the first one ("inversion",
 # STEPMAX 6) stays in the root as the missed run of rev 1/2.
 INVERSION = ("inversion-r3", "bank-vs-plus")
+# rev 4: blind run with the -5 % anomaly (case, bank, truth model, sign)
+BLIND = ("inversion-r4-minus", "bank-vs-minus", "vs-minus", -1.0)
 # rev 2 (Owner release 2026-11-28): the gradient decks write the raw gradient
 # as the P-2 diagnostic file (OPT_DIAG_OUT = 1); the harness drops the
 # variable that writes jacobian/gradient.raw.*, and the diagnostic only writes
@@ -172,12 +176,15 @@ def sensitivity_metrics(s, start, truths, gradients, data):
                 thresholds=dict(S1=S1_MIN, S2=S2_MAX, S3=S3_MIN, S4=S4_MAX))
 
 
-def k_criteria(s, start, final, truth):
+def k_criteria(s, start, final, truth, sign=1.0):
+    """sign: sign of the true anomaly (rev 4). K2 takes the extreme of
+    sign * (vs_final - vs_start) and its value relative to the peak size;
+    for sign = +1 this is the rule of rev 1-3 unchanged."""
     m, reg = mask(s), region(s); x, z = coordinates(s)
     e0 = float(np.linalg.norm((start["vs"] - truth["vs"])[reg]))
     e1 = float(np.linalg.norm((final["vs"] - truth["vs"])[reg]))
     k1 = (e0 - e1) / e0
-    change = np.where(m, final["vs"] - start["vs"], -np.inf)
+    change = np.where(m, sign * (final["vs"] - start["vs"]), -np.inf)
     i, j = np.unravel_index(int(np.argmax(change)), change.shape)
     cx, cz = s["anomaly"]["centre_m"]
     distance = float(math.hypot(x[i, j] - cx, z[i, j] - cz))
@@ -281,6 +288,28 @@ def add_inversion_r3():
     print(f"{name} written - no solver launched", flush=True)
 
 
+def add_inversion_blind():
+    """rev 4: the blind inversion case (data of the -vs bank); no solver."""
+    r1.install(); s = spec(); rr = rules(s); r = base.root()
+    jobs = json.loads((r / "jobs.json").read_text())
+    name, bank = BLIND[:2]
+    if (r / name).exists() or name in jobs:
+        raise FileExistsError(r / name)
+    with acquisition(s):
+        jobs[name] = base.write_case(r / name, rr, mode=1, model=r / "models" / "background",
+                                     shots_x=rr["training_x_m"], backend="cuda", arm="D")
+    jobs[name]["bank"] = bank
+    jobs[name]["input_sha256"] = base.bindings(r / name)
+    base.save(r / "jobs.json", jobs)
+    prep = json.loads((r / "preparation.json").read_text())
+    prep.setdefault("revisions", []).append(dict(
+        rev=4, change=f"blind inversion case {name} on {bank}",
+        spec_sha256=base.sha(SPEC), criteria_sha256=base.sha(r1.CRITERIA),
+        harness_sha256=base.sha(__file__)))
+    base.save(r / "preparation.json", prep)
+    print(f"{name} written - no solver launched", flush=True)
+
+
 def observe():
     r = base.root(); jobs = json.loads((r / "jobs.json").read_text())
     for name, job in jobs.items():
@@ -333,8 +362,8 @@ def sensitivity():
     print(json.dumps(result, indent=2))
 
 
-def assess():
-    s = spec(); rr = rules(s); r = base.root(); case = r / INVERSION[0]
+def assess(case_name=None, truth_name="vs-plus", sign=1.0, out="criteria-results.json"):
+    s = spec(); rr = rules(s); r = base.root(); case = r / (case_name or INVERSION[0])
     status = base.run_status(case, rr)
     ms = {k: {f: v.astype(np.float64) for f, v in m.items()} for k, m in models(s).items()}
     result = dict(status=status, run=base.run_report(case), spec_sha256=base.sha(SPEC),
@@ -342,18 +371,24 @@ def assess():
     if status == "complete":
         n, it = len(rr["stages_hz"]), rr["iterations"]
         final = {f: _read(case / "model" / f"inverted_stage_{n}_it_{it}.{f}", rr) for f in ("vp", "vs")}
-        result["criteria"] = k_criteria(s, ms["background"], final, ms["vs-plus"])
+        result["criteria"] = k_criteria(s, ms["background"], final, ms[truth_name], sign)
     else:
         result["criteria"] = {k: dict(met=False, reason=f"inversion {status} (E-15)") for k in ("K1", "K2", "K3")}
-    base.save(r / "criteria-results.json", result)
+    result.update(case=case.name, truth=truth_name, sign=sign)
+    base.save(r / out, result)
     print(json.dumps(result, indent=2))
+
+
+def assess_blind():
+    name, _, truth, sign = BLIND
+    assess(name, truth, sign, "criteria-results-blind.json")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("prepare", "rewrite-gradients", "add-inversion-r3", "observe", "sensitivity",
-                 "assess"):
+    for name in ("prepare", "rewrite-gradients", "add-inversion-r3", "add-inversion-blind",
+                 "observe", "sensitivity", "assess", "assess-blind"):
         sub.add_parser(name)
     p = sub.add_parser("run"); p.add_argument("case")
     p.add_argument("--wall-seconds", type=float, required=True)
@@ -366,7 +401,8 @@ def main():
     else:
         dict(prepare=prepare, observe=observe, sensitivity=sensitivity, assess=assess,
              **{"rewrite-gradients": rewrite_gradients,
-                "add-inversion-r3": add_inversion_r3})[a.command]()
+                "add-inversion-r3": add_inversion_r3, "add-inversion-blind": add_inversion_blind,
+                "assess-blind": assess_blind})[a.command]()
 
 
 if __name__ == "__main__":

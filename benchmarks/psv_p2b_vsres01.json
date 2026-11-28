@@ -110,6 +110,14 @@
  "abort": "a time or memory limit is an abort; a CUDA failure ends the run and is reported with its first failure line, at most one repetition with identical inputs after an Owner release; a line-search stop ends the inversion and K1-K3 are missed",
  "revisions": [
   "rev 2 (2026-11-28, Owner release in the worker session): the raw gradients of the sensitivity check are read from the P-2 diagnostic files gradient_p2_stage_1_it_1.grad.{vp,vs} (OPT_DIAG_OUT = 1 in the three gradient decks, output only); rev 1 read jacobian/gradient.raw.*, which the harness does not write. Thresholds, models, banks and criteria unchanged; no S or K value had been computed.",
-  "rev 3 (2026-11-28): inversion stepmax 6 -> 12 in a new inversion case 'inversion-r3'; the first inversion ('inversion', STEPMAX 6) stays as missed (E-15). Owner decision 2026-11-28 'Ja, STEPMAX 12' (coordination session): STEPMAX 12 instead of 6, chosen after the missed first control-case run and an EXPLORATORY sandbox run with STEPMAX 12 (PSV-P2B-SANDBOX-ARMIJO-20261128); thresholds, limits, stages, iterations, EPS_SCALE and abort rules unchanged"
- ]
+  "rev 3 (2026-11-28): inversion stepmax 6 -> 12 in a new inversion case 'inversion-r3'; the first inversion ('inversion', STEPMAX 6) stays as missed (E-15). Owner decision 2026-11-28 'Ja, STEPMAX 12' (coordination session): STEPMAX 12 instead of 6, chosen after the missed first control-case run and an EXPLORATORY sandbox run with STEPMAX 12 (PSV-P2B-SANDBOX-ARMIJO-20261128); thresholds, limits, stages, iterations, EPS_SCALE and abort rules unchanged",
+  "rev 4 (2026-11-28): blind inversion 'inversion-r4-minus' (Owner decision 'Ja, Blindlauf'): as inversion-r3 (D-R1, STEPMAX 12, same stages, iterations, thresholds and abort rule) on the data of bank-vs-minus, truth vs = 1300 (1 - 0.05 G); K2 takes the extreme of sign * (vs_final - vs_start) with sign = -1 and the value relative to the peak size 0.05 * 1300 m/s (for sign +1 the rule is unchanged); frozen before the run"
+ ],
+ "blind": {
+  "case": "inversion-r4-minus",
+  "bank": "bank-vs-minus",
+  "truth": "vs-minus",
+  "sign": -1,
+  "known_before": "no inversion with the -vs data; only the sensitivity runs grad-vs-minus (rev 1 and rev 2), each one iteration at 3.5 Hz (gradient S1/S2 values reported; their stored one-step models were not evaluated)"
+ }
 }

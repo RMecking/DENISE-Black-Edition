@@ -182,3 +182,35 @@ def test_add_inversion_r3_keeps_the_first_inversion(vsres, tmp_path, monkeypatch
          "maximum_number_of_attemps_to_find_a_step_length_(STEPMAX) = 12")]
     with pytest.raises(FileExistsError):
         vsres.add_inversion_r3()
+
+
+def test_k_criteria_for_the_negative_anomaly(vsres):
+    """rev 4: K2 follows the sign of the anomaly; for sign +1 nothing changes."""
+    s = vsres.spec(); ms = fields(vsres, s); start, minus, plus = ms["background"], ms["vs-minus"], ms["vs-plus"]
+    perfect = vsres.k_criteria(s, start, minus, minus, -1.0)
+    assert perfect["K1"]["met"] and perfect["K2"]["met"] and perfect["K3"]["met"]
+    assert perfect["K2"]["distance_m"] == 0.0 and perfect["K2"]["cell"] == [100, 50]
+    assert perfect["K2"]["amplitude_ratio"] == pytest.approx(1.0, rel=1e-6)
+    # with the sign of rev 1-3 the negative anomaly would not be found
+    assert not vsres.k_criteria(s, start, minus, minus)["K2"]["met"]
+    # a recovered anomaly of the wrong sign misses K2 (and K1)
+    wrong = vsres.k_criteria(s, start, plus, minus, -1.0)
+    assert not wrong["K2"]["met"] and not wrong["K1"]["met"]
+    third = dict(start, vs=start["vs"] + (minus["vs"] - start["vs"]) / 3.0)
+    r = vsres.k_criteria(s, start, third, minus, -1.0)
+    assert r["K1"]["met"] and r["K2"]["met"] and r["K2"]["amplitude_ratio"] == pytest.approx(1.0 / 3.0, rel=1e-6)
+    # sign +1 is the rule of rev 1-3
+    for final in (plus, third, start):
+        assert vsres.k_criteria(s, start, final, plus) == vsres.k_criteria(s, start, final, plus, 1.0)
+
+
+def test_blind_case_uses_the_minus_bank_and_the_r3_deck(vsres, tmp_path, monkeypatch):
+    monkeypatch.setenv("DENISE_P2_B3S2_ROOT", str(tmp_path / "root"))
+    vsres.prepare(); vsres.add_inversion_blind()
+    root = tmp_path / "root"; jobs = json.loads((root / "jobs.json").read_text())
+    assert vsres.BLIND == ("inversion-r4-minus", "bank-vs-minus", "vs-minus", -1.0)
+    assert jobs["inversion-r4-minus"]["bank"] == "bank-vs-minus"
+    for f in ("denise.inp", "workflow.inp", "source.dat", "receivers.dat"):
+        assert (root / "inversion-r4-minus" / f).read_bytes() == (root / "inversion-r3" / f).read_bytes(), f
+    with pytest.raises(FileExistsError):
+        vsres.add_inversion_blind()
