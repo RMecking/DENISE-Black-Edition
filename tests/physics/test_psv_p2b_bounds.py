@@ -667,3 +667,37 @@ def test_switch_off_ignores_the_vpvs_condition_like_the_base(experiment):
     for f in PHYSICAL_FIELDS:
         assert new["model"][f].tobytes() == old["model"][f].tobytes(), f
         assert new["raw"][f].tobytes() == old["raw"][f].tobytes(), f
+
+
+FRAME_CAP = 3300.0   # VPUPPERLIM above every interior trial, below the frame cell
+
+
+def test_vpvs_violation_in_a_frame_cell_only_invalidates_every_trial(experiment):
+    """NB-1: the trial check covers the CPML frame. One frame cell has
+    vp = 3500, vs = 2900 (vp/vs = 1.207, admissible); VPUPPERLIM = 3300 clamps
+    it to 3300/2900 = 1.138 < 2/sqrt(3) in every trial (the direction is zero
+    in the frame). No other cell reaches the cap, so the only violation of
+    every trial lies in the frame: the run stops with the H-1 message."""
+    e = experiment; config = e["config"]
+    model = {f: list(v) for f, v in e["model"].items()}
+    k = file_index(config.nx - 2, 2, config)
+    assert not masked(config)[k]
+    model["vp"][k] = 3500.0; model["vs"][k] = 2900.0
+    vp = np.asarray(model["vp"], dtype=np.float32); vs = np.asarray(model["vs"], dtype=np.float32)
+    assert not violates(vp, vs).any()                           # admissible start model
+    above = np.flatnonzero(vp > np.float32(FRAME_CAP))
+    assert above.tolist() == [k]                                # only the frame cell is clamped
+    # every other cell stays more than 2 % below the cap; a trial moves it by at
+    # most EPS_SCALE = 1 % of the masked model maximum, so it is never clamped
+    others = np.delete(vp, k)
+    assert 1.02 * float(others.max()) < FRAME_CAP
+    capped = vp.copy(); capped[k] = np.float32(FRAME_CAP)
+    assert np.flatnonzero(violates(capped, vs)).tolist() == [k]
+    case = make_case(e, "vpvs_frame", records=dict(PRECONDITIONED, OPT_BOUNDS=1),
+                     parameters={"STEPMAX": 3, "VPUPPERLIM": FRAME_CAP}, model=model)
+    run, text = run_expecting_failure(e, case)
+    assert run.returncode != 0, result_summary(run)
+    assert "every trial violates the vp/vs condition" in text, result_summary(run)
+    assert re.search(r" 4 of 4 trials violate vp > 0, vs > 0, vp/vs > 2/sqrt\(3\); "
+                     r"no trial forward was run", text), result_summary(run)
+    assert "accepted alpha" not in text
