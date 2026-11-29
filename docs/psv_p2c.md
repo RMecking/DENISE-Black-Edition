@@ -121,6 +121,12 @@ States (`include/visco_psv_exact_linesearch.h`):
 - In an iteration that ends the stage without acceptance the report has
   `accepted_alpha` and `accepted_objective` null, `persisted_prefix` empty,
   `p2_first_trial_accepted` false.
+- A stop in the direction builder (`all_blocked`, `no_descent` from g·p ≤ 0,
+  `nonfinite`) and a zero or non-finite raw gradient abort before the
+  lifecycle report of that iteration is written, unless record 137 = 1 lets
+  the stage end. The state is then named on stdout only; the lifecycle file
+  is that of the last accepted iteration. A failed line search (trials
+  evaluated) is named in both, also when it aborts.
 - **Identity.** With `OPT_ALPHA_ADAPT` = 0 and `OPT_LS_FAIL_NEXT_STAGE` = 0
   nothing of the above is printed or written, and every output is
   byte-identical to the base `84c189f1` on CPU and CUDA: model and jacobian
