@@ -102,16 +102,28 @@ def test_water_layer_mode2_publishes_raw_pair(tmp_path,migration_library,denise_
 
 
 @pytest.mark.parametrize("fs",[0,1])
-def test_cuda_fluid_migration_request_fails_before_images(replay,fs):
+def test_cuda_fluid_migration_request_publishes_restricted_images(replay,fs):
     _,libs=replay;exp=ref.fixture("horizontal",fs)
     data=np.ones((exp.nt,len(exp.receivers),2),np.float32)
     owner=driver.RequestOwner(exp,[data]);owner.request.free_surface=fs
+    expected=independent_image(exp,data,fs)
     for mode,lib in libs.items():
         result=driver.MigrationResult()
-        rc=lib.denise_cuda_m9_migrate_request(C.byref(owner.request),C.byref(result))
-        assert rc!=0
-        assert b"FLUID-4" in lib.denise_cuda_m9_migration_last_error()
+        try:
+            rc=lib.denise_cuda_m9_migrate_request(C.byref(owner.request),C.byref(result))
+            assert rc==0,lib.denise_cuda_m9_migration_last_error()
+            assert result.cell_count==exp.nx*exp.ny and result.shots_completed==1
+            assert result.image_lambda_raw and result.image_mu_raw
+            images=np.stack([np.ctypeslib.as_array(a,shape=(result.cell_count,)).copy().reshape(exp.mu.shape)
+                for a in (result.image_lambda_raw,result.image_mu_raw)])
+            assert np.isfinite(images).all()
+            assert np.all(images[1][exp.mu==0].view(np.uint64)==0)
+            assert np.linalg.norm(images[0][exp.mu==0])>0
+            assert np.linalg.norm(images[1][exp.mu>0])>0
+            assert np.linalg.norm(images-expected)/np.linalg.norm(expected)<=6e-5
+            if fs:np.testing.assert_array_equal(images[0][0],0.)
+        finally:lib.denise_cuda_m9_migration_result_destroy(C.byref(result))
         assert not result.image_lambda_raw and not result.image_mu_raw
         assert e1.ledger(lib)[:3]==(0,0,0)
-        lib.denise_cuda_m9_migration_result_destroy(C.byref(result))
-        ref.record("cuda_boundary",fs=fs,mode=mode,FLUID4=True,no_images=True,no_owned_resources=True)
+        ref.record("cuda_restricted_request",fs=fs,mode=mode,raw_images=True,
+                   water_gmu_positive_zero=True,no_owned_resources=True)
