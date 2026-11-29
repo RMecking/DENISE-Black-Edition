@@ -320,9 +320,11 @@ def test_reflection_metrics_preserve_signed_polarity_and_detect_wrong_sign():
     reflection = [0.0, 1.02, -2.04, 1.02, 0.0]
     wrong_sign = [-value for value in reflection]
     assert math.isclose(signed_amplitude_alpha(reflection, calibration), 1.02)
-    assert normalized_correlation(reflection, calibration) == 1.0
+    assert math.isclose(normalized_correlation(reflection, calibration), 1.0,
+                        rel_tol=0.0, abs_tol=1e-12)
     assert signed_amplitude_alpha(wrong_sign, calibration) < 0.0
-    assert normalized_correlation(wrong_sign, calibration) == -1.0
+    assert math.isclose(normalized_correlation(wrong_sign, calibration), -1.0,
+                        rel_tol=0.0, abs_tol=1e-12)
     assert relative_l2(calibration, reflection) < 0.05
     assert finite_nonzero(reflection)
 
