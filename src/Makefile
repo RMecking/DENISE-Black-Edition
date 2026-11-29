@@ -135,6 +135,7 @@ DENISE += alloc_fwiPSV.c \
 	  visco_psv_exact_direction.c \
 	  visco_psv_exact_lbfgs.c \
 	  visco_psv_exact_bounds.c \
+	  visco_psv_exact_linesearch.c \
 	  ass_gradPSV.c \
 	  calc_mat_change_test_PSV.c \
 	  calc_res_PSV.c \

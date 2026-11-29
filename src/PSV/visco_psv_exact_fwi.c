@@ -1,6 +1,7 @@
 /* Active five-parameter viscoelastic P/SV steepest-descent lifecycle. */
 #include "fd.h"
 #include "visco_psv_exact_bounds.h"
+#include "visco_psv_exact_linesearch.h"
 #include <limits.h>
 
 extern int NX, NY, MYID_SHOT, POS[3], STEPMAX, NPROCX, NPROCY;
@@ -15,6 +16,9 @@ extern MPI_Comm SHOT_COMM;
 extern int OPT_BOUNDS, OPT_DIAG_OUT;
 extern int NXG;
 extern float SRTRADIUS;
+/* PSV-P-2c (docs/psv_p2c.md) */
+extern int OPT_ALPHA_ADAPT, OPT_LS_FAIL_NEXT_STAGE, ITERMAX;
+extern float OPT_ALPHA_ADAPT_FACTOR;
 
 
 enum { EXACT_VP, EXACT_VS, EXACT_RHO, EXACT_QP, EXACT_QS, EXACT_FIELDS };
@@ -249,6 +253,96 @@ static void write_named_ranks(FILE *report,const char *name,
                 k+1<EXACT_FIELDS?", ":"},\n");
 }
 
+/* P-2b messages of a failed projected line search, unchanged in wording
+ * and order (moved here from the active step by P-2c). */
+static void p2b_line_search_failure(int vpvs_trials,int trial_count,
+        int valid_trials,int moved_trials,int descending_trials){
+    if(OPT_BOUNDS==1 && vpvs_trials==trial_count){
+        if(MYID_SHOT==0)
+            fprintf(stderr," Exact visco PSV projected line search: %d of %d trials violate vp > 0, vs > 0, vp/vs > 2/sqrt(3); no trial forward was run.\n",
+                    vpvs_trials,trial_count);
+        err(" Exact visco PSV projected line search: every trial violates the vp/vs condition (vp > 0, vs > 0, vp/vs > 2/sqrt(3), Owner decision H-1) in at least one cell. ");
+    }
+    if(OPT_BOUNDS==1){
+        switch(visco_psv_exact_bounds_failure(valid_trials,moved_trials,
+                                              descending_trials)){
+        case VISCO_PSV_EXACT_BOUNDS_FAIL_STATIONARY:
+            err(" Exact visco PSV projected line search: stationary under the bounds (no valid trial changes the model). ");
+            break;
+        case VISCO_PSV_EXACT_BOUNDS_FAIL_NO_DESCENT:
+            err(" Exact visco PSV projected line search: no descent direction (g_raw.s >= 0 for every trial that changes the model). ");
+            break;
+        case VISCO_PSV_EXACT_BOUNDS_FAIL_ARMIJO:
+            err(" Exact visco PSV projected line search: no trial satisfied the Armijo condition. ");
+            break;
+        default: break;
+        }
+    }
+    err(" Exact visco PSV line search found no strictly descending valid Trial. ");
+}
+
+/* ---- PSV-P-2c: initial step history and named stage ends. */
+static int p2c_stage=-1;
+static double p2c_previous_alpha=0.0;
+static int p2c_ended=0;
+static int *p2c_states=NULL,*p2c_subcases=NULL,p2c_nstates=0;
+static long p2c_pairs_stored=0,p2c_pairs_skipped=0,p2c_fallbacks=0;
+
+int visco_psv_exact_p2c_active(void){
+    return OPT_ALPHA_ADAPT==1 || OPT_LS_FAIL_NEXT_STAGE==1;
+}
+
+void visco_psv_exact_stage_end_line(int stage,int iter,int state,int subcase){
+    if(!visco_psv_exact_p2c_active() || MYID_SHOT!=0) return;
+    printf("Exact PSV stage end: stage %d iteration %d state %s subcase %s\n",
+           stage,iter,visco_psv_exact_stage_state_name(state),
+           visco_psv_exact_stop_name(subcase));
+    fflush(stdout);
+}
+
+static void p2c_record(int stage,int state,int subcase){
+    if(stage<1) return;
+    if(stage>p2c_nstates){
+        int k,*s=realloc(p2c_states,(size_t)stage*sizeof(int));
+        int *u;
+        if(!s) err(" Exact visco PSV stage-state allocation failed. ");
+        p2c_states=s;
+        u=realloc(p2c_subcases,(size_t)stage*sizeof(int));
+        if(!u) err(" Exact visco PSV stage-state allocation failed. ");
+        p2c_subcases=u;
+        for(k=p2c_nstates;k<stage;k++){ s[k]=VISCO_PSV_EXACT_STAGE_RUNNING; u[k]=0; }
+        p2c_nstates=stage;
+    }
+    p2c_states[stage-1]=state;
+    p2c_subcases[stage-1]=subcase;
+}
+
+int visco_psv_exact_stage_ended(void){
+    return p2c_ended;
+}
+
+/* End-of-run summary (P-2c active only): one line per stage; a run with a
+ * LINESEARCH_FAILED stage ends with an error (Owner decision 2026-11-29). */
+void visco_psv_exact_stage_summary(int stagemax){
+    int s,failed=0;
+    char text[STRING_SIZE];
+    if(!visco_psv_exact_p2c_active()) return;
+    for(s=1;s<=stagemax;s++){
+        int state=s<=p2c_nstates?p2c_states[s-1]:VISCO_PSV_EXACT_STAGE_RUNNING;
+        int sub=s<=p2c_nstates?p2c_subcases[s-1]:0;
+        if(visco_psv_exact_stage_is_failure(state)) failed++;
+        if(MYID_SHOT==0)
+            printf("Exact PSV stage summary: stage %d state %s subcase %s\n",s,
+                   visco_psv_exact_stage_state_name(state),visco_psv_exact_stop_name(sub));
+    }
+    if(MYID_SHOT==0) fflush(stdout);
+    if(failed){
+        snprintf(text,sizeof(text)," Exact visco PSV FWI: %d of %d stages ended in LINESEARCH_FAILED (OPT_LS_FAIL_NEXT_STAGE = 1); every model is written, but the run is not successful. ",
+                 failed,stagemax);
+        err(text);
+    }
+}
+
 double visco_psv_exact_active_step(
         const struct visco_psv_exact_fwi_request *request){
     struct matPSV *material=request->material;
@@ -279,11 +373,21 @@ double visco_psv_exact_active_step(
     struct visco_psv_exact_direction_report p2;
     int p2_enabled=visco_psv_exact_direction_enabled();
     FILE *report;
+    /* PSV-P-2c */
+    int p2c=visco_psv_exact_p2c_active();
+    int stage_end=VISCO_PSV_EXACT_STAGE_RUNNING,stop_sub=0,abort_after=0;
+    double alpha_start,local_rel[2]={0.0,0.0},max_rel[2]={0.0,0.0};
 
     if(!request || !visco_psv_exact_supported())
         err(" Exact visco PSV active step called outside its verified configuration. ");
     init_q_tau_mapping(&mapping,Q_PARAMETERIZATION_MODE,1,FL,
                        Q_APPROX_FMIN,Q_APPROX_FMAX,Q_APPROX_DF);
+    p2c_ended=0;
+    if(request->iter==1 || request->stage!=p2c_stage){
+        p2c_stage=request->stage;
+        p2c_previous_alpha=0.0;          /* stage start: EPS_SCALE */
+        p2c_pairs_stored=p2c_pairs_skipped=p2c_fallbacks=0;
+    }
     gradient[EXACT_VP]=fwi->waveconv;
     gradient[EXACT_VS]=fwi->waveconv_u;
     gradient[EXACT_RHO]=fwi->waveconv_rho;
@@ -306,8 +410,11 @@ double visco_psv_exact_active_step(
     global_maxima(base,model_max,model_owner);
     global_maxima(gradient,gradient_max,gradient_owner);
     for(k=0;k<EXACT_FIELDS;k++){
-        if(active[k] && (!(gradient_max[k]>0.0) || !isfinite(gradient_max[k])))
+        if(active[k] && (!(gradient_max[k]>0.0) || !isfinite(gradient_max[k]))){
+            visco_psv_exact_stage_end_line(request->stage,request->iter,
+                VISCO_PSV_EXACT_STAGE_NUMERICAL_ERROR,VISCO_PSV_EXACT_STOP_NONFINITE);
             err(" Exact visco PSV active physical gradient is zero or non-finite. ");
+        }
         if(p2_enabled) continue;
         for(i=1;i<=NX;i++) for(j=1;j<=NY;j++)
             direction[k][j][i]=active[k]
@@ -317,6 +424,10 @@ double visco_psv_exact_active_step(
     if(p2_enabled)
         visco_psv_exact_direction_build(gradient,base,active,direction,
                                         request,&p2);
+    if(p2_enabled && p2.stop_state){   /* P-2c: stage ended before any trial */
+        stage_end=p2.stop_state;
+        stop_sub=p2.stop_subcase;
+    }
     MPI_Allreduce(&request->base_objective,&base_min,1,MPI_DOUBLE,MPI_MIN,SHOT_COMM);
     MPI_Allreduce(&request->base_objective,&base_max,1,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
     if(base_min!=base_max) err(" Exact visco PSV base-objective consensus failed. ");
@@ -339,8 +450,12 @@ double visco_psv_exact_active_step(
     for(k=0;k<EXACT_FIELDS;k++) raw_active[k]=active[k]?gradient[k]:NULL;
     invalid_rank=forced_invalid_rank();
     alpha=EPS_SCALE>0.0?EPS_SCALE:0.01;
+    if(OPT_ALPHA_ADAPT==1)   /* P-2c: records 130/131 with the SH meaning */
+        alpha=visco_psv_exact_ls_initial_alpha(EPS_SCALE,1,OPT_ALPHA_ADAPT_FACTOR,
+                                               request->iter,p2c_previous_alpha);
+    alpha_start=alpha;
     divisor=SCALEFAC>1.0?SCALEFAC:2.0;
-    for(k=0;k<max_trials;k++){
+    for(k=0;k<max_trials && !stage_end;k++){
         MPI_Allreduce(&alpha,&alpha_min,1,MPI_DOUBLE,MPI_MIN,SHOT_COMM);
         MPI_Allreduce(&alpha,&alpha_max,1,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
         if(alpha_min!=alpha_max) err(" Exact visco PSV alpha consensus failed. ");
@@ -434,32 +549,23 @@ double visco_psv_exact_active_step(
         }
         alpha/=divisor;
     }
-    if(!accepted){
+    if(!accepted && !stage_end){
         restore_base(material,base,&mapping);
-        if(OPT_BOUNDS==1 && vpvs_trials==trial_count){
-            if(MYID_SHOT==0)
-                fprintf(stderr," Exact visco PSV projected line search: %d of %d trials violate vp > 0, vs > 0, vp/vs > 2/sqrt(3); no trial forward was run.\n",
-                        vpvs_trials,trial_count);
-            err(" Exact visco PSV projected line search: every trial violates the vp/vs condition (vp > 0, vs > 0, vp/vs > 2/sqrt(3), Owner decision H-1) in at least one cell. ");
-        }
-        if(OPT_BOUNDS==1){
-            switch(visco_psv_exact_bounds_failure(valid_trials,moved_trials,
-                                                  descending_trials)){
-            case VISCO_PSV_EXACT_BOUNDS_FAIL_STATIONARY:
-                err(" Exact visco PSV projected line search: stationary under the bounds (no valid trial changes the model). ");
-                break;
-            case VISCO_PSV_EXACT_BOUNDS_FAIL_NO_DESCENT:
-                err(" Exact visco PSV projected line search: no descent direction (g_raw.s >= 0 for every trial that changes the model). ");
-                break;
-            case VISCO_PSV_EXACT_BOUNDS_FAIL_ARMIJO:
-                err(" Exact visco PSV projected line search: no trial satisfied the Armijo condition. ");
-                break;
-            default: break;
-            }
-        }
-        err(" Exact visco PSV line search found no strictly descending valid Trial. ");
+        if(!p2c)
+            p2b_line_search_failure(vpvs_trials,trial_count,valid_trials,
+                                    moved_trials,descending_trials);
+        /* P-2c: name the state; record 137 = 1 ends only the stage */
+        stage_end=visco_psv_exact_ls_failure_state(vpvs_trials,trial_count,
+                valid_trials,moved_trials,descending_trials,&stop_sub);
+        abort_after=!visco_psv_exact_stage_continues(stage_end,OPT_LS_FAIL_NEXT_STAGE);
+    }
+    if(p2c && p2_enabled && p2.lbfgs){
+        if(p2.lbfgs_pair==1) p2c_pairs_stored++;
+        if(p2.lbfgs_pair==2) p2c_pairs_skipped++;
+        if(p2.lbfgs_action==2) p2c_fallbacks++;
     }
 
+    if(accepted){
     /* Commit collectively: physical Q stays authoritative; Tau, all five
      * model halos and all derived coefficients are rebuilt after acceptance. */
     refresh_material(material,&mapping);
@@ -469,15 +575,25 @@ double visco_psv_exact_active_step(
              k==EXACT_RHO?material->prho[j][i]:k==EXACT_QP?material->pqp[j][i]:
              material->pqs[j][i]);
         local_norm[k]+=difference*difference;
+        /* P-2c diagnostics: largest executed relative change, vp and vs */
+        if(p2c && k<=EXACT_VS && base[k][j][i]!=0.0f &&
+           fabs(difference)/fabs((double)base[k][j][i])>local_rel[k])
+            local_rel[k]=fabs(difference)/fabs((double)base[k][j][i]);
     }
     MPI_Allreduce(local_norm,update_norm,EXACT_FIELDS,MPI_DOUBLE,MPI_SUM,SHOT_COMM);
+    if(p2c) MPI_Allreduce(local_rel,max_rel,2,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
     for(k=0;k<EXACT_FIELDS;k++) update_norm[k]=sqrt(update_norm[k]);
+    }
     MPI_Allreduce(&forward_count,&forward_min,1,MPI_INT,MPI_MIN,SHOT_COMM);
     MPI_Allreduce(&forward_count,&forward_max,1,MPI_INT,MPI_MAX,SHOT_COMM);
     if(forward_min!=forward_max)
         err(" Exact visco PSV trial-forward-count consensus failed. ");
+    if(accepted && p2c){
+        p2c_previous_alpha=alpha;
+        if(request->iter>=ITERMAX) stage_end=VISCO_PSV_EXACT_STAGE_MAX_ITERATIONS;
+    }
 
-    if(p2_enabled && OPT_BOUNDS==1 && OPT_DIAG_OUT==1){
+    if(accepted && p2_enabled && OPT_BOUNDS==1 && OPT_DIAG_OUT==1){
         visco_psv_exact_direction_update_share(base,material,request,update_share);
         if(MYID_SHOT==0){
             printf("Exact PSV update energy: stage %d iteration %d |s|^2 %.9e source zone %.6f receiver zone %.6f\n",
@@ -490,7 +606,8 @@ double visco_psv_exact_active_step(
 
     snprintf(prefix,sizeof(prefix),"%s_stage_%d_it_%d",INV_MODELFILE,
              request->stage,request->iter);
-    persist_model(prefix,material);
+    if(accepted) persist_model(prefix,material);
+    else prefix[0]='\0';   /* P-2c: the stage ended without a new model */
     if(MYID_SHOT==0){
         snprintf(report_path,sizeof(report_path),"%s.active_fwi.json",JACOBIAN);
         report=fopen(report_path,"w");
@@ -508,7 +625,10 @@ double visco_psv_exact_active_step(
                     trial_alpha[k],trial_valid[k]?"true":"false",trial_objective[k],
                     trial_decision[k]?"true":"false",trial_forward[k]?"true":"false",
                     invalid_rank_count[k],k+1<trial_count?",":"");
-        fprintf(report,"  ],\n  \"accepted_alpha\": %.17g,\n  \"accepted_objective\": %.17g,\n",alpha,accepted_objective);
+        if(accepted)
+            fprintf(report,"  ],\n  \"accepted_alpha\": %.17g,\n  \"accepted_objective\": %.17g,\n",alpha,accepted_objective);
+        else
+            fprintf(report,"  ],\n  \"accepted_alpha\": null,\n  \"accepted_objective\": null,\n");
         write_named_values(report,"update_norms",update_norm);
         fprintf(report,"  \"alphas_attempted\": %d,\n",trial_count);
         fprintf(report,"  \"trial_forwards_min\": %d,\n  \"trial_forwards_max\": %d,\n",forward_min,forward_max);
@@ -517,7 +637,7 @@ double visco_psv_exact_active_step(
             write_named_values(report,"p2_masked_field_maxima",p2.field_max);
             write_named_values(report,"p2_masked_model_maxima",p2.model_max);
             fprintf(report,"  \"p2_first_trial_accepted\": %s,\n",
-                    trial_count==1?"true":"false");
+                    trial_count==1 && accepted?"true":"false");
             if(OPT_BOUNDS==1){
                 fprintf(report,"  \"p2b_projected_line_search\": {\"armijo_c1\": %.17g, \"trials\": [",
                         VISCO_PSV_EXACT_BOUNDS_C1);
@@ -550,14 +670,39 @@ double visco_psv_exact_active_step(
                         (double)SRTRADIUS);
             }
         }
+        if(p2c){
+            fprintf(report,"  \"p2c\": {\"alpha_start\": %.17g, ",alpha_start);
+            if(accepted) fprintf(report,"\"accepted_alpha\": %.17g, ",alpha);
+            else fprintf(report,"\"accepted_alpha\": null, ");
+            fprintf(report,"\"trials\": %d, \"trial_forwards\": %d, \"vpvs_rejected_trials\": %d, ",
+                    trial_count,forward_max,vpvs_trials);
+            if(accepted)
+                fprintf(report,"\"clamped_values\": %ld, \"max_relative_change\": {\"vp\": %.17g, \"vs\": %.17g}, ",
+                        trial_clamped[trial_count-1],max_rel[0],max_rel[1]);
+            else
+                fprintf(report,"\"clamped_values\": null, \"max_relative_change\": null, ");
+            fprintf(report,"\"lbfgs_pairs_stored\": %ld, \"lbfgs_pairs_skipped\": %ld, \"lbfgs_fallbacks\": %ld, ",
+                    p2c_pairs_stored,p2c_pairs_skipped,p2c_fallbacks);
+            if(stage_end)
+                fprintf(report,"\"stage_end\": {\"state\": \"%s\", \"subcase\": \"%s\"}},\n",
+                        visco_psv_exact_stage_state_name(stage_end),
+                        visco_psv_exact_stop_name(stop_sub));
+            else
+                fprintf(report,"\"stage_end\": null},\n");
+        }
         fprintf(report,"  \"decision_consensus\": true,\n");
         fprintf(report,"  \"line_search_control_identical\": true,\n");
         fprintf(report,"  \"trial_forwards_forward_only\": true,\n");
         fprintf(report,"  \"global_field_replication\": false,\n");
         fprintf(report,"  \"persisted_prefix\": \"%s\"\n}\n",prefix);
         fclose(report);
-        printf("Exact visco PSV accepted alpha %.8e: J %.12e -> %.12e\n",
-               alpha,base_max,accepted_objective);
+        if(accepted)
+            printf("Exact visco PSV accepted alpha %.8e: J %.12e -> %.12e\n",
+                   alpha,base_max,accepted_objective);
+        if(p2c)
+            printf("Exact PSV line search: stage %d iteration %d alpha_start %.8e trials %d trial_forwards %d vpvs_rejected %d\n",
+                   request->stage,request->iter,alpha_start,trial_count,forward_max,
+                   vpvs_trials);
     }
     free(trial_alpha); free(trial_objective); free(trial_valid);
     free(trial_decision); free(trial_forward); free(invalid_rank_count);
@@ -565,6 +710,17 @@ double visco_psv_exact_active_step(
     for(k=0;k<EXACT_FIELDS;k++){
         free_matrix(base[k],1,NY,1,NX);
         free_matrix(direction[k],1,NY,1,NX);
+    }
+    if(stage_end){
+        p2c_record(request->stage,stage_end,stop_sub);
+        visco_psv_exact_stage_end_line(request->stage,request->iter,stage_end,stop_sub);
+        if(abort_after)
+            p2b_line_search_failure(vpvs_trials,trial_count,valid_trials,
+                                    moved_trials,descending_trials);
+        if(!accepted){
+            p2c_ended=1;
+            return base_max;
+        }
     }
     return accepted_objective;
 }

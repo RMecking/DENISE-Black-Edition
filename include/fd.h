@@ -717,7 +717,15 @@ struct visco_psv_exact_direction_report {
    int diagnostics;
    long at_bound[2][2], blocked[2][2], first_blocked[2][2];
    int max_residence[2];
+   /* PSV-P-2c: non-zero if the builder ended the stage (record 137 = 1);
+    * states and subcases of include/visco_psv_exact_linesearch.h */
+   int stop_state, stop_subcase;
 };
+/* PSV-P-2c (docs/psv_p2c.md): named stage ends. */
+int visco_psv_exact_p2c_active(void);
+void visco_psv_exact_stage_end_line(int stage, int iter, int state, int subcase);
+int visco_psv_exact_stage_ended(void);
+void visco_psv_exact_stage_summary(int stagemax);
 int visco_psv_exact_direction_enabled(void);
 /* P-2b diagnostics: squared norm of the executed vp/vs step and its shares
  * within SRTRADIUS of a source and of a receiver (global, all ranks). */

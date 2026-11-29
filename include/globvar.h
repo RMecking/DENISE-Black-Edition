@@ -26,6 +26,7 @@ float STF_LENGTH = -1.0f;
 int SH_EXACT_SEGMENTS = 0;
 /* PSV-P-2b optional record 136 (default = previous behaviour) */
 int OPT_BOUNDS = 0;
+int OPT_LS_FAIL_NEXT_STAGE = 0;   /* PSV-P-2c record 137 */
 float ANGLE;
 float REFREC[4] = {0.0, 0.0, 0.0, 0.0}, FPML;
 int SEISMO, NDT, NSRC = 1, SEIS_FORMAT, FREE_SURF, READMOD, READREC, SRCREC, FW = 0;
