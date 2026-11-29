@@ -24,6 +24,8 @@ int OPT_LBFGS = 0, OPT_LBFGS_M = 5;
 float STF_LENGTH = -1.0f;
 /* K-5: exact SH history, 0 = full storage, > 0 segments, -1 automatic; record 135 */
 int SH_EXACT_SEGMENTS = 0;
+/* PSV-P-2b optional record 136 (default = previous behaviour) */
+int OPT_BOUNDS = 0;
 float ANGLE;
 float REFREC[4] = {0.0, 0.0, 0.0, 0.0}, FPML;
 int SEISMO, NDT, NSRC = 1, SEIS_FORMAT, FREE_SURF, READMOD, READREC, SRCREC, FW = 0;

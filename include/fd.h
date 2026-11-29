@@ -696,6 +696,45 @@ void visco_psv_exact_replay_begin(int first_timestep);
 void visco_psv_exact_replay_end(size_t compared[6], size_t mismatches[6]);
 double visco_psv_exact_active_step(
         const struct visco_psv_exact_fwi_request *request);
+/* PSV-P-2b: start-model check of the vp/vs condition (OPT_BOUNDS = 1). */
+void visco_psv_exact_check_start_model(float **vp, float **vs);
+/* PSV-P-2 search direction (docs/psv_p2_search_direction.md). */
+struct visco_psv_exact_direction_report {
+   double gp;              /* sum raw gradient * direction, must be > 0 */
+   double field_max[5];    /* masked maximum of the scaled field per class */
+   double model_max[5];    /* masked maximum of the base model per class */
+   int lbfgs;              /* 1: the L-BFGS fields below are set */
+   int lbfgs_action, lbfgs_pair, lbfgs_pairs_used;
+   double lbfgs_curvature, lbfgs_gamma, lbfgs_descent, lbfgs_raw_descent;
+   double lbfgs_kappa;
+   /* P-2b.3 (OPT_BOUNDS = 1): fallbacks so far, entries removed from q, r */
+   int lbfgs_restarts;
+   long lbfgs_blocked_entries;
+   /* P-2b diagnostics (OPT_BOUNDS = 1 and OPT_DIAG_OUT = 1), class 0 vp, 1 vs; side 0 lower,
+    * 1 upper.  first_blocked: smallest global cell index (gj-1)*NXG+gi-1 of
+    * a blocked cell, -1 if none.  residence: longest run of consecutive
+    * iterations a cell of the class has been at a bound in this stage. */
+   int diagnostics;
+   long at_bound[2][2], blocked[2][2], first_blocked[2][2];
+   int max_residence[2];
+};
+int visco_psv_exact_direction_enabled(void);
+/* P-2b diagnostics: squared norm of the executed vp/vs step and its shares
+ * within SRTRADIUS of a source and of a receiver (global, all ranks). */
+void visco_psv_exact_direction_update_share(float ***base,
+        const struct matPSV *material,
+        const struct visco_psv_exact_fwi_request *request, double share[3]);
+void visco_psv_exact_direction_check_config(void);
+void visco_psv_exact_direction_build(float ***gradient, float ***base,
+        const int *active, float ***direction,
+        const struct visco_psv_exact_fwi_request *request,
+        struct visco_psv_exact_direction_report *report);
+void visco_psv_exact_direction_begin_gradient(void);
+int visco_psv_exact_direction_energy_selected(void);
+void visco_psv_exact_direction_energy_step(float **vx, float **vy);
+void visco_psv_exact_direction_energy_add(const double *energy);
+void visco_psv_exact_direction_add_shot(const struct acq *acq, int shot,
+        int field, const double *data, size_t pitch, size_t offset);
 
 float calc_mat_change_test_PSV(float  **  waveconv, float  **  waveconv_rho, float  **  waveconv_u, float  **  rho, float  **  rhonp1, float **  pi, float **  pinp1, float **  u, float **  unp1, 
 int iter, int epstest, float eps_scale, int itest);

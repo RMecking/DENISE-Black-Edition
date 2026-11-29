@@ -367,6 +367,14 @@ int denise_cuda_psv_forward_download_traces(
         float **sectionvx,
         float **sectionvy);
 
+/* PSV-P-2 source energy: while armed, every timestep of run_range adds
+ * vx^2 + vy^2 (double) per cell.  Arm for the original forward only and
+ * disarm before replay; download row-major nx*ny values while disarmed. */
+int denise_cuda_psv_forward_energy_arm(
+        struct denise_cuda_psv_forward *context,int armed);
+int denise_cuda_psv_forward_energy_download(
+        struct denise_cuda_psv_forward *context,double *host,size_t elements);
+
 int denise_cuda_psv_forward_download_mutable(
         struct denise_cuda_psv_forward *context,
         struct denise_cuda_psv_fd4_l1_host *host);

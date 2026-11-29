@@ -18,6 +18,10 @@
 #endif
 
 void visco_psv_exact_step(int t);
+#if defined(__GNUC__)
+extern void visco_psv_exact_direction_energy_step(float **vx, float **vy)
+        __attribute__((weak));
+#endif
 extern int NX, NY, FW;
 
 /* Test-only raw observation of the live restart state.  These deliberately
@@ -751,6 +755,10 @@ void psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct matPSV
 		 * leaves the active exact-FWI lifecycle and recorder unchanged. */
 		if (mode == 0)
 			visco_psv_exact_forward_boundary(wavePSV, wavePSV_PML, nt);
+		/* PSV-P-2: source energy of the gradient forward run only */
+		if (mode == 0 && !replaying && MODE == 1 &&
+		    visco_psv_exact_direction_energy_step)
+			visco_psv_exact_direction_energy_step((*wavePSV).pvx, (*wavePSV).pvy);
 		if (checkpoint_test && !replaying && nt == checkpoint_timestep)
 		{
 			write_live_state_snapshot(JACOBIAN, "t300_reference", wavePSV, wavePSV_PML);

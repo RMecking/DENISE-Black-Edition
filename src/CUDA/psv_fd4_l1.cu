@@ -628,6 +628,8 @@ struct denise_cuda_psv_forward {
     denise_cuda_psv_physical_gradient_stats physical_gradient_stats;
     bool receivers_unique;
     bool profiling_enabled;
+    double *energy;       /* PSV-P-2 source energy, nx*ny, or null */
+    bool energy_armed;
     denise_cuda_psv_forward_stats stats;
 };
 
@@ -1233,6 +1235,29 @@ int launch_source(denise_cuda_psv_forward *f,int nt) {
     return 0;
 }
 
+/* PSV-P-2 (docs/psv_p2_search_direction.md 3.3): E += vx^2 + vy^2 per own
+ * cell in double.  Squares of binary32 values are exact in double, so the
+ * result is independent of FMA contraction and matches the CPU sum bitwise. */
+__global__ void accumulate_source_energy(device_fields d,double *energy,
+                                         int nx,int ny,size_t pitch) {
+    int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
+    int j=1+(int)(blockIdx.y*blockDim.y+threadIdx.y);
+    if(i>nx||j>ny) return;
+    size_t q=fi(i,j,pitch);
+    double x=(double)d.vx[q],y=(double)d.vy[q];
+    double t=x*x+y*y;
+    energy[(size_t)(j-1)*(size_t)nx+(size_t)(i-1)]+=t;
+}
+
+int launch_energy(denise_cuda_psv_forward *f) {
+    denise_cuda_psv_fd4_l1_impl &c=f->core->impl;
+    dim3 block(32,4),grid((c.config.nx+31)/32,(c.config.ny+3)/4);
+    accumulate_source_energy<<<grid,block>>>(c.fields,f->energy,
+        c.config.nx,c.config.ny,c.full_nx);
+    PSV_CUDA_CALL("source energy kernel launch",cudaGetLastError());
+    return 0;
+}
+
 int launch_receivers(denise_cuda_psv_forward *f,int nt) {
     denise_cuda_psv_fd4_l1_impl &c=f->core->impl;
     int blocks=(f->config.ntr+127)/128;
@@ -1320,6 +1345,7 @@ void release_forward_partial(denise_cuda_psv_forward *f) {
     if(f->adjoint_observed_storage) cudaFree(f->adjoint_observed_storage);
     if(f->native_gradient_storage) cudaFree(f->native_gradient_storage);
     if(f->physical_gradient_storage) cudaFree(f->physical_gradient_storage);
+    if(f->energy) cudaFree(f->energy);
     if(f->core) {
         if(f->core->impl.storage) cudaFree(f->core->impl.storage);
         delete f->core;
@@ -1534,6 +1560,7 @@ int denise_cuda_psv_forward_run_range(denise_cuda_psv_forward *f,
             rc=cudaEventRecord(events[event+4]); if(rc!=cudaSuccess) goto fail;
             ++f->stats.profile_event_records;
         }
+        if(f->energy_armed&&launch_energy(f)!=0) goto launch_fail;
         ++c.stats.timesteps;
         if(c.stats.h2d_transfer_calls!=h2d_before||
            c.stats.d2h_transfer_calls!=d2h_before) {
@@ -2504,6 +2531,38 @@ launch_fail:
     return -1;
 }
 
+int denise_cuda_psv_forward_energy_arm(denise_cuda_psv_forward *f,int armed) {
+    psv_last_error[0]='\0';
+    if(!f) return contract_failure("source energy arm",__FILE__,__LINE__,
+                                   "context is null");
+    if(armed&&!f->energy) {
+        size_t bytes=(size_t)f->config.core.nx*(size_t)f->config.core.ny*
+            sizeof(double);
+        cudaError_t rc=cudaMalloc((void **)&f->energy,bytes);
+        if(rc!=cudaSuccess) { f->energy=nullptr;
+            return cuda_failure("source energy cudaMalloc",rc,__FILE__,__LINE__); }
+        rc=cudaMemset(f->energy,0,bytes);
+        if(rc!=cudaSuccess)
+            return cuda_failure("source energy cudaMemset",rc,__FILE__,__LINE__);
+    }
+    f->energy_armed=armed!=0;
+    return 0;
+}
+
+int denise_cuda_psv_forward_energy_download(denise_cuda_psv_forward *f,
+                                            double *host,size_t elements) {
+    psv_last_error[0]='\0';
+    if(!f||!host||!f->energy||f->energy_armed||
+       elements!=(size_t)f->config.core.nx*(size_t)f->config.core.ny)
+        return contract_failure("source energy download",__FILE__,__LINE__,
+            "context, output, size or disarmed energy field is invalid");
+    cudaError_t rc=cudaMemcpy(host,f->energy,elements*sizeof(double),
+                              cudaMemcpyDeviceToHost);
+    if(rc!=cudaSuccess)
+        return cuda_failure("source energy download",rc,__FILE__,__LINE__);
+    return 0;
+}
+
 int denise_cuda_psv_forward_download_traces(denise_cuda_psv_forward *f,
                                              float **sectionvx,
                                              float **sectionvy) {
@@ -2566,8 +2625,12 @@ int denise_cuda_psv_forward_destroy(denise_cuda_psv_forward **handle) {
         cudaFree(f->native_gradient_storage):cudaSuccess;
     cudaError_t physical_rc=f->physical_gradient_storage?
         cudaFree(f->physical_gradient_storage):cudaSuccess;
+    cudaError_t energy_rc=f->energy?cudaFree(f->energy):cudaSuccess;
     int result=denise_cuda_psv_fd4_l1_destroy(&f->core);
     delete f;
+    if(energy_rc!=cudaSuccess)
+        return cuda_failure("source energy destroy cudaFree",energy_rc,
+                            __FILE__,__LINE__);
     if(checkpoint_rc!=cudaSuccess)
         return cuda_failure("checkpoint destroy cudaFree",checkpoint_rc,
                             __FILE__,__LINE__);

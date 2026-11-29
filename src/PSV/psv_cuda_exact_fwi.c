@@ -2,6 +2,15 @@
 #include "denise_cuda_psv_exact_fwi.h"
 
 #include <stdarg.h>
+#if defined(__GNUC__)
+/* weak: test harnesses link this adapter without the direction unit */
+extern int visco_psv_exact_direction_energy_selected(void) __attribute__((weak));
+extern void visco_psv_exact_direction_energy_add(const double *energy)
+        __attribute__((weak));
+extern void visco_psv_exact_direction_add_shot(const struct acq *acq,int shot,
+        int field,const double *data,size_t pitch,size_t offset)
+        __attribute__((weak));
+#endif
 #include <stdint.h>
 
 extern int NX,NY,NT,L,Q_PARAMETERIZATION_MODE,TIME_FILT;
@@ -305,7 +314,7 @@ int denise_cuda_psv_exact_fwi_original_forward(
         const struct denise_cuda_psv_forward_config *config,
         const struct denise_cuda_psv_forward_host *host,
         float **sectionvx,float **sectionvy) {
-    int requested,segment,begin,end,result=-1;
+    int requested,segment,begin,end,result=-1,energy_selected=0;
     cuda_fwi_error[0]='\0';
     if(!config||!host||!sectionvx||!sectionvy)
         return adapter_failure("original-forward adapter is incomplete");
@@ -325,6 +334,13 @@ int denise_cuda_psv_exact_fwi_original_forward(
     if(denise_cuda_psv_forward_segments_prepare(cuda_fwi.context,requested)!=0) {
         preserve_cuda_error("segment prepare"); goto cleanup;
     }
+    /* PSV-P-2: source energy of the original forward only. */
+    energy_selected=visco_psv_exact_direction_energy_selected&&
+        visco_psv_exact_direction_energy_selected();
+    if(energy_selected&&
+       denise_cuda_psv_forward_energy_arm(cuda_fwi.context,1)!=0) {
+        preserve_cuda_error("source energy arm"); goto cleanup;
+    }
     for(segment=0;segment<cuda_fwi.segments;++segment) {
         if(denise_cuda_psv_forward_segment_bounds(
                 cuda_fwi.context,segment,&begin,&end)!=0) {
@@ -339,6 +355,19 @@ int denise_cuda_psv_exact_fwi_original_forward(
                 cuda_fwi.context,segment)!=0) {
             preserve_cuda_error("segment checkpoint capture"); goto cleanup;
         }
+    }
+    if(energy_selected) {
+        size_t cells=(size_t)config->core.nx*(size_t)config->core.ny;
+        double *energy=(double *)malloc(cells*sizeof(double));
+        if(!energy) { adapter_failure("source energy host allocation failed"); goto cleanup; }
+        if(denise_cuda_psv_forward_energy_arm(cuda_fwi.context,0)!=0||
+           denise_cuda_psv_forward_energy_download(
+                cuda_fwi.context,energy,cells)!=0) {
+            free(energy);
+            preserve_cuda_error("source energy download"); goto cleanup;
+        }
+        visco_psv_exact_direction_energy_add(energy);
+        free(energy);
     }
     if(denise_cuda_psv_forward_download_traces(
             cuda_fwi.context,sectionvx,sectionvy)!=0) {
@@ -553,6 +582,11 @@ int denise_cuda_psv_exact_fwi_finish(
             }
         }
     }
+    /* PSV-P-2: separate tapered shot sum from the same FP32 values. */
+    if(visco_psv_exact_direction_add_shot)
+        for(f=0;f<CUDA_PHYSICAL_FIELDS;++f)
+            visco_psv_exact_direction_add_shot(request->acquisition,
+                request->shot,f,field[f],(size_t)NX,0);
     if(diagnostic_enabled())
         for(f=0;f<CUDA_PHYSICAL_FIELDS;++f)
             if(write_field(suffix[f],field[f])!=0) goto cleanup;

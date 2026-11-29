@@ -1,5 +1,7 @@
 /* Active five-parameter viscoelastic P/SV steepest-descent lifecycle. */
 #include "fd.h"
+#include "visco_psv_exact_bounds.h"
+#include <limits.h>
 
 extern int NX, NY, MYID_SHOT, POS[3], STEPMAX, NPROCX, NPROCY;
 extern int INV_VP_ITER, INV_VS_ITER, INV_RHO_ITER, INV_QS_ITER;
@@ -10,6 +12,10 @@ extern float RHOLOWERLIM, RHOUPPERLIM, QSLOWERLIM, QSUPPERLIM;
 extern float *FL, Q_APPROX_FMIN, Q_APPROX_FMAX, Q_APPROX_DF;
 extern char INV_MODELFILE[STRING_SIZE], JACOBIAN[STRING_SIZE];
 extern MPI_Comm SHOT_COMM;
+extern int OPT_BOUNDS, OPT_DIAG_OUT;
+extern int NXG;
+extern float SRTRADIUS;
+
 
 enum { EXACT_VP, EXACT_VS, EXACT_RHO, EXACT_QP, EXACT_QS, EXACT_FIELDS };
 static const char *field_name[EXACT_FIELDS]={"vp","vs","rho","qp","qs"};
@@ -74,6 +80,97 @@ static int trial_from_base(struct matPSV *material,float ***base,
         material->pqs[j][i]=(float)(base[EXACT_QS][j][i]-alpha*direction[EXACT_QS][j][i]);
     }
     return 1;
+}
+
+/* P-2b.2 (OPT_BOUNDS = 1): projected trial m = P(base - alpha*direction).
+ * vp and vs are clamped cell by cell to their bounds; every other check of
+ * trial_from_base is kept, a violation still invalidates the whole trial.
+ * On success the FP32 trial is written to the material and, with s the
+ * executed step (stored trial minus base), gts = sum g_raw*s over the given
+ * gradient fields, changed = cells with s != 0, clamped = clamped values
+ * (all local to this rank).  H-1: *vpvs = 1 if a cell of the projected FP32
+ * trial violates vp > 0, vs > 0, vp/vs > 2/sqrt(3); such a trial is invalid
+ * like one that violates the rho or Q checks.  Every cell is checked, so
+ * *vpvs is set also when another check fails. */
+static int trial_projected(struct matPSV *material,float ***base,
+                           float ***direction,float ***gradient,double alpha,
+                           double *gts,long *changed,long *clamped,int *vpvs){
+    int i,j,k,other=0;
+    double value[EXACT_FIELDS];
+    *gts=0.0; *changed=0; *clamped=0; *vpvs=0;
+    for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
+        for(k=0;k<EXACT_FIELDS;k++)
+            value[k]=(double)base[k][j][i]-alpha*(double)direction[k][j][i];
+        if(!isfinite(value[EXACT_VP]) || !isfinite(value[EXACT_VS])){ other=1; continue; }
+        value[EXACT_VP]=visco_psv_exact_bounds_project(value[EXACT_VP],VPLOWERLIM,VPUPPERLIM,NULL);
+        value[EXACT_VS]=visco_psv_exact_bounds_project(value[EXACT_VS],VSLOWERLIM,VSUPPERLIM,NULL);
+        if(!isfinite(value[EXACT_RHO]) || value[EXACT_RHO]<RHOLOWERLIM || value[EXACT_RHO]>RHOUPPERLIM ||
+           !isfinite(value[EXACT_QP]) || value[EXACT_QP]<=0.0 ||
+           !isfinite(value[EXACT_QS]) || value[EXACT_QS]<=0.0 ||
+           (QSLOWERLIM>0.0 && (value[EXACT_QP]<QSLOWERLIM || value[EXACT_QS]<QSLOWERLIM)) ||
+           (QSUPPERLIM>0.0 && (value[EXACT_QP]>QSUPPERLIM || value[EXACT_QS]>QSUPPERLIM)))
+            other=1;
+        /* H-1 on the values that would be stored */
+        if(!visco_psv_exact_bounds_admissible((float)value[EXACT_VP],(float)value[EXACT_VS]))
+            *vpvs=1;
+    }
+    if(other || *vpvs) return 0;
+    for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
+        float trial[EXACT_FIELDS];
+        int moved=0;
+        for(k=0;k<EXACT_FIELDS;k++)
+            value[k]=(double)base[k][j][i]-alpha*(double)direction[k][j][i];
+        value[EXACT_VP]=visco_psv_exact_bounds_project(value[EXACT_VP],VPLOWERLIM,VPUPPERLIM,clamped);
+        value[EXACT_VS]=visco_psv_exact_bounds_project(value[EXACT_VS],VSLOWERLIM,VSUPPERLIM,clamped);
+        for(k=0;k<EXACT_FIELDS;k++){
+            double s;
+            trial[k]=(float)value[k];
+            s=(double)trial[k]-(double)base[k][j][i];
+            if(s!=0.0) moved=1;
+            if(gradient[k]) *gts+=(double)gradient[k][j][i]*s;
+        }
+        if(moved) (*changed)++;
+        material->ppi[j][i]=trial[EXACT_VP];
+        material->pu[j][i]=trial[EXACT_VS];
+        material->prho[j][i]=trial[EXACT_RHO];
+        material->pqp[j][i]=trial[EXACT_QP];
+        material->pqs[j][i]=trial[EXACT_QS];
+    }
+    return 1;
+}
+
+/* PSV-P-2b (Owner decision 2026-11-28, "Ja, abweisen"): with OPT_BOUNDS = 1
+ * the start model must satisfy the H-1 condition (vp > 0, vs > 0,
+ * vp/vs > 2/sqrt(3)) with the rule of the trial check, in the same cells
+ * (i = 1..NX, j = 1..NY of every rank, the CPML frame included).  The
+ * decision is collective over SHOT_COMM and is taken before stage 1; a
+ * violation rejects the run with the number of violating cells, of those
+ * with vs = 0, and the first violating cell (global index
+ * (gj - 1)*NXG + (gi - 1)).  With OPT_BOUNDS = 0 nothing is checked. */
+void visco_psv_exact_check_start_model(float **vp,float **vs){
+    long local[2]={0,0},global[2],first=LONG_MAX,first_global;
+    int i,j;
+    if(OPT_BOUNDS!=1) return;
+    for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
+        long index;
+        if(visco_psv_exact_bounds_admissible(vp[j][i],vs[j][i])) continue;
+        index=(long)(j+POS[2]*NY-1)*(long)NXG+(long)(i+POS[1]*NX-1);
+        local[0]++;
+        if(vs[j][i]==0.0f) local[1]++;
+        if(index<first) first=index;
+    }
+    MPI_Allreduce(local,global,2,MPI_LONG,MPI_SUM,SHOT_COMM);
+    if(global[0]==0) return;
+    MPI_Allreduce(&first,&first_global,1,MPI_LONG,MPI_MIN,SHOT_COMM);
+    if(first==first_global){
+        long gi=first_global%NXG+1,gj=first_global/NXG+1;
+        int li=(int)(gi-(long)POS[1]*NX),lj=(int)(gj-(long)POS[2]*NY);
+        printf(" Exact visco PSV FWI: the start model violates vp > 0, vs > 0, vp/vs > 2/sqrt(3) in %ld cells (%ld of them with vs = 0); first violating cell: global index %ld, gi %ld, gj %ld, vp %.9g, vs %.9g.\n",
+               global[0],global[1],first_global,gi,gj,(double)vp[lj][li],(double)vs[lj][li]);
+        fflush(stdout);
+    }
+    MPI_Barrier(SHOT_COMM);
+    err(" Exact visco PSV FWI (OPT_BOUNDS = 1): the start model violates the vp/vs condition of H-1 (vp > 0, vs > 0, vp/vs > 2/sqrt(3)) and is rejected before stage 1. Models with vs = 0 (water, acoustic cells) cannot be inverted with OPT_BOUNDS = 1. ");
 }
 
 static void restore_base(struct matPSV *material,float ***base,
@@ -169,8 +266,18 @@ double visco_psv_exact_active_step(
     int active[EXACT_FIELDS],i,j,k,trial_count=0,accepted=0,max_trials;
     int local_valid,global_valid,local_decision,decision_min,decision_max;
     int forward_count=0,forward_min,forward_max,invalid_rank;
+    /* P-2b.2 bookkeeping (OPT_BOUNDS = 1) */
+    double *trial_gts=NULL,local_gts=0.0,gts=0.0;
+    long *trial_changed=NULL,*trial_clamped=NULL,local_changed=0,changed=0;
+    long local_clamped=0,clamped=0;
+    int local_vpvs=0,*trial_vpvs=NULL,vpvs_trials=0;
+    float **raw_active[EXACT_FIELDS];
+    int valid_trials=0,moved_trials=0,descending_trials=0;
+    double update_share[3]={0.0,0.0,0.0};   /* P-2b diagnostics (D3) */
     int finite_local,finite_min,finite_max;
     char report_path[STRING_SIZE*2],prefix[STRING_SIZE*2];
+    struct visco_psv_exact_direction_report p2;
+    int p2_enabled=visco_psv_exact_direction_enabled();
     FILE *report;
 
     if(!request || !visco_psv_exact_supported())
@@ -201,10 +308,15 @@ double visco_psv_exact_active_step(
     for(k=0;k<EXACT_FIELDS;k++){
         if(active[k] && (!(gradient_max[k]>0.0) || !isfinite(gradient_max[k])))
             err(" Exact visco PSV active physical gradient is zero or non-finite. ");
+        if(p2_enabled) continue;
         for(i=1;i<=NX;i++) for(j=1;j<=NY;j++)
             direction[k][j][i]=active[k]
                 ? (float)(gradient[k][j][i]*model_max[k]/gradient_max[k]):0.0f;
     }
+    /* PSV-P-2: masked, scaled direction; the raw gradient is only read. */
+    if(p2_enabled)
+        visco_psv_exact_direction_build(gradient,base,active,direction,
+                                        request,&p2);
     MPI_Allreduce(&request->base_objective,&base_min,1,MPI_DOUBLE,MPI_MIN,SHOT_COMM);
     MPI_Allreduce(&request->base_objective,&base_max,1,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
     if(base_min!=base_max) err(" Exact visco PSV base-objective consensus failed. ");
@@ -216,9 +328,15 @@ double visco_psv_exact_active_step(
     trial_decision=calloc((size_t)max_trials,sizeof(int));
     trial_forward=calloc((size_t)max_trials,sizeof(int));
     invalid_rank_count=calloc((size_t)max_trials,sizeof(int));
+    trial_gts=calloc((size_t)max_trials,sizeof(double));
+    trial_changed=calloc((size_t)max_trials,sizeof(long));
+    trial_clamped=calloc((size_t)max_trials,sizeof(long));
+    trial_vpvs=calloc((size_t)max_trials,sizeof(int));
     if(!trial_alpha || !trial_objective || !trial_valid || !trial_decision ||
-       !trial_forward || !invalid_rank_count)
+       !trial_forward || !invalid_rank_count || !trial_gts || !trial_changed ||
+       !trial_clamped || !trial_vpvs)
         err(" Exact visco PSV line-search allocation failed. ");
+    for(k=0;k<EXACT_FIELDS;k++) raw_active[k]=active[k]?gradient[k]:NULL;
     invalid_rank=forced_invalid_rank();
     alpha=EPS_SCALE>0.0?EPS_SCALE:0.01;
     divisor=SCALEFAC>1.0?SCALEFAC:2.0;
@@ -227,7 +345,16 @@ double visco_psv_exact_active_step(
         MPI_Allreduce(&alpha,&alpha_max,1,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
         if(alpha_min!=alpha_max) err(" Exact visco PSV alpha consensus failed. ");
         trial_alpha[trial_count]=alpha;
-        local_valid=trial_from_base(material,base,direction,alpha);
+        if(OPT_BOUNDS==1)
+            local_valid=trial_projected(material,base,direction,raw_active,alpha,
+                                        &local_gts,&local_changed,&local_clamped,
+                                        &local_vpvs);
+        else
+            local_valid=trial_from_base(material,base,direction,alpha);
+        if(OPT_BOUNDS==1){   /* H-1: collective over all ranks of SHOT_COMM */
+            MPI_Allreduce(&local_vpvs,&trial_vpvs[trial_count],1,MPI_INT,MPI_MAX,SHOT_COMM);
+            if(trial_vpvs[trial_count]) vpvs_trials++;
+        }
         if(k==0 && MYID_SHOT==invalid_rank) local_valid=0;
         MPI_Allreduce(&local_valid,&global_valid,1,MPI_INT,MPI_MIN,SHOT_COMM);
         i=local_valid?0:1;
@@ -243,6 +370,27 @@ double visco_psv_exact_active_step(
             trial_count++;
             alpha/=divisor;
             continue;
+        }
+        if(OPT_BOUNDS==1){
+            /* executed step of the projected trial: a trial that changes
+             * nothing is no step, one with g_raw.s >= 0 does not descend;
+             * neither is evaluated */
+            valid_trials++;
+            MPI_Allreduce(&local_gts,&gts,1,MPI_DOUBLE,MPI_SUM,SHOT_COMM);
+            MPI_Allreduce(&local_changed,&changed,1,MPI_LONG,MPI_SUM,SHOT_COMM);
+            MPI_Allreduce(&local_clamped,&clamped,1,MPI_LONG,MPI_SUM,SHOT_COMM);
+            trial_gts[trial_count]=gts;
+            trial_changed[trial_count]=changed;
+            trial_clamped[trial_count]=clamped;
+            i=visco_psv_exact_bounds_trial(changed,gts);
+            if(i!=VISCO_PSV_EXACT_BOUNDS_NO_STEP) moved_trials++;
+            if(i==VISCO_PSV_EXACT_BOUNDS_EVALUATE) descending_trials++;
+            if(i!=VISCO_PSV_EXACT_BOUNDS_EVALUATE){
+                trial_objective[trial_count]=-1.0;
+                trial_count++;
+                alpha/=divisor;
+                continue;
+            }
         }
         /* obj_psv performs matcopy_PSV, av_mue, av_rho, av_tau and
          * prepare_update_s_visc_PSV before the distributed trial forward. */
@@ -268,7 +416,11 @@ double visco_psv_exact_active_step(
             if(objective_min!=objective_max)
                 err(" Exact visco PSV objective consensus failed. ");
         }
-        local_decision=finite_min && objective<base_max;
+        if(OPT_BOUNDS==1)   /* Armijo condition on the executed step (D1) */
+            local_decision=finite_min &&
+                           visco_psv_exact_bounds_accept(objective,base_max,gts);
+        else
+            local_decision=finite_min && objective<base_max;
         MPI_Allreduce(&local_decision,&decision_min,1,MPI_INT,MPI_MIN,SHOT_COMM);
         MPI_Allreduce(&local_decision,&decision_max,1,MPI_INT,MPI_MAX,SHOT_COMM);
         if(decision_min!=decision_max)
@@ -284,6 +436,27 @@ double visco_psv_exact_active_step(
     }
     if(!accepted){
         restore_base(material,base,&mapping);
+        if(OPT_BOUNDS==1 && vpvs_trials==trial_count){
+            if(MYID_SHOT==0)
+                fprintf(stderr," Exact visco PSV projected line search: %d of %d trials violate vp > 0, vs > 0, vp/vs > 2/sqrt(3); no trial forward was run.\n",
+                        vpvs_trials,trial_count);
+            err(" Exact visco PSV projected line search: every trial violates the vp/vs condition (vp > 0, vs > 0, vp/vs > 2/sqrt(3), Owner decision H-1) in at least one cell. ");
+        }
+        if(OPT_BOUNDS==1){
+            switch(visco_psv_exact_bounds_failure(valid_trials,moved_trials,
+                                                  descending_trials)){
+            case VISCO_PSV_EXACT_BOUNDS_FAIL_STATIONARY:
+                err(" Exact visco PSV projected line search: stationary under the bounds (no valid trial changes the model). ");
+                break;
+            case VISCO_PSV_EXACT_BOUNDS_FAIL_NO_DESCENT:
+                err(" Exact visco PSV projected line search: no descent direction (g_raw.s >= 0 for every trial that changes the model). ");
+                break;
+            case VISCO_PSV_EXACT_BOUNDS_FAIL_ARMIJO:
+                err(" Exact visco PSV projected line search: no trial satisfied the Armijo condition. ");
+                break;
+            default: break;
+            }
+        }
         err(" Exact visco PSV line search found no strictly descending valid Trial. ");
     }
 
@@ -303,6 +476,17 @@ double visco_psv_exact_active_step(
     MPI_Allreduce(&forward_count,&forward_max,1,MPI_INT,MPI_MAX,SHOT_COMM);
     if(forward_min!=forward_max)
         err(" Exact visco PSV trial-forward-count consensus failed. ");
+
+    if(p2_enabled && OPT_BOUNDS==1 && OPT_DIAG_OUT==1){
+        visco_psv_exact_direction_update_share(base,material,request,update_share);
+        if(MYID_SHOT==0){
+            printf("Exact PSV update energy: stage %d iteration %d |s|^2 %.9e source zone %.6f receiver zone %.6f\n",
+                   request->stage,request->iter,update_share[0],update_share[1],
+                   update_share[2]);
+            printf("Exact PSV vp/vs check: stage %d iteration %d rejected trials %d of %d\n",
+                   request->stage,request->iter,vpvs_trials,trial_count);
+        }
+    }
 
     snprintf(prefix,sizeof(prefix),"%s_stage_%d_it_%d",INV_MODELFILE,
              request->stage,request->iter);
@@ -328,6 +512,44 @@ double visco_psv_exact_active_step(
         write_named_values(report,"update_norms",update_norm);
         fprintf(report,"  \"alphas_attempted\": %d,\n",trial_count);
         fprintf(report,"  \"trial_forwards_min\": %d,\n  \"trial_forwards_max\": %d,\n",forward_min,forward_max);
+        if(p2_enabled){
+            fprintf(report,"  \"p2_gp\": %.17g,\n",p2.gp);
+            write_named_values(report,"p2_masked_field_maxima",p2.field_max);
+            write_named_values(report,"p2_masked_model_maxima",p2.model_max);
+            fprintf(report,"  \"p2_first_trial_accepted\": %s,\n",
+                    trial_count==1?"true":"false");
+            if(OPT_BOUNDS==1){
+                fprintf(report,"  \"p2b_projected_line_search\": {\"armijo_c1\": %.17g, \"trials\": [",
+                        VISCO_PSV_EXACT_BOUNDS_C1);
+                for(k=0;k<trial_count;k++)
+                    fprintf(report,"{\"gts\": %.17g, \"changed_cells\": %ld, \"clamped_values\": %ld, \"vpvs_violation\": %s}%s",
+                            trial_gts[k],trial_changed[k],trial_clamped[k],
+                            trial_vpvs[k]?"true":"false",
+                            k+1<trial_count?", ":"");
+                fprintf(report,"], \"vpvs_rejected_trials\": %d},\n",vpvs_trials);
+            }
+            if(p2.lbfgs)
+                fprintf(report,"  \"p2_lbfgs\": {\"action\": %d, \"pair\": %d, \"pairs_used\": %d, \"curvature\": %.17g, \"gamma\": %.17g, \"descent\": %.17g, \"raw_descent\": %.17g, \"kappa\": %.17g},\n",
+                        p2.lbfgs_action,p2.lbfgs_pair,p2.lbfgs_pairs_used,
+                        p2.lbfgs_curvature,p2.lbfgs_gamma,p2.lbfgs_descent,
+                        p2.lbfgs_raw_descent,p2.lbfgs_kappa);
+            if(p2.lbfgs && OPT_BOUNDS==1)
+                fprintf(report,"  \"p2b_lbfgs_bounds\": {\"blocked_entries\": %ld, \"restarts\": %d},\n",
+                        p2.lbfgs_blocked_entries,p2.lbfgs_restarts);
+            if(p2.diagnostics){
+                int c;
+                fprintf(report,"  \"p2b_diagnostics\": {");
+                for(c=0;c<2;c++)
+                    fprintf(report,"\"%s\": {\"at_lower\": %ld, \"at_upper\": %ld, \"blocked_lower\": %ld, \"blocked_upper\": %ld, \"first_blocked_lower\": %ld, \"first_blocked_upper\": %ld, \"max_residence\": %d}, ",
+                            c?"vs":"vp",p2.at_bound[c][0],p2.at_bound[c][1],
+                            p2.blocked[c][0],p2.blocked[c][1],
+                            p2.first_blocked[c][0],p2.first_blocked[c][1],
+                            p2.max_residence[c]);
+                fprintf(report,"\"update_energy\": %.17g, \"source_zone_share\": %.17g, \"receiver_zone_share\": %.17g, \"zone_radius\": %.17g},\n",
+                        update_share[0],update_share[1],update_share[2],
+                        (double)SRTRADIUS);
+            }
+        }
         fprintf(report,"  \"decision_consensus\": true,\n");
         fprintf(report,"  \"line_search_control_identical\": true,\n");
         fprintf(report,"  \"trial_forwards_forward_only\": true,\n");
@@ -339,6 +561,7 @@ double visco_psv_exact_active_step(
     }
     free(trial_alpha); free(trial_objective); free(trial_valid);
     free(trial_decision); free(trial_forward); free(invalid_rank_count);
+    free(trial_gts); free(trial_changed); free(trial_clamped); free(trial_vpvs);
     for(k=0;k<EXACT_FIELDS;k++){
         free_matrix(base[k],1,NY,1,NX);
         free_matrix(direction[k],1,NY,1,NX);
