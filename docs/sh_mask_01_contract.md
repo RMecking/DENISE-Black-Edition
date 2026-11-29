@@ -100,6 +100,9 @@ taper and `OPT_PRECOND > 0`, the diagnostic field `.precond` holds the metric
 A rejected mask file names the violated condition and the status code
 (-2 missing or unreadable, -3 wrong size, -4 a value other than 0 or 1,
 -5 `_u.bin` and `_rho.bin` differ, -6 allocation).
+After both files have been read, every value in both files is checked for
+membership in {0, 1} before the files are compared: status -4 takes precedence
+over -5, including when an invalid value also makes the files differ.
 
 ## 7. MPI decompositions
 

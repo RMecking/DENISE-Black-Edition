@@ -30,7 +30,7 @@ import pytest
 from tests.utilities import sh_mask_01_reference as ref
 
 CONTRACT_PATH = "docs/sh_mask_01_contract.md"
-CONTRACT_SHA256 = "d1fe8d2f644550c121154876884d4f0956513c3baf90ef4e81920d073fbf6d6f"
+CONTRACT_SHA256 = "651e230cfea070137bce18803dd4bdd2fb0ceb1a71af72ae994f3531d325596b"
 NXG, NYG = 12, 9                       # non-square, so a transposed index is caught
 DECOMPOSITIONS = [(1, 1), (2, 1), (1, 3), (3, 3), (4, 3)]
 TAPER_SENTINEL = -12345.5
