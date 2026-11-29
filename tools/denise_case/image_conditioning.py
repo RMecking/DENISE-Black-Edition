@@ -201,7 +201,7 @@ def display_scale(a, percentile=99, mask=None):
             raise ValueError('display scale mask must be boolean with matching shape')
     if not np.any(mask):
         raise ValueError('display scale domain must be nonempty')
-    q = float(np.percentile(np.abs(a[mask]), percentile, interpolation='linear'))
+    q = float(np.percentile(np.abs(a[mask]), percentile))
     return {'q': q, 'limits': [-q, q], 'percentile': percentile, 'method': 'linear',
             'saturated_fraction': float(np.count_nonzero(np.abs(a) > q) / a.size),
             'saturated_count': int(np.count_nonzero(np.abs(a) > q)),
