@@ -96,6 +96,7 @@ extern int OPT_LBFGS, OPT_LBFGS_M;
 extern float STF_LENGTH;
 extern int SH_EXACT_SEGMENTS;
 extern int OPT_BOUNDS;
+extern int OPT_LS_FAIL_NEXT_STAGE;
 
 /* definition of local variables */
 char s[120];
@@ -536,6 +537,10 @@ int  c=0, lineno=0, l;
 	 /* PSV-P-2b: optional, read in order; 0 if absent */
 	 case 136 :
 	   fscanf(fp_in,"%s =%i",s,&OPT_BOUNDS);
+	    break;
+	 /* PSV-P-2c: optional, read in order; 0 if absent */
+	 case 137 :
+	   fscanf(fp_in,"%s =%i",s,&OPT_LS_FAIL_NEXT_STAGE);
 	    break;
 	 default:
 	    break;

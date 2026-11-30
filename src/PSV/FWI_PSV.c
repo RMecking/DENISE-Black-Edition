@@ -700,6 +700,12 @@ void FWI_PSV()
         exact_request.req_rec=req_rec;
         exact_request.base_objective=L2sum;
         L2t[4]=visco_psv_exact_active_step(&exact_request);
+        if(visco_psv_exact_stage_ended()){
+          /* PSV-P-2c (record 137 = 1): the stage ends without a new model
+           * and without a misfit row; the next stage starts. */
+          if(MYID==0) fclose(FPL2);
+          break;
+        }
         if(MYID==0){
           fprintf(FPL2,"0.0 0.0 0.0 0.0 %e 0.0 0.0 %e %d\n",
                   L2t[1],L2t[4],nstage);
@@ -1151,6 +1157,12 @@ frequency MIN_ITER */
 	fprintf(FP," stress exchange:  \t %5.3f seconds  \n",time_av_s_exchange);
 	fprintf(FP," timestep:  \t %5.3f seconds  \n",time_av_timestep);*/
   }
+
+  /* PSV-P-2c: stage summary after all other output (FP may be stdout, so
+   * before it is closed); a LINESEARCH_FAILED stage makes the run end with
+   * an error.  No effect when P-2c is off. */
+  if (exact_visco_fwi)
+    visco_psv_exact_stage_summary(stagemax);
 
   fclose(FP);
 }

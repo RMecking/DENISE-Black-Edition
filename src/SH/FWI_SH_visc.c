@@ -157,6 +157,7 @@ extern int OPT_PRECOND, OPT_ALPHA_ADAPT;
 extern float OPT_PRECOND_EPS, OPT_ALPHA_ADAPT_FACTOR;
 extern int OPT_LBFGS, OPT_LBFGS_M;
 extern int OPT_BOUNDS;              /* PSV-P-2b record 136 */
+extern int OPT_LS_FAIL_NEXT_STAGE;  /* PSV-P-2c record 137 */
 extern float STF_LENGTH, EPS_STF;   /* SH-S3 */
 extern int QUELLART;
 extern char INV_MODELFILE[STRING_SIZE];
@@ -337,6 +338,11 @@ exact_sh_require_collective_success(
 exact_sh_require_collective_success(
         OPT_BOUNDS!=0,
         "Exact viscoelastic SH FWI: OPT_BOUNDS (record 136) must be 0; the projected line search exists only on the exact visco-PSV FWI path.");
+/* PSV-P-2c: record 137 OPT_LS_FAIL_NEXT_STAGE exists only on the exact
+   visco-PSV path. */
+exact_sh_require_collective_success(
+        OPT_LS_FAIL_NEXT_STAGE!=0,
+        "Exact viscoelastic SH FWI: OPT_LS_FAIL_NEXT_STAGE (record 137) must be 0; named stage ends with continuation exist only on the exact visco-PSV FWI path.");
 exact_sh_require_collective_success(
         OPT_LBFGS==1 && INVMAT1!=1,
         "Exact viscoelastic SH FWI: OPT_LBFGS requires INVMAT1 = 1.");

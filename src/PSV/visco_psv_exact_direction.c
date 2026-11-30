@@ -5,14 +5,15 @@
 #include "fd.h"
 #include "visco_psv_exact_lbfgs.h"
 #include "visco_psv_exact_bounds.h"
+#include "visco_psv_exact_linesearch.h"
 #include <limits.h>
 
 extern int NX, NY, NXG, NYG, FW, POS[3], MYID_SHOT, ITERMAX, READREC;
 extern int INV_VP_ITER, INV_VS_ITER, INV_RHO_ITER, INV_QS_ITER;
 extern int OPT_STEP_SCALING, OPT_DIAG_OUT, OPT_PRECOND, OPT_ALPHA_ADAPT;
-extern int OPT_LBFGS, OPT_LBFGS_M, OPT_BOUNDS;
+extern int OPT_LBFGS, OPT_LBFGS_M, OPT_BOUNDS, OPT_LS_FAIL_NEXT_STAGE;
 extern float OPT_WEIGHT_PRIMARY, OPT_WEIGHT_RHO, OPT_WEIGHT_Q;
-extern float OPT_PRECOND_EPS, DH;
+extern float OPT_PRECOND_EPS, DH, EPS_SCALE, OPT_ALPHA_ADAPT_FACTOR;
 extern int SWS_TAPER_GRAD_VERT, SWS_TAPER_GRAD_HOR, SWS_TAPER_GRAD_SOURCES;
 extern int SWS_TAPER_CIRCULAR_PER_SHOT, SWS_TAPER_FILE, SRTSHAPE, FILTSIZE;
 extern float SRTRADIUS;
@@ -53,11 +54,22 @@ void visco_psv_exact_direction_check_config(void){
         err(" Exact visco PSV FWI: OPT_DIAG_OUT must be 0 or 1. ");
     if(OPT_WEIGHT_PRIMARY!=1.0f || OPT_WEIGHT_RHO!=1.0f || OPT_WEIGHT_Q!=1.0f)
         err(" Exact visco PSV FWI: OPT_WEIGHT_* are not qualified and must be 1. ");
-    if(OPT_ALPHA_ADAPT!=0)
-        err(" Exact visco PSV FWI: OPT_ALPHA_ADAPT is not qualified and must be 0. ");
+    if(OPT_ALPHA_ADAPT!=0 && OPT_ALPHA_ADAPT!=1)
+        err(" Exact visco PSV FWI: OPT_ALPHA_ADAPT must be 0 or 1. ");
+    if(OPT_LS_FAIL_NEXT_STAGE!=0 && OPT_LS_FAIL_NEXT_STAGE!=1)
+        err(" Exact visco PSV FWI: OPT_LS_FAIL_NEXT_STAGE must be 0 or 1. ");
     if((OPT_PRECOND!=0 || OPT_LBFGS!=0 || P2_TAPER || OPT_DIAG_OUT!=0 ||
         OPT_BOUNDS!=0) && !visco_psv_exact_direction_enabled())
         err(" Exact visco PSV FWI: OPT_PRECOND, OPT_LBFGS, SWS_TAPER_CIRCULAR_PER_SHOT, OPT_DIAG_OUT and OPT_BOUNDS require OPT_STEP_SCALING = 2 or 3. ");
+    /* PSV-P-2c (Owner decision 2026-11-29): records 130/131 with the SH
+     * meaning and record 137, only on the projected line search */
+    if((OPT_ALPHA_ADAPT==1 || OPT_LS_FAIL_NEXT_STAGE==1) && OPT_BOUNDS!=1)
+        err(" Exact visco PSV FWI: OPT_ALPHA_ADAPT = 1 and OPT_LS_FAIL_NEXT_STAGE = 1 require OPT_BOUNDS = 1. ");
+    if(OPT_ALPHA_ADAPT==1 &&
+       (!isfinite(OPT_ALPHA_ADAPT_FACTOR) || OPT_ALPHA_ADAPT_FACTOR<1.0f))
+        err(" Exact visco PSV FWI: OPT_ALPHA_ADAPT_FACTOR must be finite and >= 1. ");
+    if(OPT_ALPHA_ADAPT==1 && (!isfinite(EPS_SCALE) || !(EPS_SCALE>0.0f)))
+        err(" Exact visco PSV FWI: OPT_ALPHA_ADAPT = 1 requires a finite EPS_SCALE > 0 (the upper limit of the initial step). ");
     /* Owner decision 2026-11-25 (review M2): only tested combinations. */
     if(OPT_PRECOND==2 && !P2_TAPER)
         err(" Exact visco PSV FWI: OPT_PRECOND = 2 requires SWS_TAPER_CIRCULAR_PER_SHOT = 1. ");
@@ -434,6 +446,26 @@ void visco_psv_exact_direction_update_share(float ***base,
 static float **p2_stage_model[2]={NULL,NULL};
 static int p2_stage_model_stage=-1;
 
+/* PSV-P-2c (docs/psv_p2c.md 3): a stop of the direction builder.  Returns 1
+ * if the stage ends and the run goes on (record 137 = 1); the caller then
+ * leaves the builder and the line search does not start.  Otherwise the
+ * state is named (P-2c active only) and the run aborts with the P-2b
+ * message. */
+static int p2c_direction_stop(const struct visco_psv_exact_fwi_request *request,
+        struct visco_psv_exact_direction_report *report,int state,int subcase,
+        const char *message){
+    char text[STRING_SIZE*2];
+    if(visco_psv_exact_stage_continues(state,OPT_LS_FAIL_NEXT_STAGE)){
+        report->stop_state=state;
+        report->stop_subcase=subcase;
+        return 1;
+    }
+    visco_psv_exact_stage_end_line(request->stage,request->iter,state,subcase);
+    snprintf(text,sizeof(text),"%s",message);
+    err(text);
+    return 0;
+}
+
 /* Masked global maximum of |field| (contract 3.2). */
 static double p2_masked_max(float **field){
     int i,j,bad=0,any_bad=0;
@@ -508,7 +540,9 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         }
         if(!(report->field_max[k]>0.0) || !isfinite(report->field_max[k]) ||
            !(report->model_max[k]>0.0) || !isfinite(report->model_max[k]))
-            err(" Exact visco PSV FWI: masked search-direction or model maximum is zero or non-finite. ");
+            p2c_direction_stop(request,report,VISCO_PSV_EXACT_STAGE_NUMERICAL_ERROR,
+                VISCO_PSV_EXACT_STOP_NONFINITE,
+                " Exact visco PSV FWI: masked search-direction or model maximum is zero or non-finite. ");
         if(OPT_STEP_SCALING==3){
             /* parameter scaling x = m/m_s: u = M m_s^2 q, scaled jointly below */
             float **ms=p2_stage_model[k==P2_VS?1:0];
@@ -533,10 +567,17 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
          * (the kappa rule of L-BFGS); not a cell-wise relative bound */
         double ratio=0.0;
         MPI_Allreduce(&local_ratio,&ratio,1,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
-        if(OPT_BOUNDS==1 && ratio==0.0)
-            err(" Exact visco PSV FWI: stationary under the bounds (every cell with a non-zero direction is blocked). ");
+        if(OPT_BOUNDS==1 && ratio==0.0 &&
+           p2c_direction_stop(request,report,VISCO_PSV_EXACT_STAGE_STATIONARY,
+               VISCO_PSV_EXACT_STOP_ALL_BLOCKED,
+               " Exact visco PSV FWI: stationary under the bounds (every cell with a non-zero direction is blocked). ")){
+            if(work) free_matrix(work,1,NY,1,NX);
+            return;
+        }
         if(!(ratio>0.0) || !isfinite(ratio))
-            err(" Exact visco PSV FWI: joint search direction is zero or non-finite. ");
+            p2c_direction_stop(request,report,VISCO_PSV_EXACT_STAGE_NUMERICAL_ERROR,
+                VISCO_PSV_EXACT_STOP_NONFINITE,
+                " Exact visco PSV FWI: joint search direction is zero or non-finite. ");
         for(k=0;k<P2_FIELDS;k++) if(active[k])
             for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
                 direction[k][j][i]=(float)((double)direction[k][j][i]/ratio);
@@ -561,8 +602,17 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         }
     }
     if(work) free_matrix(work,1,NY,1,NX);
-    if(OPT_BOUNDS==1 && report->gp==0.0)
-        err(" Exact visco PSV FWI: stationary under the bounds (every cell with a non-zero direction is blocked). ");
+    if(OPT_BOUNDS==1 && report->gp==0.0){
+        p2c_direction_stop(request,report,VISCO_PSV_EXACT_STAGE_STATIONARY,
+            VISCO_PSV_EXACT_STOP_ALL_BLOCKED,
+            " Exact visco PSV FWI: stationary under the bounds (every cell with a non-zero direction is blocked). ");
+        return;
+    }
     if(!(report->gp>0.0) || !isfinite(report->gp))
-        err(" Exact visco PSV FWI: search direction is not a descent direction for the raw gradient (g.p <= 0). ");
+        p2c_direction_stop(request,report,
+            isnan(report->gp)?VISCO_PSV_EXACT_STAGE_NUMERICAL_ERROR:
+                              VISCO_PSV_EXACT_STAGE_LINESEARCH_FAILED,
+            isnan(report->gp)?VISCO_PSV_EXACT_STOP_NONFINITE:
+                              VISCO_PSV_EXACT_STOP_NO_DESCENT,
+            " Exact visco PSV FWI: search direction is not a descent direction for the raw gradient (g.p <= 0). ");
 }

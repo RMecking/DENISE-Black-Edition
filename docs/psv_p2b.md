@@ -123,6 +123,9 @@ is evaluated and, on acceptance, stored.
     run.
 - **Acceptance.** A trial is accepted if g_rawᵀs < 0 and
   J(m_trial) ≤ J(m_k) + c₁ · g_rawᵀs, with c₁ = 10⁻⁴ (constant).
+- **Initial step.** Here every iteration starts at α = `EPS_SCALE` and the
+  search only halves. `docs/psv_p2c.md` (PSV-P-2c) adds the adaptive
+  initial step (records 130/131) and named stage ends (record 137).
 - **Trials without a forward run.** A trial that changes nothing (s = 0) is
   not a step. A trial with g_rawᵀs ≥ 0 (or not finite) does not descend.
   Neither is evaluated; the search halves α and continues.
