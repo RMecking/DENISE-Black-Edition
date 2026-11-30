@@ -12,10 +12,14 @@ from tests.physics.test_m9c_elastic_psv_migration_driver import migration_librar
 from tests.physics import test_m9d2_elastic_psv_mpi as cpu
 from tests.physics import test_m9e1_cuda_elastic_psv_forward as e1
 from tests.physics import test_m9e2_cuda_free_surface_born as e2
+from tests.physics import test_m9e3_cuda_jt_migration as e3
+from tests.physics import test_m9e4_cuda_replay_mode2 as e4
+from tests.physics import test_m9_fluid_cuda_forward as fluid_forward
 from tests.physics.test_m9e4_cuda_replay_mode2 import replay
 from tests.physics.test_m9e3_cuda_jt_migration import jt
 from tests.physics.test_m9e2_cuda_free_surface_born import backends
 from tests.utilities import zero_shear_reference as frozen
+from tests.utilities import m9_fluid_restricted_reference as restricted
 
 @pytest.fixture(scope='session')
 def fluid_mpi(tmp_path_factory,repository_root):
@@ -127,28 +131,114 @@ def test_fluid_migration_request_returns_restricted_images(migration_library):
     assert np.stack(recovered).tobytes()==images.tobytes()
     owner.model[1].fill(1)
     images,_=driver._run(migration_library,owner);assert all(np.isfinite(a).all() for a in images)
+def _constructor_independent_images(cfg,a,residual):
+    """Use the frozen fluid graph with this Config's exact fixed inputs.
+
+    The historical fixture changes mu after setting its damping speed. Keep
+    that speed, geometry and prepared source; configure only isolated modules.
+    """
+    reference=restricted.isolated('m9_fluid_restricted_reference')
+    exp=replace(restricted.b.make_experiment(),nx=cfg.nx,ny=cfg.ny,nt=cfg.nt,
+        dh=cfg.dh,dt=cfg.dt,fw=cfg.fw,cpml=bool(cfg.cpml_enabled),
+        rho=a['r'].astype(float),lam=a['l'].astype(float),mu=a['m'].astype(float),
+        sources=((cfg.source_i+1,cfg.source_j+1),),
+        receivers=tuple((int(i)+1,int(j)+1) for i,j in zip(a['ri'],a['rj'])),
+        pml_reflection=cfg.pml_reflection,pml_power=cfg.pml_power,
+        pml_kmax=cfg.pml_kmax,pml_fpml=cfg.pml_fpml)
+    source=a['source'].astype(float)
+    module=reference.module(0,source)
+    profiles={}
+    for name,n,half in (('x',cfg.nx,False),('xh',cfg.nx,True),
+                        ('y',cfg.ny,False),('yh',cfg.ny,True)):
+        values=module._cpml_1d(n,cfg.dh,cfg.dt,cfg.fw if cfg.cpml_enabled else 0,
+            half=half,damping_speed=cfg.pml_damping_speed,
+            reflection=cfg.pml_reflection,power=cfg.pml_power,
+            kmax=cfg.pml_kmax,fpml=cfg.pml_fpml)
+        profiles[name]=module.PMLProfile(*(v[None,:] if name.startswith('x') else v[:,None] for v in values))
+    module.cpml_profiles=lambda exp:profiles
+    reference.module=lambda fs,source:module
+    zero=np.zeros_like(exp.mu)
+    _,gl,gm,_=reference.products(exp,source,zero,zero,residual.astype(float))
+    return np.stack((gl,gm))
+
+
 @pytest.mark.parametrize('name',['forward','full','migration','replay'])
-def test_published_cuda_fluid_constructor_is_fail_closed(replay,name):
-    _,libs=replay;cfg,a=e2.fixture(0,nt=13);a['m'].fill(0)
-    for lib in libs.values():
-        c=e1.P()
-        if name=='replay':rc=lib.denise_cuda_m9_create_replay(C.byref(cfg),C.byref(e1.Options()),3,0,C.byref(c))
-        else:rc=getattr(lib,'denise_cuda_m9_create' if name=='forward' else 'denise_cuda_m9_create_'+name)(C.byref(cfg),C.byref(e1.Options()),C.byref(c))
-        assert rc!=0 and not c.value
-        assert b'FLUID-4' in lib.denise_cuda_m9_last_error()
-        # Fourth ledger entry is operation count, not owned memory/resources.
+def test_published_cuda_fluid_constructor_produces_restricted_outputs(replay,name):
+    cpu,libs=replay;cfg,a=e2.fixture(0,nt=13);a['m'].fill(0)
+    residual=np.ones((cfg.nt,cfg.receiver_count,2),np.float32)
+    expected_images=_constructor_independent_images(cfg,a,residual) if name in ('migration','replay') else None
+    for mode,lib in libs.items():
+        c=e1.P();full=e1.P()
+        try:
+            if name=='replay':rc=lib.denise_cuda_m9_create_replay(C.byref(cfg),C.byref(e1.Options()),3,0,C.byref(c))
+            else:rc=getattr(lib,'denise_cuda_m9_create' if name=='forward' else 'denise_cuda_m9_create_'+name)(C.byref(cfg),C.byref(e1.Options()),C.byref(c))
+            assert rc==0 and c.value,lib.denise_cuda_m9_last_error()
+            assert all(v>0 for v in e1.ledger(lib)[:3])
+            e1.check(lib,lib.denise_cuda_m9_prepare(c))
+            if name=='replay':
+                data=np.empty_like(residual)
+                e1.check(lib,lib.denise_cuda_m9_download(c,e1.fp(data),e1.F(),e1.F(),e1.F()))
+                diag=e4.diag(lib,c)
+                assert (diag.effective_segments,diag.checkpoint_count,diag.max_segment_length)==(3,2,5)
+                assert diag.selected_replay==1 and diag.initial_forward_steps==cfg.nt
+                full=e3.create(lib,cfg)
+                e1.check(lib,lib.denise_cuda_m9_prepare(full))
+                assert data.tobytes()==e1.download(lib,full,cfg)[0].tobytes()
+            else:
+                outputs=e1.download(lib,c,cfg);data=outputs[0]
+                fluid_forward.compare(name+'/'+mode,outputs,e1.cpu_run(cpu,cfg),exact=mode=='nofma')
+                assert outputs[1][2].tobytes()==outputs[1][3].tobytes()
+                assert np.count_nonzero(outputs[1][4])==0
+                e1.check(lib,lib.denise_cuda_m9_prepare(c))
+                assert all(x.tobytes()==y.tobytes() for x,y in zip(outputs,e1.download(lib,c,cfg)))
+            assert np.isfinite(data).all() and np.linalg.norm(data)>0
+            diag=e1.Diagnostics();e1.check(lib,lib.denise_cuda_m9_diagnostics(c,C.byref(diag)))
+            assert diag.prepared==1 and diag.valid_steps==cfg.nt
+            if name=='full':assert diag.trajectory_bytes==16*cfg.nt*cfg.nx*cfg.ny
+            if name in ('migration','replay'):
+                images=e3.apply(lib,c,cfg,residual)
+                assert np.isfinite(images).all() and np.linalg.norm(images[0])>0
+                assert np.all(images[1].view(np.uint64)==0)
+                assert e3.metrics(images[0],expected_images[0])['rel_l2']<=6e-5
+                assert images[1].tobytes()==expected_images[1].tobytes()
+                if name=='replay':assert images.tobytes()==e3.apply(lib,full,cfg,residual).tobytes()
+        finally:
+            if full.value:e1.check(lib,lib.denise_cuda_m9_destroy(C.byref(full)))
+            e1.check(lib,lib.denise_cuda_m9_destroy(C.byref(c)))
+        assert not c.value and not full.value
         assert e1.ledger(lib)[:3]==(0,0,0)
 @pytest.mark.parametrize('fs',[0,1])
 def test_published_cuda_fluid_trial_preserves_solid_prepared_state(jt,fs):
-    _,libs=jt;cfg,a=e2.fixture(fs,nt=13)
+    _,libs=jt
     for lib in libs.values():
+        cfg,a=e2.fixture(fs,nt=13)
         c=e1.P();e1.check(lib,lib.denise_cuda_m9_create_full(C.byref(cfg),C.byref(e1.Options()),C.byref(c)))
         try:
             e1.check(lib,lib.denise_cuda_m9_prepare(c));before=e1.download(lib,c,cfg)
             mu=a['m'].copy();mu[0,0]=0
-            assert lib.denise_cuda_m9_nonlinear(c,e1.fp(a['l']),e1.fp(mu))!=0
-            assert b'FLUID-4' in lib.denise_cuda_m9_last_error()
+            diagnostics=fluid_forward.diagnostics(lib,c);owned=e1.ledger(lib)[:3]
+            lib.denise_cuda_m9_fault(0)
+            assert lib.denise_cuda_m9_nonlinear(c,e1.fp(a['l']),e1.fp(mu))==-1
+            assert lib.denise_cuda_m9_last_error()==b'M9 CUDA nonlinear fluid/solid classification change at cell 0'
+            assert e1.ledger(lib)==(*owned,0)
+            assert bytes(fluid_forward.diagnostics(lib,c))==bytes(diagnostics)
             after=e1.download(lib,c,cfg)
             for x,y in zip(before,after):assert x.tobytes()==y.tobytes()
+            for lam in (a['l'],np.asarray(a['l']*np.float32(1.01),np.float32)):
+                e1.check(lib,lib.denise_cuda_m9_nonlinear(c,e1.fp(lam),e1.fp(a['m'])))
+                e1.check(lib,lib.denise_cuda_m9_prepare(c))
+                assert all(x.tobytes()==y.tobytes() for x,y in zip(before,e1.download(lib,c,cfg)))
             e1.check(lib,lib.denise_cuda_m9_prepare(c))
         finally:e1.check(lib,lib.denise_cuda_m9_destroy(C.byref(c)))
+        # A blanket historical fluid rejection must fail this legal control.
+        cfg,a,_=fluid_forward.fixture('horizontal',fs,3,nt=13)
+        c=e2.create(lib,cfg)
+        try:
+            e1.check(lib,lib.denise_cuda_m9_prepare(c));background=e1.download(lib,c,cfg)
+            lam=a['l'].copy();lam[a['m']==0]*=np.float32(1.01)
+            e1.check(lib,lib.denise_cuda_m9_nonlinear(c,e1.fp(lam),e1.fp(a['m'])))
+            assert all(np.isfinite(x).all() for x in e1.download(lib,c,cfg))
+            e1.check(lib,lib.denise_cuda_m9_prepare(c))
+            assert all(x.tobytes()==y.tobytes() for x,y in zip(background,e1.download(lib,c,cfg)))
+        finally:e1.check(lib,lib.denise_cuda_m9_destroy(C.byref(c)))
+        assert e1.ledger(lib)[:3]==(0,0,0)

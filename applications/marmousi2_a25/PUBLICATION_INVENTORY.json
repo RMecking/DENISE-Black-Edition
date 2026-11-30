@@ -180,15 +180,15 @@
     },
     {
       "path": "tools/denise_case/image_conditioning.py",
-      "bytes": 11065,
-      "sha256": "640d47f6973e9ab378004f10bac15fc0a48319608a550bb7f1dff52179b736dd",
+      "bytes": 11041,
+      "sha256": "393ae90549606bbbb2916e34a855f05c0ed2486cd673aff641427019f2ca9c59",
       "class": "reusable Application source",
       "why_in_git": "Accepted coordinate/derivative/filter/gain/display branches, unchanged numerical arithmetic."
     },
     {
       "path": "tools/denise_case/image_diagnostics.py",
-      "bytes": 17127,
-      "sha256": "01bb390a002218d28a91e89c803ffe54ef1609bf8dc0887242d0a4551d371c06",
+      "bytes": 17080,
+      "sha256": "53dae61514e858f15469b7e16ef9c620144a387c457dc6d1329ed9df6bf35f18",
       "class": "reusable Application source",
       "why_in_git": "Accepted topology, robust raw norm/depth statistics, shot ordering/coherence and controls."
     },
@@ -201,8 +201,8 @@
     },
     {
       "path": "tools/denise_case/image_reference.py",
-      "bytes": 11957,
-      "sha256": "daae7782abcf6797637502fbadff048f098733b284fe89a4f97374421cbf23fd",
+      "bytes": 11933,
+      "sha256": "bc863fc47ca04f42b5b5739fd6a772921bf13d8cd9d1189660ed5e54b0ac9ada",
       "class": "reusable Application source",
       "why_in_git": "Accepted predeclared evaluation-only reference windows and structural diagnostics."
     },
