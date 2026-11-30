@@ -15,7 +15,9 @@ P5  configuration aborts before the first iteration with the named reason
     (including the clipped depth gain of records 144-145);
 P6  the forward-modelling path ignores records 138-145;
 P7  (optional, DENISE_TOPO_BASE_BINARY) with the switches off every output
-    is bitwise equal to the base binary.
+    is bitwise equal to the base binary;
+P8  sloping topography with the source in the first free cell of its column,
+    column tops across a vertical subdomain boundary, OPT_PRECOND 2 and 0.
 """
 
 from __future__ import annotations
@@ -397,3 +399,60 @@ def test_p7_switches_off_bitwise_equal_to_base(driver_case: dict, config: str, p
     assert a and a.keys() == b.keys()
     for key in a:
         assert a[key] == b[key], key
+
+
+# P8 --------------------------------------------------------------------------
+
+def _sloping_deck() -> list[list[float]]:
+    """[J-1][I-1]: fixed deck J <= d(I), not flat.  d(16) = 15, so the source
+    cell (16, 16) is the first free cell of its column; d = 18 for I >= 23, so
+    with NPROCY 2 (rows 1-16 | 17-32) some column tops lie in the lower part."""
+    def deck(i: int) -> int:
+        return 18 if i >= 23 else 15 - abs(i - 16) // 2
+    return [[0.0 if j <= deck(i) else 1.0 for i in range(1, N + 1)] for j in range(1, N + 1)]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("precond", [2, 0])
+@pytest.mark.parametrize("procs", [(1, 1), (1, 2), (2, 2)])
+def test_p8_sloping_topography_source_at_the_top(driver_case: dict, precond: int,
+                                                 procs) -> None:
+    """Review W1/H1/H2: J_top comes from the mask before the source taper
+    fixes the source cell (contract section 5), with a non-flat topography,
+    column tops on both sides of a vertical subdomain boundary, and B/C with
+    and without the preconditioner (T is then the whole metric)."""
+    root = driver_case["root"]
+    deck = _sloping_deck()
+    legacy = _switches(driver_case, mask=_write_mask_files(root, "p8", deck), radius=55.0)
+    tag = f"{precond}_{procs[0]}x{procs[1]}"
+    run, out = _fwi(driver_case, f"p8_{tag}", nprocx=procs[0], nprocy=procs[1],
+                    precond=precond, legacy=legacy, records={**B, **C, **GAIN})
+    _ok(run)
+    taper, mask, _ = _ref_grids(b=True, c=True, gain=True, file_mask=deck, source_radius=55.0)
+    before = _effective_mask(deck, None)
+    tops = ref.column_tops(before)
+    assert tops[16 - 1] == 16 and mask[16 - 1][16 - 1] == 0.0      # the source cell
+    assert {t for t in tops if t is not None} & set(range(17, 33))   # tops below row 16
+    assert _grids(driver_case, out, 1, ("update_mask",))[0] == mask
+    got = _grids(driver_case, out, 1, ("taper",))[0]
+    floor = ref.f32(0.2)
+    for j in range(N):
+        for i in range(N):
+            w = taper[j][i]
+            if w in (0.0, 1.0, floor):
+                assert got[j][i] == w, (i, j, got[j][i], w)
+            else:
+                assert abs(got[j][i] - w) <= 3.0e-7 * w, (i, j, got[j][i], w)
+    if precond == 0:
+        # T is the whole metric: the fallback step is a constant multiple of T * g.
+        assert not _files(driver_case, out, 1, ["precond"])["precond"].exists()
+        grad, step = _grids(driver_case, out, 1, ("grad_vs", "step_vs"))
+        tg = [[got[j][i] * grad[j][i] for i in range(N)] for j in range(N)]
+        scale = max(abs(v) for r in tg for v in r)
+        ratios = [step[j][i] / tg[j][i] for j in range(N) for i in range(N)
+                  if mask[j][i] == 1.0 and abs(tg[j][i]) > 1.0e-3 * scale]
+        assert len(ratios) > 50
+        assert max(ratios) - min(ratios) <= 1.0e-5 * max(abs(r) for r in ratios)
+        assert all(step[j][i] == 0.0 for j in range(N) for i in range(N) if mask[j][i] == 0.0)
+    for r in _misfit(driver_case):
+        assert float(r[5]) < float(r[4])

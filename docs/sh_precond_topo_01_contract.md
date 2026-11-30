@@ -145,6 +145,15 @@ On the exact SH path the run is rejected before iteration 1 when:
   `< TOPOTAPER_LENGTH`;
 - 139 = 1 and there is no receiver.
 
+A also keeps the existing rejection of SH-PRECOND-01 mode 2 (at least two
+distinct receiver columns), although the sum of section 3 would not need it.
+
+**Limit (not a rejection).** `TOPOTAPER_EXP` has no upper bound. For extreme
+values, `(z_clip / L)^p` or the metric `T * P` can exceed the binary32 range.
+Such a configuration is accepted at the start. The run then stops safely after
+the first gradient with "Exact SH optimizer-boundary construction failed."; it
+does not produce a wrong result.
+
 ## 8. Diagnostics (only with a switch on)
 
 - A: setup line `Exact SH receiver term: OPT_PRECOND_REC_TERM 1 receivers n`.
@@ -160,11 +169,12 @@ On the exact SH path the run is rejected before iteration 1 when:
   -1 for a switch that is off. With `OPT_DIAG_OUT = 1`, `.taper` holds the
   total taper T of section 6 (with the depth gain, the product with G) and
   `.precond` the metric `D = T * P`. The `taper_share` of SH-MASK-01 then
-  counts the cells with this T below 1.
+  counts the cells with this T below 1; with the depth gain T can exceed 1,
+  so `topo_taper_share` is the share to read for C.
 
 ## 9. MPI decompositions
 
-R, T_rec, T_topo, G and T are built from global indices (T_topo and G with
-one `MPI_Allreduce` each over the column tops), so they are bitwise equal for every
+R, T_rec, T_topo, G and T are built from global indices (T_topo and G each
+with one `MPI_Allreduce` for the argument check and one over the column tops), so they are bitwise equal for every
 decomposition. Other outputs inherit the decomposition spread of the base
 (SH-MASK-01 section 7).

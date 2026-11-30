@@ -36,7 +36,7 @@ import pytest
 from tests.utilities import sh_precond_topo_01_reference as ref
 
 CONTRACT_PATH = "docs/sh_precond_topo_01_contract.md"
-CONTRACT_SHA256 = "671ed532f92984bd466831dde9bfc068c63a11647dba8d1fdef3fd7636acade4"
+CONTRACT_SHA256 = "7a5d0cf1df4f368c67c5015cecc3a6931895eccd7e05ba486e0892e897598f93"
 NXG, NYG = 12, 9                       # non-square, so a transposed index is caught
 DECOMPOSITIONS = [(1, 1), (2, 1), (1, 3), (3, 3), (4, 3)]
 OUT_SENTINEL = -12345.5
