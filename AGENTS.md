@@ -120,8 +120,11 @@ Owner decision 2026-11-21; planning context in `docs/roadmap.md`.
   capability that will afterwards be selectable in the published `denise`
   binary and the benchmark-ladder case on which it will be shown. Private
   candidates, references and reports are not roadmap progress until integrated.
-- **WIP limit.** At most two implementation strands run concurrently (one SH,
-  one PSV/RTM), plus at most one research sandbox.
+- **WIP limit.** At most three implementation strands run concurrently (one SH,
+  one PSV-FWI, one imaging: RTM/LSRTM/RFWI on the M9 Born operator), plus at
+  most one research sandbox. Owner decision 2026-11-30, replacing the earlier
+  limit of two. Packages in different strands reserve their input-record
+  numbers in the task packet and are locked and merged one after another.
 - **Time-boxed sandbox.** A sandbox question runs for at most one week, then is
   integrated, parked or dropped. Sandbox work records what was run and the
   exact SHA; it needs no contract, permit, ledger or per-step independent
