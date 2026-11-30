@@ -16,7 +16,7 @@ extern "C" {
  * visitor of the operator.
  *
  *   W(x)    = sum_s sum_t (VXX^2 + VYX^2 + VXY^2 + VYY^2)      (Q1a)
- *   eps     = kappa * mean(W)
+ *   eps     = kappa * median(W)                               (all cells)
  *   I_illum = I_raw / (W + eps)
  *   g_Ip    = 2 Vp g_lambda,  g_Is = 2 Vs (g_mu - 2 g_lambda)  (I1, fixed rho)
  *   L[a]    = -(5-point Laplacian of a) / DH^2, zero on the outer frame (I2)
@@ -24,7 +24,7 @@ extern "C" {
 
 /* The accumulator for W lives in src/PSV/elastic_psv_illumination_accumulate.h. */
 
-/* eps = kappa * (sum_cell W in row-major order) / cells. */
+/* eps = kappa * median(W) over all cells (even count: mean of the two central values). */
 int denise_elastic_psv_illumination_epsilon(
     const double *w, size_t cells, double kappa, double *epsilon);
 

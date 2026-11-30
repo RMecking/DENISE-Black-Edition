@@ -5,6 +5,8 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static char conditioning_error[256];
 
@@ -20,10 +22,18 @@ const char *denise_elastic_psv_image_conditioning_last_error(void) {
     return conditioning_error[0] ? conditioning_error : "no A-1 image conditioning error";
 }
 
+static int compare_double(const void *left, const void *right) {
+    double a = *(const double *)left, b = *(const double *)right;
+    return (a > b) - (a < b);
+}
+
+/* Owner decision 30.11.2026 (after R-1): eps = kappa * median(W) over all
+ * cells; for an even count the mean of the two central values. */
 int denise_elastic_psv_illumination_epsilon(
         const double *w, size_t cells, double kappa, double *epsilon) {
-    double sum = 0.0;
+    double *sorted, median;
     size_t p;
+    int any = 0;
     conditioning_error[0] = '\0';
     if (!w || !epsilon || !cells)
         return conditioning_fail("A-1 illumination epsilon requires a nonempty map");
@@ -33,13 +43,20 @@ int denise_elastic_psv_illumination_epsilon(
     for (p = 0; p < cells; ++p) {
         if (!isfinite(w[p]) || w[p] < 0.0)
             return conditioning_fail("A-1 illumination map is negative or nonfinite");
-        sum = sum + w[p];
+        if (w[p] > 0.0) any = 1;
     }
-    if (!isfinite(sum) || !(sum > 0.0))
-        return conditioning_fail("A-1 illumination map is identically zero or overflows");
-    *epsilon = kappa * (sum / (double)cells);
+    if (!any)
+        return conditioning_fail("A-1 illumination map is identically zero");
+    sorted = (double *)malloc(cells * sizeof(double));
+    if (!sorted) return conditioning_fail("A-1 cannot allocate the illumination median buffer");
+    memcpy(sorted, w, cells * sizeof(double));
+    qsort(sorted, cells, sizeof(double), compare_double);
+    median = cells % 2 ? sorted[cells / 2]
+                       : (sorted[cells / 2 - 1] + sorted[cells / 2]) / 2.0;
+    free(sorted);
+    *epsilon = kappa * median;
     if (!isfinite(*epsilon) || !(*epsilon > 0.0))
-        return conditioning_fail("A-1 illumination epsilon is not finite and positive");
+        return conditioning_fail("A-1 illumination epsilon (kappa * median W) is not finite and positive; more than half of the cells are unilluminated");
     return 0;
 }
 

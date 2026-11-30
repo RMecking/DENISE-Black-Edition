@@ -3,7 +3,7 @@
 A-1 adds optional image conditioning to the M9 elastic P/SV migration
 (`PHYSICS=1`, `MODE=2`). The raw images of M9c/M9d2/M9d3/M9e4 remain the
 canonical output and are unchanged. The Owner fixed the scientific choices on
-30.11.2026 before implementation (Q1a, kappa = 0.1, I1 + I2, records 150-153,
+30.11.2026 before implementation (Q1a, kappa = 0.1 of the median, I1 + I2, records 150-153,
 rejection outside M9 `MODE=2`, CUDA in scope, R-1 and B4 criteria).
 
 ## Operator boundary
@@ -48,11 +48,16 @@ source-side energy of exactly the field that the lambda/mu images see.
 Stabilisation and compensation:
 
 ```text
-eps      = kappa * (sum_cells W, row-major sequential) / (NX*NY)
+eps      = kappa * median(W over all NX*NY cells)
 I_illum  = I_raw / (W + eps)         for I = lambda and mu
 ```
 
-`kappa` is record 151 read as FP32 (0.1 means 0.100000001490116...).
+`kappa` is record 151 read as FP32 (0.1 means 0.100000001490116...). For an
+even cell count the median is the mean of the two central sorted values. The
+Owner replaced the originally fixed mean by the median on 30.11.2026 after the
+reflector case R-1: the mean is dominated by the cells next to the sources and
+made eps exceed W below about 184 m there; the median does not. If more than
+half of the cells are unilluminated (median 0) the run fails closed.
 `P = diag(1/(W+eps))` is symmetric and positive definite for `eps > 0` and
 can serve as a diagonal preconditioner for A-2; A-1 does not use it as such.
 

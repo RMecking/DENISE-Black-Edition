@@ -547,7 +547,7 @@ static void a1_report(const struct a1_products *p) {
     extern int RTM_ILLUM;
     int k;
     printf("  A-1 image conditioning products (FP64 row-major [y][x]):\n");
-    if (RTM_ILLUM) printf("    illumination epsilon = %.17g (kappa * mean W)\n", p->epsilon);
+    if (RTM_ILLUM) printf("    illumination epsilon = %.17g (kappa * median W)\n", p->epsilon);
     for (k = 0; k < p->count; ++k) printf("    %s\n", p->item[k].final_path);
 }
 

@@ -49,10 +49,11 @@ def ref_accumulate(w, q):
 
 
 def ref_epsilon(w, kappa):
-    total = 0.0
-    for value in np.asarray(w, dtype=np.float64).ravel():  # row-major, sequential
-        total = total + float(value)
-    return float(kappa) * (total / w.size)
+    """kappa * median(W) over all cells; even count: mean of the two central values."""
+    v = sorted(float(x) for x in np.asarray(w, dtype=np.float64).ravel())
+    n = len(v)
+    median = v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2.0
+    return float(kappa) * median
 
 
 def ref_impedance(gl, gm, lam, mu, rho):
@@ -121,9 +122,10 @@ def _rng_images(shape, seed):
 # --------------------------------------------------------------------------
 # 1. Pure conditioning functions against the definition
 # --------------------------------------------------------------------------
-def test_epsilon_compensation_match_definition_bitwise(conditioning):
+@pytest.mark.parametrize("shape", ((7, 9), (6, 8)))
+def test_epsilon_compensation_match_definition_bitwise(conditioning, shape):
     rng = np.random.default_rng(150)
-    w = rng.random((7, 9)) ** 3 * 1e-4
+    w = rng.random(shape) ** 3 * 1e-4
     w[0, 0] = 0.0  # unilluminated cell stays finite through epsilon
     raw = rng.standard_normal(w.shape)
     eps = ctypes.c_double()
@@ -139,6 +141,7 @@ def test_epsilon_compensation_match_definition_bitwise(conditioning):
 
 @pytest.mark.parametrize("w,kappa,fragment", [
     (np.zeros((3, 3)), 0.1, "identically zero"),
+    (np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [2.0, 3.0, 4.0]]), 0.1, "more than half"),
     (np.full((3, 3), -1.0), 0.1, "negative"),
     (np.full((3, 3), np.nan), 0.1, "nonfinite"),
     (np.ones((3, 3)), 0.0, "finite and positive"),
