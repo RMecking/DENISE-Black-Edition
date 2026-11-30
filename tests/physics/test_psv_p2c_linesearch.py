@@ -333,6 +333,57 @@ def test_record_137_ends_the_stage_and_the_run_fails(experiment):
     assert not misfit.exists() or misfit.read_text().strip() == ""
 
 
+CONTINUE_PARAMETERS = {"ITERMAX": 3, "EPS_SCALE": 2.0, "STEPMAX": 0}
+CONTINUE_STAGES = (5.0, 40.0)
+
+
+def test_record_137_continues_from_the_last_accepted_written_model(experiment):
+    """Review 2026-11-30 (test gap of 4.3): with record 137 = 1 stage 1
+    fails after at least one accepted iteration; stage 2 starts from the
+    last accepted model, which is the written model file of stage 1, and
+    accepts iterations.  Checked bit for bit against a one-stage run of
+    stage 2 that starts from that written file.  The run ends with an error.
+
+    On this small deck every stage stalls after two accepted iterations
+    (each stage restarts at EPS_SCALE and 8 trials reach EPS_SCALE/128), so
+    stage 2 fails later as well; no small deck was found in which stage 2
+    reaches MAX_ITERATIONS after a failed stage 1."""
+    e = experiment; config = e["config"]
+    case, run, stdout, stderr = run_case(e, "next_after_accepted", records=BOUNDED, record_137=1,
+                                         parameters=CONTINUE_PARAMETERS, stages=CONTINUE_STAGES,
+                                         workflow=dict(PRO=0.0))
+    ends = STAGE_END.findall(stdout)
+    assert run.returncode != 0, result_summary(run)
+    assert ends[0][0] == "1" and ends[0][2] == "LINESEARCH_FAILED", ends
+    failed_at = int(ends[0][1])
+    assert failed_at >= 2, "fixture: stage 1 must accept at least one iteration before it fails"
+    last = failed_at - 1
+    rows = (case / "misfit.log").read_text().splitlines()
+    assert len(rows) == len(ACCEPTED.findall(stdout))    # one row per accepted iteration
+    assert [r.split()[-1] for r in rows[:last]] == ["1"] * last
+    stage_2_rows = rows[last:]
+    assert stage_2_rows and all(r.split()[-1] == "2" for r in stage_2_rows), \
+        "fixture: stage 2 must accept at least one iteration"
+    assert not list(case.glob(f"{inv_modelfile(case)}_stage_1_it_{failed_at}.*"))
+    assert "stages ended in LINESEARCH_FAILED" in stdout + stderr
+
+    # stage 2 alone, started from the written model of the last accepted iteration of stage 1
+    written = model(case, config, 1, last)
+    reference, run_ref, out_ref, err_ref = run_case(
+        e, "next_reference", records=BOUNDED, record_137=1, parameters=CONTINUE_PARAMETERS,
+        stages=CONTINUE_STAGES[1:], workflow=dict(PRO=0.0), model=written)
+    ref_rows = (reference / "misfit.log").read_text().splitlines()
+    assert [r.split()[:-1] for r in stage_2_rows] == [r.split()[:-1] for r in ref_rows]
+    n2 = len(stage_2_rows)
+    for i in range(1, n2 + 1):
+        got, want = model(case, config, 2, i), model(reference, config, 1, i)
+        for f in PHYSICAL_FIELDS:
+            assert got[f].tobytes() == want[f].tobytes(), (i, f)
+    ref_ends = STAGE_END.findall(out_ref)
+    assert [(i, s, u) for st, i, s, u in ends if st == "2"] == [(i, s, u) for _, i, s, u in ref_ends]
+    assert SUMMARY.findall(stdout)[0] == ("1", "LINESEARCH_FAILED", ends[0][3])
+
+
 def test_record_137_alone_keeps_the_p2b_step(experiment, adaptive_off):
     """137 = 1 without failure: models and misfit as with 137 = 0."""
     e = experiment; config = e["config"]

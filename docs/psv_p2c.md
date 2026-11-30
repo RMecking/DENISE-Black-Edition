@@ -60,14 +60,33 @@ in every iteration (over the free cells under bounds, by the κ rule with
 L-BFGS), so α means the same from one iteration to the next.
 
 **What the rule does and does not do.** `EPS_SCALE` is the upper limit; there
-is no enlargement within an iteration (Owner decision). With `SCALEFAC` = 2
-and factor 2 the trials of an adaptive iteration are a tail of the halving
-sequence `EPS_SCALE`/2ᵏ. The adaptive run therefore accepts either the same
-α as with the switch off, with fewer trial forwards, or a smaller one, when a
-larger α of the full sequence would also have satisfied Armijo. Its use is
-(i) fewer trial forwards when `EPS_SCALE` is set high and (ii) that
-`STEPMAX` halvings reach smaller steps late in a stage. A larger step than
+is no enlargement within an iteration (Owner decision). A larger step than
 before arises only from a larger `EPS_SCALE` in the deck.
+
+- **Tail property, per iteration only (review M2, 2026-11-30).** With
+  `SCALEFAC` = 2 and factor 2 the adaptive trials of an iteration are the
+  members j₀ … j₀ + `STEPMAX` of the halving sequence `EPS_SCALE`/2ʲ; the
+  search with the switch off tries the members 0 … `STEPMAX`. Compared in
+  the same model with the same direction:
+  - if the full search accepts a member j* ≥ j₀, the adaptive search accepts
+    the same α with fewer trial forwards;
+  - if j* < j₀, the adaptive search accepts a smaller α, or it fails
+    (`LINESEARCH_FAILED`): Armijo need not hold for smaller α, and under the
+    projection small trials can be "no step" or "no descent", although the
+    full search would have accepted a larger α;
+  - conversely the adaptive search can succeed where the full search fails
+    (j* > `STEPMAX`); this is the intended use, together with fewer trial
+    forwards when `EPS_SCALE` is set high.
+
+  Over a whole run there is no ordering of the accepted α: once the models
+  differ, either run can take the larger step in a given iteration (ladder
+  run L1: after the first difference 15 smaller and 3 larger α than the
+  switch-off reference, on different models).
+- **Only for `SCALEFAC` = 2 and factor 2 (review N1).** The tail property
+  and the FP32 exactness of α_prev hold only for `SCALEFAC` = 2 and factor
+  2. Other values of `SCALEFAC` are not rejected; the rule stays defined
+  (min(`EPS_SCALE`, FP32(c · α_prev))), but its start values are then in
+  general not members of the halving sequence.
 
 ## 3. Named stage ends
 
@@ -96,6 +115,14 @@ States (`include/visco_psv_exact_linesearch.h`):
     the stage. The model is restored to the last accepted model (no model
     file and no misfit row are written for the failed iteration) and the
     next stage starts from it. `NUMERICAL_ERROR` still aborts.
+  - **Stage that fails in iteration 1 (review N5).** It has no model file
+    of its own; "the last accepted model" is then the final model of the
+    previous stage, or the start model if it is stage 1.
+  - **Known behaviour (review N3).** The global iteration counter of the
+    driver (`iter_true`) does not count a failed iteration. If stage 1
+    fails in iteration 1, the next stage opens `misfit.log` anew ("w") and
+    repeats the first-iteration block of the driver; the model is then the
+    start model, so this has no effect on the numbers.
   - With P-2c active, the run ends with one summary line per stage. If a
     stage ended in `LINESEARCH_FAILED`, the run then ends with an error
     ("… stages ended in LINESEARCH_FAILED …; every model is written, but
@@ -104,6 +131,14 @@ States (`include/visco_psv_exact_linesearch.h`):
 - **Not named.** Solver or device failures inside the forward or adjoint
   (for example a CUDA error) and consensus failures end the run through
   their own messages; they are not given a state.
+- **Non-finite trial objective (limit, review M1; Owner decision
+  2026-11-30 "Nachtrag so").** A trial whose objective is not finite is not
+  accepted, as in P-2b, and the search halves α. If every trial ends that
+  way, the stage end is `LINESEARCH_FAILED` / `armijo`, not
+  `NUMERICAL_ERROR`; with record 137 = 1 the next stage then runs and the
+  run ends with an error. This deviates from the task packet, which assigns
+  non-finite values to `NUMERICAL_ERROR`; the code is not changed and the
+  deviation is a stated limit of this package.
 
 ## 4. Output (only with P-2c active; Owner decision 2026-11-29, point A)
 
@@ -146,10 +181,18 @@ States (`include/visco_psv_exact_linesearch.h`):
   without record 137, rejections including the SH path, MPI 2×1 and 1×2 and
   CUDA bitwise against CPU, identity with base binaries named by
   `DENISE_P2C_BASE_BINARY` and `DENISE_P2C_BASE_CUDA_BINARY`).
-- Not covered by a driver test: `STATIONARY`, `no_descent`, `armijo` and
+- Record 137 = 1 after accepted iterations
+  (`test_record_137_continues_from_the_last_accepted_written_model`): stage
+  1 fails after two accepted iterations; stage 2 starts from the written
+  model of the last accepted iteration and is bitwise equal to a one-stage
+  run started from that file (models, misfit rows, stage end); the run ends
+  with an error. On this small deck stage 2 also fails later (each stage
+  stalls after two accepted iterations); a continuation into a stage that
+  reaches `MAX_ITERATIONS` is not shown in a full run.
+- Not covered by a driver test: `STATIONARY`, `no_descent` and
   `NUMERICAL_ERROR` in a full run (the rules are covered by the harness, the
-  P-2b stop paths by the P-2b tests); continuation from a stage that ended
-  in `LINESEARCH_FAILED` into a stage that then succeeds.
+  P-2b stop paths by the P-2b tests). `armijo` occurs in the record-137
+  tests.
 - Gradient and J/Jᵀ are not affected: no operator, objective or gradient
   code is changed; the change acts between the direction and the stored
   model, and the identity test shows the unchanged path byte for byte.
