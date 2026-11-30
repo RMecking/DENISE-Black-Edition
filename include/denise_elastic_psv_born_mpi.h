@@ -33,6 +33,8 @@ int denise_elastic_psv_born_mpi_apply_j(struct denise_elastic_psv_born_mpi *,con
 int denise_elastic_psv_born_mpi_apply_jt(struct denise_elastic_psv_born_mpi *,const float *,double *,double *);
 int denise_elastic_psv_born_mpi_nonlinear(struct denise_elastic_psv_born_mpi *,const float *,const float *,float *);
 int denise_elastic_psv_born_mpi_copy_strain(const struct denise_elastic_psv_born_mpi *,int,float *);
+/* A-1 collective read-only walk over OWNED compact background slots. */
+int denise_elastic_psv_born_mpi_visit_background(struct denise_elastic_psv_born_mpi *,denise_elastic_psv_born_background_visitor,void *);
 int denise_elastic_psv_born_mpi_checkpoint_roundtrip(struct denise_elastic_psv_born_mpi *,int);
 int denise_elastic_psv_born_mpi_set_replay_segments(struct denise_elastic_psv_born_mpi *,int);
 int denise_elastic_psv_born_mpi_estimate_replay_storage(const struct denise_elastic_psv_born_mpi *,int,size_t *);

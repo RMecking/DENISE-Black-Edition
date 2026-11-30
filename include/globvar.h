@@ -27,6 +27,9 @@ int SH_EXACT_SEGMENTS = 0;
 /* PSV-P-2b optional record 136 (default = previous behaviour) */
 int OPT_BOUNDS = 0;
 int OPT_LS_FAIL_NEXT_STAGE = 0;   /* PSV-P-2c record 137 */
+/* A-1 records 150-153: M9 MODE=2 image conditioning, 0 = off */
+int RTM_ILLUM = 0, RTM_IMAGE_IMPEDANCE = 0, RTM_IMAGE_LAPLACE = 0;
+float RTM_ILLUM_EPS = 0.0f;
 float ANGLE;
 float REFREC[4] = {0.0, 0.0, 0.0, 0.0}, FPML;
 int SEISMO, NDT, NSRC = 1, SEIS_FORMAT, FREE_SURF, READMOD, READREC, SRCREC, FW = 0;

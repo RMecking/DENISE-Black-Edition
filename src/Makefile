@@ -129,6 +129,7 @@ DENISE += alloc_fwiPSV.c \
 	  elastic_psv_migration_mpi.c \
 	  elastic_psv_migration.c \
 	  elastic_psv_migration_mode2.c \
+	  elastic_psv_image_conditioning.c \
 	  visco_psv_checkpoint.c \
 	  visco_psv_exact_gradient.c \
 	  visco_psv_exact_fwi.c \
@@ -460,8 +461,8 @@ $(M9_CUDA_BUILD_DIR):
 	mkdir -p $@
 $(M9_CUDA_BUILD_DIR)/host.o: CUDA/m9_elastic_host.c CUDA/m9_elastic_host.h PSV/elastic_psv_born.c ../include/denise_elastic_psv_born.h | $(M9_CUDA_BUILD_DIR)
 	$(CC) $(M9_HOST_FLAGS) -I../include -c $< -o $@
-M9_REPLAY_HEADERS = CUDA/m9_elastic_replay.cuh CUDA/m9_elastic_replay_layout.h
-$(M9_CUDA_BUILD_DIR)/host.o: PSV/elastic_psv_migration.c ../include/denise_elastic_psv_migration.h
+M9_REPLAY_HEADERS = CUDA/m9_elastic_replay.cuh CUDA/m9_elastic_replay_layout.h CUDA/m9_elastic_illumination.cuh
+$(M9_CUDA_BUILD_DIR)/host.o: PSV/elastic_psv_migration.c ../include/denise_elastic_psv_migration.h PSV/elastic_psv_illumination_accumulate.h
 $(CUDA_BUILD_DIR)/m9_mode2.o: PSV/elastic_psv_migration_mode2.c ../include/denise_cuda_m9_migration.h | $(CUDA_BUILD_DIR)
 	$(CC) $(CFLAGS) -std=c99 -DDENISE_ENABLE_CUDA_M9_MODE2 $(IFLAGS) -c $< -o $@
 $(M9_CUDA_BUILD_DIR)/migration.o: CUDA/m9_elastic_migration.c CUDA/m9_elastic_host.h ../include/denise_cuda_m9_elastic.h ../include/denise_cuda_m9_migration.h | $(M9_CUDA_BUILD_DIR)

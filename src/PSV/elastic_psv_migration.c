@@ -1,5 +1,6 @@
 #include "denise_elastic_psv_migration.h"
 #include "denise_elastic_psv_born.h"
+#include "elastic_psv_illumination_accumulate.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -171,11 +172,13 @@ void denise_elastic_psv_migration_result_destroy(
     memset(result, 0, sizeof(*result));
 }
 
-int denise_elastic_psv_migrate(
+static int migrate_core(
         const struct denise_elastic_psv_migration_request *request,
-        struct denise_elastic_psv_migration_result *result) {
+        struct denise_elastic_psv_migration_result *result,
+        double *illumination) {
     struct denise_elastic_psv_born *context = NULL;
     double *lambda_sum = NULL, *mu_sum = NULL, *shot_lambda = NULL, *shot_mu = NULL;
+    double *shot_w = NULL;
     size_t cells = 0, trajectory_bytes = 0, image_bytes = 0, maximum_data_bytes = 0;
     int shot_index;
     int production_segments;
@@ -194,6 +197,15 @@ int denise_elastic_psv_migrate(
     if (!lambda_sum || !mu_sum || !shot_lambda || !shot_mu) {
         migration_fail("M9c could not allocate double image accumulators");
         goto failure;
+    }
+    if (illumination) {
+        /* A-1: per-shot map, summed into the caller's map in shot order. */
+        memset(illumination, 0, cells * sizeof(double));
+        shot_w = malloc(cells * sizeof(double));
+        if (!shot_w) {
+            migration_fail("A-1 could not allocate the illumination accumulator");
+            goto failure;
+        }
     }
     for (shot_index = 0; shot_index < request->shot_count; ++shot_index) {
         const struct denise_elastic_psv_migration_shot *shot = &request->shots[shot_index];
@@ -283,10 +295,25 @@ int denise_elastic_psv_migrate(
             lambda_sum[cell] += shot_lambda[cell];
             mu_sum[cell] += shot_mu[cell];
         }
+        if (illumination) {
+            struct denise_elastic_psv_illumination_visit visit;
+            memset(shot_w, 0, cells * sizeof(double));
+            visit.w = shot_w; visit.cells = cells;
+            if (denise_elastic_psv_born_visit_background(
+                    context, denise_elastic_psv_illumination_visitor, &visit) != 0) {
+                migration_fail("A-1 shot %d illumination walk failed: %s",
+                               shot->physical_shot_index,
+                               denise_elastic_psv_born_last_error());
+                goto failure;
+            }
+            for (cell = 0; cell < cells; ++cell)
+                illumination[cell] += shot_w[cell];
+        }
         denise_elastic_psv_born_destroy(&context);
     }
     free(shot_lambda);
     free(shot_mu);
+    free(shot_w);
     result->image_lambda_raw = lambda_sum;
     result->image_mu_raw = mu_sum;
     result->cell_count = cells;
@@ -300,6 +327,24 @@ int denise_elastic_psv_migrate(
 failure:
     denise_elastic_psv_born_destroy(&context);
     free(lambda_sum); free(mu_sum); free(shot_lambda); free(shot_mu);
+    free(shot_w);
     memset(result, 0, sizeof(*result));
     return -1;
+}
+
+int denise_elastic_psv_migrate(
+        const struct denise_elastic_psv_migration_request *request,
+        struct denise_elastic_psv_migration_result *result) {
+    return migrate_core(request, result, NULL);
+}
+
+int denise_elastic_psv_migrate_illuminated(
+        const struct denise_elastic_psv_migration_request *request,
+        struct denise_elastic_psv_migration_result *result,
+        double *illumination) {
+    if (!illumination) {
+        if (result) memset(result, 0, sizeof(*result));
+        return migration_fail("A-1 illuminated migration requires an output map");
+    }
+    return migrate_core(request, result, illumination);
 }

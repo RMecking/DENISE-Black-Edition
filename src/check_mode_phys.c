@@ -12,8 +12,16 @@ void check_mode_phys(){
 
 	/* declaration of extern variables */
         extern int MODE, PHYSICS, MYID, INVMAT1;
-	
+        extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
+        extern float RTM_ILLUM_EPS;
+
         if (MYID==0){
+
+		/* A-1 records 150-153 exist only on the M9 elastic P/SV MODE=2 path. */
+		if(!((PHYSICS==1)&&(MODE==2))&&
+		   (RTM_ILLUM!=0||RTM_ILLUM_EPS!=0.0f||RTM_IMAGE_IMPEDANCE!=0||RTM_IMAGE_LAPLACE!=0)){
+			err(" A-1 records 150-153 (RTM_ILLUM, RTM_ILLUM_EPS, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE) must be 0 outside the M9 elastic P/SV migration (PHYSICS=1, MODE=2). ");
+		}
 
 		/* The historical PSV impedance parameterization has no defined
 		 * model-input/file contract.  Reject it at the common validated

@@ -100,6 +100,16 @@ int denise_elastic_psv_migrate(
     const struct denise_elastic_psv_migration_request *request,
     struct denise_elastic_psv_migration_result *result);
 
+/*
+ * A-1: identical migration that additionally returns the source-side
+ * illumination W = sum_s sum_t (VXX^2+VYX^2+VXY^2+VYY^2), row-major [ny][nx]
+ * FP64, NX*NY values owned by the caller. Raw images are unchanged.
+ */
+int denise_elastic_psv_migrate_illuminated(
+    const struct denise_elastic_psv_migration_request *request,
+    struct denise_elastic_psv_migration_result *result,
+    double *illumination);
+
 void denise_elastic_psv_migration_result_destroy(
     struct denise_elastic_psv_migration_result *result);
 

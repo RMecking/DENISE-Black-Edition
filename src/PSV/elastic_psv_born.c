@@ -1408,6 +1408,28 @@ int denise_elastic_psv_born_copy_strain(const struct denise_elastic_psv_born *c,
     return 0;
 }
 
+int denise_elastic_psv_born_visit_background(
+        struct denise_elastic_psv_born *c,
+        denise_elastic_psv_born_background_visitor visit, void *user) {
+    int segment,t;
+    if(!c||!visit)return fail("elastic P/SV background visitor received a null pointer");
+    if(!c->prepared)return fail("elastic P/SV background visitor requires a prepared trajectory");
+    if(c->replay_segments<1) {
+        for(t=0;t<c->nt;t++)
+            if(visit(user,t,c->strain+(size_t)t*4*c->cells)!=0)
+                return fail("elastic P/SV background visitor aborted at timestep %d",t);
+        return 0;
+    }
+    c->replayed_forward_steps_last=0;
+    for(segment=0;segment<c->replay_segments;segment++) {
+        if(replay_segment(c,segment)!=0)return -1;
+        for(t=c->segment_start[segment];t<c->segment_end[segment];t++)
+            if(visit(user,t,background_slot(c,segment,t))!=0)
+                return fail("elastic P/SV background visitor aborted at timestep %d",t);
+    }
+    return 0;
+}
+
 int denise_elastic_psv_born_storage_diagnostics(
         const struct denise_elastic_psv_born *c,
         struct denise_elastic_psv_born_storage_diagnostics *d) {

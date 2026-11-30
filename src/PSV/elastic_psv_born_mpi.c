@@ -1606,6 +1606,29 @@ int denise_elastic_psv_born_mpi_copy_strain(const struct denise_elastic_psv_born
     if(preflight((struct denise_elastic_psv_born_mpi *)c,!same_int(c->comm,timestep)||!out||!c->prepared||timestep<0||timestep>=c->nt)!=0)return -1;
     return agree(c,core_copy_strain(c,timestep,out)!=0);
 }
+/* A-1 read-only background visitor (collective). Every rank walks its OWNED
+ * compact slots [4][local_ny][local_nx] chronologically; segmented storage
+ * replays each segment once. Visitor failures are agreed per segment so no
+ * rank enters a later collective replay alone. J/J^T are not touched. */
+int denise_elastic_psv_born_mpi_visit_background(struct denise_elastic_psv_born_mpi *c,
+        denise_elastic_psv_born_background_visitor visit,void *user) {
+    int segment,t,bad=0;
+    if(!c)return fail("MPI context is null");
+    if(preflight(c,!visit||!c->prepared)!=0)return -1;
+    if(c->replay_segments<1) {
+        for(t=0;t<c->nt&&!bad;t++)
+            bad=visit(user,t,c->strain+(size_t)t*4*c->owned_cells)!=0;
+        return agree(c,bad);
+    }
+    c->replayed_forward_steps_last=0;
+    for(segment=0;segment<c->replay_segments;segment++) {
+        if(replay_segment(c,segment)!=0)return -1;
+        for(t=c->segment_start[segment];t<c->segment_end[segment]&&!bad;t++)
+            bad=visit(user,t,background_slot(c,segment,t))!=0;
+        if(agree(c,bad)!=0)return -1;
+    }
+    return 0;
+}
 int denise_elastic_psv_born_mpi_checkpoint_roundtrip(struct denise_elastic_psv_born_mpi *c,int t) {
     if(!c)return fail("MPI context is null");
     if(preflight(c,!same_int(c->comm,t)||t<0||t>=c->nt-1)!=0)return -1;
