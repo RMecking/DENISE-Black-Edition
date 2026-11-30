@@ -153,6 +153,10 @@ the CUDA kernel against its own operands (FMA and no-FMA builds).
 J/J^T dot products and gradient checks are unaffected because the operator
 is unchanged.
 
-The physical reference case R-1 (`tests/utilities/abb_a1_reflector_case.py`)
-and the B4 criteria are recorded in the Owner's interface decision; their
-results are reported separately and do not change this contract.
+The physical reference cases and the B4 criteria were fixed by the Owner
+before any output. R-1 (`tests/utilities/abb_a1_reflector_case.py`, two
+steps, sources inside the absorbing zone) missed its location and amplitude
+criteria and stays missed. R-2 (`tests/utilities/abb_a1_r2_case.py`, two thin
+layers and a point scatterer, sources and receivers below the absorbing zone)
+is the replacement case. Results are reported separately and do not change
+this contract.
