@@ -13,7 +13,9 @@
  * Output (argv[2]): float data[nt][nrec][2] (vx, vy). */
 #include "fd.h"
 
-float DT, DH, TS = 1.0f, *FL;
+float DT, DH, TS = 1.0f, FC = 0.0f, *FL;
+int TIME_FILT = 0;
+MPI_Comm SHOT_COMM;
 int MYID = 0, FDORDER = 4, INVMAT1 = 1, FW = 0, FREE_SURF = 1, BOUNDARY = 0;
 int GRAD_FORM = 2, NPROCX = 1, NPROCY = 1, POS[3] = {0, 0, 0}, L = 1;
 int NX, NY, MODE = 1, QUELLTYP = 1, QUELLTYPB = 1, MYID_SHOT = 0;
