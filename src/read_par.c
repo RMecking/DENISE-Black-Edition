@@ -100,6 +100,8 @@ extern int OPT_LS_FAIL_NEXT_STAGE;
 extern int OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, SWS_TAPER_GRAD_TOPO;
 extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
 extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
+extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
+extern float RTM_ILLUM_EPS;
 
 /* definition of local variables */
 char s[120];
@@ -569,6 +571,21 @@ int  c=0, lineno=0, l;
 	    break;
 	 case 145 :
 	   fscanf(fp_in,"%s =%f",s,&TOPOTAPER_CLIP);
+	    break;
+	 /* A-1: optional, read in order; 0 if absent. Records 138-145 are read
+	  * above (SH-PRECOND-TOPO-01) and 146-149 are skipped (default branch),
+	  * so a file needs lines up to 149 before these records apply. */
+	 case 150 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_ILLUM);
+	    break;
+	 case 151 :
+	   fscanf(fp_in,"%s =%f",s,&RTM_ILLUM_EPS);
+	    break;
+	 case 152 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_IMAGE_IMPEDANCE);
+	    break;
+	 case 153 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_IMAGE_LAPLACE);
 	    break;
 	 default:
 	    break;

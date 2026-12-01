@@ -4,6 +4,7 @@
 #include "denise_cuda_m9_migration.h"
 #endif
 #include "denise_elastic_psv_migration_mpi.h"
+#include "denise_elastic_psv_image_conditioning.h"
 
 #include <errno.h>
 #include <float.h>
@@ -352,6 +353,204 @@ static int write_f64_file(const char *path, const double *values, size_t count) 
     return 0;
 }
 
+/* ---------------------------------------------------------------------
+ * A-1 image conditioning products (records 150-153, docs/abb_a1_rtm.md).
+ * Nothing below runs while all four records are zero.
+ * ------------------------------------------------------------------- */
+#define A1_MAX_PRODUCTS 15
+struct a1_product {
+    char suffix[48];
+    double *values;
+    int owned;
+    char final_path[1024];
+    char temp_path[1024];
+};
+struct a1_products {
+    int count;
+    double epsilon;
+    struct a1_product item[A1_MAX_PRODUCTS];
+};
+
+static int a1_enabled(void) {
+    extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
+    extern float RTM_ILLUM_EPS;
+    return RTM_ILLUM != 0 || RTM_ILLUM_EPS != 0.0f
+        || RTM_IMAGE_IMPEDANCE != 0 || RTM_IMAGE_LAPLACE != 0;
+}
+
+static int a1_validate(void) {
+    extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
+    extern float RTM_ILLUM_EPS;
+    if (RTM_ILLUM != 0 && RTM_ILLUM != 1)
+        return mode2_fail("A-1 RTM_ILLUM (record 150) must be 0 or 1");
+    if (RTM_ILLUM == 1 && (!isfinite(RTM_ILLUM_EPS) || !(RTM_ILLUM_EPS > 0.0f)))
+        return mode2_fail("A-1 RTM_ILLUM_EPS (record 151) must be finite and positive with RTM_ILLUM=1");
+    if (RTM_ILLUM == 0 && RTM_ILLUM_EPS != 0.0f)
+        return mode2_fail("A-1 RTM_ILLUM_EPS (record 151) must be 0 with RTM_ILLUM=0");
+    if (RTM_IMAGE_IMPEDANCE != 0 && RTM_IMAGE_IMPEDANCE != 1)
+        return mode2_fail("A-1 RTM_IMAGE_IMPEDANCE (record 152) must be 0 or 1");
+    if (RTM_IMAGE_LAPLACE != 0 && RTM_IMAGE_LAPLACE != 1)
+        return mode2_fail("A-1 RTM_IMAGE_LAPLACE (record 153) must be 0 or 1");
+    return 0;
+}
+
+/* Product names in publication order; values are attached by a1_build.
+ * Laplacian products are named <base>_lap; without compensation and
+ * impedance they filter the raw pair. */
+static void a1_add(struct a1_products *p, const char *name) {
+    snprintf(p->item[p->count].suffix, sizeof(p->item[p->count].suffix), "%s", name);
+    p->count++;
+}
+
+static int a1_plan(struct a1_products *p, const char *prefix) {
+    extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
+    int k, bases;
+    memset(p, 0, sizeof(*p));
+    if (RTM_ILLUM) {
+        a1_add(p, "illumination");
+        a1_add(p, "image_lambda_illum");
+        a1_add(p, "image_mu_illum");
+    }
+    if (RTM_IMAGE_IMPEDANCE) {
+        a1_add(p, RTM_ILLUM ? "image_ip_illum" : "image_ip_raw");
+        a1_add(p, RTM_ILLUM ? "image_is_illum" : "image_is_raw");
+    }
+    if (RTM_IMAGE_LAPLACE) {
+        bases = p->count;
+        if (bases == 0) {
+            a1_add(p, "image_lambda_raw_lap");
+            a1_add(p, "image_mu_raw_lap");
+        } else for (k = 0; k < bases; ++k) {
+            char name[48];
+            if (!strcmp(p->item[k].suffix, "illumination")) continue;
+            snprintf(name, sizeof(name), "%s_lap", p->item[k].suffix);
+            a1_add(p, name);
+        }
+    }
+    for (k = 0; k < p->count; ++k) {
+        char format[96];
+        snprintf(format, sizeof(format), "%%s.%s.bin", p->item[k].suffix);
+        if (make_path(p->item[k].final_path, sizeof(p->item[k].final_path), format, prefix, 0) != 0)
+            return -1;
+        snprintf(format, sizeof(format), "%%s.%s.bin.tmp", p->item[k].suffix);
+        if (make_path(p->item[k].temp_path, sizeof(p->item[k].temp_path), format, prefix, 0) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static void a1_remove(const struct a1_products *p) {
+    int k;
+    for (k = 0; k < p->count; ++k) {
+        if (p->item[k].temp_path[0]) remove(p->item[k].temp_path);
+        if (p->item[k].final_path[0]) remove(p->item[k].final_path);
+    }
+}
+
+static void a1_release(struct a1_products *p) {
+    int k;
+    for (k = 0; k < p->count; ++k)
+        if (p->item[k].owned) { free(p->item[k].values); p->item[k].values = NULL; }
+}
+
+static double *a1_attach(struct a1_products *p, const char *suffix, size_t cells) {
+    int k;
+    for (k = 0; k < p->count; ++k)
+        if (!strcmp(p->item[k].suffix, suffix)) {
+            if (!p->item[k].values) {
+                p->item[k].values = (double *)malloc(cells * sizeof(double));
+                p->item[k].owned = 1;
+                if (!p->item[k].values) { mode2_fail("A-1 cannot allocate %s", suffix); return NULL; }
+            }
+            return p->item[k].values;
+        }
+    mode2_fail("A-1 internal product %s missing", suffix);
+    return NULL;
+}
+
+/* Global row-major arrays on the writing rank. w may be NULL without RTM_ILLUM. */
+static int a1_build(struct a1_products *p, const double *lambda_raw, const double *mu_raw,
+                    double *w, const float *lambda, const float *mu, const float *rho,
+                    int nx, int ny, float dh) {
+    extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
+    extern float RTM_ILLUM_EPS;
+    size_t cells = (size_t)nx * (size_t)ny;
+    const double *gl = lambda_raw, *gm = mu_raw;
+    const char *tag = "raw";
+    int k;
+    if (RTM_ILLUM) {
+        double *cl, *cm;
+        for (k = 0; k < p->count; ++k)
+            if (!strcmp(p->item[k].suffix, "illumination")) p->item[k].values = w;
+        if (denise_elastic_psv_illumination_epsilon(w, cells, (double)RTM_ILLUM_EPS, &p->epsilon) != 0)
+            return mode2_fail("%s", denise_elastic_psv_image_conditioning_last_error());
+        cl = a1_attach(p, "image_lambda_illum", cells);
+        cm = a1_attach(p, "image_mu_illum", cells);
+        if (!cl || !cm) return -1;
+        if (denise_elastic_psv_image_compensate(lambda_raw, w, p->epsilon, cells, cl) != 0
+            || denise_elastic_psv_image_compensate(mu_raw, w, p->epsilon, cells, cm) != 0)
+            return mode2_fail("%s", denise_elastic_psv_image_conditioning_last_error());
+        gl = cl; gm = cm; tag = "illum";
+    }
+    if (RTM_IMAGE_IMPEDANCE) {
+        char ip_name[32], is_name[32];
+        double *ip, *is;
+        snprintf(ip_name, sizeof(ip_name), "image_ip_%s", tag);
+        snprintf(is_name, sizeof(is_name), "image_is_%s", tag);
+        ip = a1_attach(p, ip_name, cells);
+        is = a1_attach(p, is_name, cells);
+        if (!ip || !is) return -1;
+        if (denise_elastic_psv_image_impedance(gl, gm, lambda, mu, rho, cells, ip, is) != 0)
+            return mode2_fail("%s", denise_elastic_psv_image_conditioning_last_error());
+    }
+    if (RTM_IMAGE_LAPLACE) {
+        for (k = 0; k < p->count; ++k) {
+            const char *suffix = p->item[k].suffix;
+            size_t length = strlen(suffix);
+            char source[48];
+            const double *input = NULL;
+            int m;
+            if (length < 5 || strcmp(suffix + length - 4, "_lap")) continue;
+            if (length - 4 >= sizeof(source)) return mode2_fail("A-1 internal name overflow");
+            memcpy(source, suffix, length - 4); source[length - 4] = '\0';
+            if (!strcmp(source, "image_lambda_raw")) input = lambda_raw;
+            else if (!strcmp(source, "image_mu_raw")) input = mu_raw;
+            else for (m = 0; m < p->count; ++m)
+                if (!strcmp(p->item[m].suffix, source)) input = p->item[m].values;
+            if (!input) return mode2_fail("A-1 Laplacian source %s missing", source);
+            if (!a1_attach(p, suffix, cells)) return -1;
+            if (denise_elastic_psv_image_laplacian(input, nx, ny, (double)dh, p->item[k].values) != 0)
+                return mode2_fail("%s", denise_elastic_psv_image_conditioning_last_error());
+        }
+    }
+    for (k = 0; k < p->count; ++k)
+        if (!p->item[k].values) return mode2_fail("A-1 product %s was not computed", p->item[k].suffix);
+    return 0;
+}
+
+static int a1_write_temps(const struct a1_products *p, size_t cells) {
+    int k;
+    for (k = 0; k < p->count; ++k)
+        if (write_f64_file(p->item[k].temp_path, p->item[k].values, cells) != 0) return -1;
+    return 0;
+}
+
+static int a1_publish(const struct a1_products *p) {
+    int k;
+    for (k = 0; k < p->count; ++k)
+        if (rename(p->item[k].temp_path, p->item[k].final_path) != 0)
+            return mode2_fail("A-1 cannot publish %s: %s", p->item[k].final_path, strerror(errno));
+    return 0;
+}
+
+static void a1_report(const struct a1_products *p) {
+    extern int RTM_ILLUM;
+    int k;
+    printf("  A-1 image conditioning products (FP64 row-major [y][x]):\n");
+    if (RTM_ILLUM) printf("    illumination epsilon = %.17g (kappa * median W)\n", p->epsilon);
+    for (k = 0; k < p->count; ++k) printf("    %s\n", p->item[k].final_path);
+}
+
 static void free_inputs(struct mode2_source *sources, int shot_count,
                         struct denise_elastic_psv_migration_shot *shots,
                         float *lambda, float *mu, float *rho,
@@ -376,6 +575,7 @@ int denise_elastic_psv_migration_mode2(void) {
     extern char MIGRATION_DATA_PREFIX[STRING_SIZE2];
     extern char MIGRATION_IMAGE_PREFIX[STRING_SIZE2];
     extern FILE *FP;
+    extern int RTM_ILLUM;
 
     struct denise_elastic_psv_migration_request request;
     struct denise_elastic_psv_migration_result result;
@@ -389,10 +589,14 @@ int denise_elastic_psv_migration_mode2(void) {
     char path[1024], lambda_final[1024], mu_final[1024];
     char lambda_temp[1024], mu_temp[1024];
     int lambda_published = 0;
+    struct a1_products a1;
+    int a1_on = a1_enabled();
+    double *illumination = NULL;
 
     mode2_error[0] = '\0';
     memset(&request, 0, sizeof(request));
     memset(&result, 0, sizeof(result));
+    memset(&a1, 0, sizeof(a1));
     lambda_final[0] = mu_final[0] = lambda_temp[0] = mu_temp[0] = '\0';
 
 #ifdef DENISE_ENABLE_CUDA_M9_MODE2
@@ -417,6 +621,10 @@ int denise_elastic_psv_migration_mode2(void) {
 
     /* A failed run must not leave either member of a successful-looking pair. */
     remove(lambda_temp); remove(mu_temp); remove(lambda_final); remove(mu_final);
+    if (a1_on) {
+        if (a1_validate() != 0 || a1_plan(&a1, MIGRATION_IMAGE_PREFIX) != 0) return -1;
+        a1_remove(&a1);
+    }
 
     if (L != 0) return mode2_fail("M9c MODE=2 requires L=0 (got %d)", L);
     if (INVMAT1 != 3)
@@ -534,11 +742,20 @@ shot_failure:
     request.pml_power=npower; request.pml_kmax=k_max_PML;
     request.pml_fpml=FPML; request.pml_damping_speed=DAMPING;
     request.shot_count=NSHOTS; request.shots=shots;
+    if (RTM_ILLUM) {
+        illumination = (double *)malloc(cells * sizeof(double));
+        if (!illumination) {
+            mode2_fail("A-1 cannot allocate the illumination map");
+            goto failure;
+        }
+    }
 #ifdef DENISE_ENABLE_CUDA_M9_MODE2
-    if (denise_cuda_m9_migrate_request(&request, &result) != 0) {
+    if ((RTM_ILLUM ? denise_cuda_m9_migrate_request_illuminated(&request, &result, illumination)
+                   : denise_cuda_m9_migrate_request(&request, &result)) != 0) {
         mode2_fail("CUDA-M9e-4 migration failed: %s",denise_cuda_m9_migration_last_error());
 #else
-    if (denise_elastic_psv_migrate(&request, &result) != 0) {
+    if ((RTM_ILLUM ? denise_elastic_psv_migrate_illuminated(&request, &result, illumination)
+                   : denise_elastic_psv_migrate(&request, &result)) != 0) {
         mode2_fail("M9c migration failed: %s",
                    denise_elastic_psv_migration_last_error());
 #endif
@@ -546,6 +763,10 @@ shot_failure:
     }
     if (write_f64_file(lambda_temp, result.image_lambda_raw, result.cell_count) != 0
         || write_f64_file(mu_temp, result.image_mu_raw, result.cell_count) != 0)
+        goto failure;
+    if (a1_on && (a1_build(&a1, result.image_lambda_raw, result.image_mu_raw, illumination,
+                           lambda, mu, rho, NX, NY, DH) != 0
+                  || a1_write_temps(&a1, result.cell_count) != 0))
         goto failure;
     if (rename(lambda_temp, lambda_final) != 0) {
         mode2_fail("M9c cannot publish %s: %s", lambda_final, strerror(errno));
@@ -557,6 +778,7 @@ shot_failure:
         goto failure;
     }
     lambda_published = 0;
+    if (a1_on && a1_publish(&a1) != 0) goto failure;
     fprintf(FP ? FP : stdout,
             "\nM9c clean elastic P/SV migration complete\n"
             "  shots: %d (strict ascending physical index)\n"
@@ -599,12 +821,16 @@ shot_failure:
             (unsigned long)result.global_image_bytes,
             (unsigned long)result.maximum_shot_data_bytes,
             (double)result.cpml_memory_peak, (double)vmax);
+    if (a1_on) a1_report(&a1);
 
+    a1_release(&a1); free(illumination);
     denise_elastic_psv_migration_result_destroy(&result);
     free_inputs(sources, NSHOTS, shots, lambda, mu, rho, receiver_i, receiver_j);
     return 0;
 
 failure:
+    if (a1_on) a1_remove(&a1);
+    a1_release(&a1); free(illumination);
     denise_elastic_psv_migration_result_destroy(&result);
     remove(lambda_temp); remove(mu_temp);
     if (lambda_published) remove(lambda_final);
@@ -691,6 +917,10 @@ int denise_elastic_psv_migration_mode2_mpi(void) {
     extern float DH,TIME,DT,DAMPING,FPML,npower,k_max_PML,REFREC[4];
     extern char MFILE[STRING_SIZE],SOURCE_FILE[STRING_SIZE],REC_FILE[STRING_SIZE];
     extern char MIGRATION_SOURCE_PREFIX[STRING_SIZE2],MIGRATION_DATA_PREFIX[STRING_SIZE2],MIGRATION_IMAGE_PREFIX[STRING_SIZE2];
+    extern int RTM_ILLUM,RTM_IMAGE_IMPEDANCE;
+    struct a1_products a1;
+    int a1_on=a1_enabled();
+    double *local_w=NULL,*global_w=NULL;
     struct denise_elastic_psv_migration_request request;
     struct denise_elastic_psv_migration_result result;
     struct denise_elastic_psv_born_mpi_diagnostics diagnostics,*all_diagnostics=NULL;
@@ -703,12 +933,14 @@ int denise_elastic_psv_migration_mode2_mpi(void) {
     float vmax=0;
     char path[1024],final[2][1024],temp[2][1024];
     memset(&request,0,sizeof(request));memset(&result,0,sizeof(result));memset(final,0,sizeof(final));memset(temp,0,sizeof(temp));
+    memset(&a1,0,sizeof(a1));
     mode2_error[0]='\0';
     MPI_Comm_rank(MPI_COMM_WORLD,&rank);MPI_Comm_size(MPI_COMM_WORLD,&size);
     /* Establish paths and remove stale pairs on root even for invalid topology. */
     if(rank==0){
         bad=make_path(final[0],sizeof(final[0]),"%s.image_lambda_raw.bin",MIGRATION_IMAGE_PREFIX,0)||make_path(final[1],sizeof(final[1]),"%s.image_mu_raw.bin",MIGRATION_IMAGE_PREFIX,0)||make_path(temp[0],sizeof(temp[0]),"%s.image_lambda_raw.bin.tmp",MIGRATION_IMAGE_PREFIX,0)||make_path(temp[1],sizeof(temp[1]),"%s.image_mu_raw.bin.tmp",MIGRATION_IMAGE_PREFIX,0);
         if(!bad)for(k=0;k<2;k++){remove(final[k]);remove(temp[k]);}
+        if(!bad&&a1_on){bad=a1_validate()||a1_plan(&a1,MIGRATION_IMAGE_PREFIX);if(!bad)a1_remove(&a1);}
     }
     if(mode2_collective(bad))goto failure;
     bad=NCOLORS!=1||NP!=size||NPROCX<1||NPROCY<1||(long long)NPROCX*NPROCY!=size;
@@ -728,7 +960,8 @@ int denise_elastic_psv_migration_mode2_mpi(void) {
     if(mode2_collective(bad))goto failure;
     for(k=0;k<3;k++){
         if(mode2_model_scatter(global_model[k],model[k],NX,nx,ny,NPROCX,size,rank))goto failure;
-        free(global_model[k]);global_model[k]=NULL;
+        /* A-1 impedance needs the global background on the writing root. */
+        if(!(a1_on&&RTM_IMAGE_IMPEDANCE)){free(global_model[k]);global_model[k]=NULL;}
     }
     MPI_Bcast(&vmax,1,MPI_FLOAT,0,MPI_COMM_WORLD);
     if(rank==0)bad=read_sources(SOURCE_FILE,NSHOTS,NX,NY,DH,&sources)||read_receivers(REC_FILE,NX,NY,DH,REFREC,&ri,&rj,&nrec);
@@ -764,28 +997,40 @@ int denise_elastic_psv_migration_mode2_mpi(void) {
     }
     request.nx=NX;request.ny=NY;request.nt=NT;request.fw=FW;request.dh=DH;request.dt=DT;request.l=L;request.invmat1=INVMAT1;request.fdorder=FDORDER;request.ndt=NDT;request.dtinv=DTINV;request.free_surface=FREE_SURF;request.boundary=BOUNDARY;request.mpi_size=size;request.receiver_components=2;request.inv_stf=INV_STF;
     request.lambda=model[0];request.mu=model[1];request.rho=model[2];request.cpml_enabled=FW>0;request.pml_reflection=.001f;request.pml_power=npower;request.pml_kmax=k_max_PML;request.pml_fpml=FPML;request.pml_damping_speed=DAMPING;request.shot_count=NSHOTS;request.shots=shots;
-    if(denise_elastic_psv_migrate_mpi(&request,MPI_COMM_WORLD,NPROCX,NPROCY,&result,&diagnostics)){mode2_fail("M9d2 MPI migration: %s",denise_elastic_psv_born_mpi_last_error());goto failure;}
+    if(RTM_ILLUM){local_w=malloc(local_cells*sizeof(double));if(mode2_collective(!local_w))goto failure;}
+    if(RTM_ILLUM?denise_elastic_psv_migrate_mpi_illuminated(&request,MPI_COMM_WORLD,NPROCX,NPROCY,&result,&diagnostics,local_w)
+                :denise_elastic_psv_migrate_mpi(&request,MPI_COMM_WORLD,NPROCX,NPROCY,&result,&diagnostics)){mode2_fail("M9d2 MPI migration: %s",denise_elastic_psv_born_mpi_last_error());goto failure;}
     if(rank==0){image[0]=malloc(cells*sizeof(double));image[1]=malloc(cells*sizeof(double));all_diagnostics=malloc((size_t)size*sizeof(diagnostics));}
     if(mode2_collective(rank==0&&(!image[0]||!image[1]||!all_diagnostics)))goto failure;
     if(mode2_image_gather(result.image_lambda_raw,image[0],NX,nx,ny,NPROCX,size,rank)||mode2_image_gather(result.image_mu_raw,image[1],NX,nx,ny,NPROCX,size,rank))goto failure;
+    if(RTM_ILLUM){
+        if(rank==0)global_w=malloc(cells*sizeof(double));
+        if(mode2_collective(rank==0&&!global_w))goto failure;
+        if(mode2_image_gather(local_w,global_w,NX,nx,ny,NPROCX,size,rank))goto failure;
+    }
     MPI_Gather(&diagnostics,(int)sizeof(diagnostics),MPI_BYTE,all_diagnostics,(int)sizeof(diagnostics),MPI_BYTE,0,MPI_COMM_WORLD);
     /* All ranks have completed before root writes/publishes the pair. */
     if(mode2_collective(0))goto failure;
     if(rank==0){
         bad=write_f64_file(temp[0],image[0],cells)||write_f64_file(temp[1],image[1],cells);
+        if(!bad&&a1_on)bad=a1_build(&a1,image[0],image[1],global_w,global_model[0],global_model[1],global_model[2],NX,NY,DH)||a1_write_temps(&a1,cells);
         if(!bad&&rename(temp[0],final[0]))bad=mode2_fail("M9d2 cannot publish lambda: %s",strerror(errno));
         if(!bad&&rename(temp[1],final[1]))bad=mode2_fail("M9d2 cannot publish mu: %s",strerror(errno));
+        if(!bad&&a1_on)bad=a1_publish(&a1);
     }
     if(mode2_collective(bad))goto failure;
     if(rank==0){
         printf("M9d2 distributed elastic P/SV MODE=2 complete: %dx%d; %d ascending shots; chronological [time][receiver][vx,vy]; float64 native row-major images\n",NPROCX,NPROCY,NSHOTS);
         for(k=0;k<size;k++){struct denise_elastic_psv_born_mpi_diagnostics *d=&all_diagnostics[k];printf("  rank %d FULL/replay/retained bytes: %lu / %lu / %lu; backend %s; payload/object/pointer/schedule/operand: %lu / %lu / %lu / %lu / %lu; local traces bytes %lu; forward/adjoint halo bytes/step %lu / %lu\n",k,(unsigned long)d->full_bytes,(unsigned long)d->replay_estimate,(unsigned long)d->retained_backend_bytes,d->replay.segmented?"SEGMENTED":"FULL",(unsigned long)d->replay.checkpoint_bytes,(unsigned long)d->replay.checkpoint_metadata_bytes,(unsigned long)d->replay.checkpoint_pointer_bytes,(unsigned long)d->replay.segment_schedule_bytes,(unsigned long)d->replay.segment_operand_bytes,(unsigned long)d->local_data_bytes,(unsigned long)d->forward_halo_bytes_per_step,(unsigned long)d->adjoint_halo_bytes_per_step);}
         printf("  communicator FULL min/max/sum: %llu / %llu / %llu; replay min/max/sum: %llu / %llu / %llu\n",diagnostics.full_min,diagnostics.full_max,diagnostics.full_sum,diagnostics.replay_min,diagnostics.replay_max,diagnostics.replay_sum);
+        if(a1_on)a1_report(&a1);
     }
     bad=0;goto cleanup;
 failure:
     bad=-1;if(rank==0)for(k=0;k<2;k++){if(final[k][0])remove(final[k]);if(temp[k][0])remove(temp[k]);}
+    if(rank==0&&a1_on)a1_remove(&a1);
 cleanup:
+    a1_release(&a1);free(local_w);free(global_w);
     denise_elastic_psv_migration_result_destroy(&result);
     for(k=0;k<3;k++){free(model[k]);free(global_model[k]);}
     for(k=0;k<2;k++)free(image[k]);

@@ -2,17 +2,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include "elastic_psv_illumination_accumulate.h"
 static int status_all(MPI_Comm comm,int local) {
     int any;MPI_Allreduce(&local,&any,1,MPI_INT,MPI_MAX,comm);return any?-1:0;
 }
-int denise_elastic_psv_migrate_mpi(
+static int migrate_mpi_core(
         const struct denise_elastic_psv_migration_request *q,MPI_Comm comm,int px,int py,
         struct denise_elastic_psv_migration_result *out,
-        struct denise_elastic_psv_born_mpi_diagnostics *diagnostics) {
+        struct denise_elastic_psv_born_mpi_diagnostics *diagnostics,
+        double *illumination) {
     struct denise_elastic_psv_born_mpi *c=NULL;
     struct denise_elastic_psv_born_mpi_config config;
     struct denise_elastic_psv_born_mpi_diagnostics d;
-    double *sl=NULL,*sm=NULL;size_t cells=0,p;int s,previous=0,size,bad=0,min,max;
+    double *sl=NULL,*sm=NULL,*sw=NULL;size_t cells=0,p;int s,previous=0,size,bad=0,min,max;
     if(comm==MPI_COMM_NULL)return -1;
     MPI_Comm_size(comm,&size);
     if(out)memset(out,0,sizeof(*out));
@@ -34,6 +36,12 @@ int denise_elastic_psv_migrate_mpi(
     out->image_lambda_raw=calloc(cells,sizeof(double));out->image_mu_raw=calloc(cells,sizeof(double));
     sl=malloc(cells*sizeof(double));sm=malloc(cells*sizeof(double));
     if(status_all(comm,!out->image_lambda_raw||!out->image_mu_raw||!sl||!sm))goto failure;
+    if(illumination){
+        /* A-1: owned per-shot map, summed in ascending shot order. */
+        memset(illumination,0,cells*sizeof(double));
+        sw=malloc(cells*sizeof(double));
+        if(status_all(comm,!sw))goto failure;
+    }
     for(s=0;s<q->shot_count;s++){
         const struct denise_elastic_psv_migration_shot *shot=&q->shots[s];
         bad=shot->physical_shot_index<=previous||shot->source_type!=1;
@@ -51,6 +59,12 @@ int denise_elastic_psv_migrate_mpi(
         config.global.receiver_count=shot->receiver_count;config.global.receiver_i=shot->receiver_i;config.global.receiver_j=shot->receiver_j;
         if(denise_elastic_psv_born_mpi_create(&config,&c)||denise_elastic_psv_born_mpi_select_backend(c,q->nt<32?q->nt:32)||denise_elastic_psv_born_mpi_prepare(c,NULL)||denise_elastic_psv_born_mpi_apply_jt(c,shot->migration_data,sl,sm)||denise_elastic_psv_born_mpi_diagnostics(c,&d))goto failure;
         for(p=0;p<cells;p++){out->image_lambda_raw[p]+=sl[p];out->image_mu_raw[p]+=sm[p];}
+        if(illumination){
+            struct denise_elastic_psv_illumination_visit visit;
+            memset(sw,0,cells*sizeof(double));visit.w=sw;visit.cells=cells;
+            if(denise_elastic_psv_born_mpi_visit_background(c,denise_elastic_psv_illumination_visitor,&visit))goto failure;
+            for(p=0;p<cells;p++)illumination[p]+=sw[p];
+        }
         *diagnostics=d;
         out->shots_completed=s+1;out->cell_count=cells;out->trajectory_bytes=d.full_bytes;
         out->checkpoint_payload_bytes=d.replay.checkpoint_payload_bytes;out->checkpoint_bytes=d.replay.checkpoint_bytes;out->checkpoint_metadata_bytes=d.replay.checkpoint_metadata_bytes;out->checkpoint_pointer_bytes=d.replay.checkpoint_pointer_bytes;out->segment_schedule_bytes=d.replay.segment_schedule_bytes;
@@ -59,7 +73,22 @@ int denise_elastic_psv_migrate_mpi(
         out->maximum_shot_data_bytes=d.local_data_bytes;out->global_image_bytes=2*cells*sizeof(double);
         denise_elastic_psv_born_mpi_destroy(&c);
     }
-    free(sl);free(sm);return 0;
+    free(sl);free(sm);free(sw);return 0;
 failure:
-    denise_elastic_psv_born_mpi_destroy(&c);free(sl);free(sm);denise_elastic_psv_migration_result_destroy(out);return -1;
+    denise_elastic_psv_born_mpi_destroy(&c);free(sl);free(sm);free(sw);denise_elastic_psv_migration_result_destroy(out);return -1;
+}
+int denise_elastic_psv_migrate_mpi(
+        const struct denise_elastic_psv_migration_request *q,MPI_Comm comm,int px,int py,
+        struct denise_elastic_psv_migration_result *out,
+        struct denise_elastic_psv_born_mpi_diagnostics *diagnostics) {
+    return migrate_mpi_core(q,comm,px,py,out,diagnostics,NULL);
+}
+int denise_elastic_psv_migrate_mpi_illuminated(
+        const struct denise_elastic_psv_migration_request *q,MPI_Comm comm,int px,int py,
+        struct denise_elastic_psv_migration_result *out,
+        struct denise_elastic_psv_born_mpi_diagnostics *diagnostics,
+        double *illumination) {
+    if(comm==MPI_COMM_NULL)return -1;
+    if(status_all(comm,!illumination)){if(out)memset(out,0,sizeof(*out));return -1;}
+    return migrate_mpi_core(q,comm,px,py,out,diagnostics,illumination);
 }

@@ -55,6 +55,8 @@ void write_par(FILE *fp){
 	extern int GRAVITY, NGRAVB, NZGRAV, GRAV_TYPE;
 	extern char DFILE[STRING_SIZE];
 	extern int BACK_DENSITY;
+	extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
+	extern float RTM_ILLUM_EPS;
 	
 	
 	/* definition of local variables */
@@ -75,6 +77,11 @@ void write_par(FILE *fp){
 		fprintf(fp," Raw lambda/mu image prefix: %s\n",MIGRATION_IMAGE_PREFIX);
 		fprintf(fp," Data layout: chronological [time][receiver][vx,vy]\n");
 		fprintf(fp," Image layout/type: row-major [y][x], IEEE-754 float64\n\n");
+		if (RTM_ILLUM||RTM_IMAGE_IMPEDANCE||RTM_IMAGE_LAPLACE||RTM_ILLUM_EPS!=0.0f) {
+			fprintf(fp," A-1 image conditioning (records 150-153):\n");
+			fprintf(fp,"   RTM_ILLUM=%d RTM_ILLUM_EPS=%g RTM_IMAGE_IMPEDANCE=%d RTM_IMAGE_LAPLACE=%d\n\n",
+				RTM_ILLUM,(double)RTM_ILLUM_EPS,RTM_IMAGE_IMPEDANCE,RTM_IMAGE_LAPLACE);
+		}
 	}
 	fprintf(fp," ----------------------- Discretization  ---------------------\n");
 	fprintf(fp," Number of gridpoints in x-direction (NX): %i\n", NX);
