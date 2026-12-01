@@ -23,7 +23,8 @@ static int validate_cuda_envelope(int nsrc_local,int ntr,int mode) {
     extern int MODE,QUELLTYP,SEISMO,NDT,SNAP,INV_STF,INVMAT1;
     extern int GRAD_FORM,DTINV,LNORM,READMOD,FW,Q_PARAMETERIZATION_MODE,NSRC;
     int common=L==1&&FDORDER==4&&NPROCX==1&&NPROCY==1&&
-        BOUNDARY==0&&FREE_SURF==0&&nsrc_local==1&&QUELLTYP==1&&
+        BOUNDARY==0&&(FREE_SURF==0||visco_psv_exact_free_surface())&&
+        nsrc_local==1&&QUELLTYP==1&&
         SEISMO==1&&NDT==1&&SNAP==0&&INV_STF==0&&ntr>0;
     int forward_only=MODE==0&&mode==0;
     int exact_fwi=MODE==1&&(mode==0||mode==2)&&
