@@ -96,10 +96,12 @@ void visco_psv_exact_direction_check_config(void){
         err(" Exact visco PSV FWI: OPT_PRECOND = 2 requires one receiver file for all shots (READREC != 2). ");
 }
 
-/* Update mask M: 0.0f inside the FW CPML cells of all four sides. */
+/* Update mask M: 0.0f inside the FW CPML cells.  With a free surface
+ * (PSV-P-3) the top FW rows are model cells, not CPML, and stay free. */
 static float p2_mask(int j,int i){
+    extern int FREE_SURF;
     int gi=i+POS[1]*NX, gj=j+POS[2]*NY;
-    return (gi<=FW || gi>NXG-FW || gj<=FW || gj>NYG-FW)?0.0f:1.0f;
+    return (gi<=FW || gi>NXG-FW || (!FREE_SURF && gj<=FW) || gj>NYG-FW)?0.0f:1.0f;
 }
 
 static void p2_write_field(const char *kind,const char *class_name,
