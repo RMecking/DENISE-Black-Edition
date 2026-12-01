@@ -133,6 +133,40 @@ void visco_psv_exact_surface_stress(float **syy, float **sxy) {
     }
 }
 
+/* Grid rule (owner decision P-3, item 4): warn, never reject, when fewer
+ * than 15 grid points fall on the shortest Rayleigh wavelength at the
+ * highest frequency in use: FC of the current stage with TIME_FILT, else
+ * 2/TS (as checkfd_ssg_visc).  The Rayleigh speed is bounded below by
+ * 0.87 Vs for any non-negative Poisson ratio; 0.87 * Vs_min is used.
+ * The message is written once per distinct highest frequency. */
+void visco_psv_exact_surface_grid_check(float **vs) {
+    extern float DH, TS, FC;
+    extern int NX, NY, TIME_FILT, MYID_SHOT;
+    extern MPI_Comm SHOT_COMM;
+    extern FILE *FP;
+    static float last_fmax = -1.0f;
+    float local = 1.0e30f, global, fmax = TIME_FILT ? FC : 2.0f / TS;
+    double points;
+    int i, j;
+    for (j = 1; j <= NY; ++j)
+        for (i = 1; i <= NX; ++i)
+            if (vs[j][i] < local) local = vs[j][i];
+    MPI_Allreduce(&local, &global, 1, MPI_FLOAT, MPI_MIN, SHOT_COMM);
+    if (fmax == last_fmax || !(fmax > 0.0f)) return;
+    last_fmax = fmax;
+    points = 0.87 * global / ((double)fmax * DH);
+    if (points < 15.0 && MYID_SHOT == 0) {
+        char message[320];
+        snprintf(message, sizeof(message),
+                 " WARNING (exact visco PSV free surface): %.1f grid points per Rayleigh"
+                 " wavelength at %.2f Hz (0.87*Vs_min=%.1f m/s, DH=%.3f m); at least 15,"
+                 " preferably 20, are recommended.\n",
+                 points, fmax, 0.87 * global, DH);
+        if (FP) fprintf(FP, "%s", message);
+        fprintf(stdout, "%s", message);
+    }
+}
+
 /* Envelope checks that need the local geometry and acquisition: at least
  * four owned rows on the top ranks (cubic extrapolation, FD4 mirrors), no
  * bottom CPML inside those rows, and no source in the surface row j=1. */

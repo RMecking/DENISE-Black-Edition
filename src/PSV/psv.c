@@ -262,8 +262,10 @@ void psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct matPSV
 	/* PSV-P-3: the exact visco-PSV FWI forward (modes 0 and 2) uses its own
 	 * flat free surface; every other path keeps the historical routines. */
 	exact_free_surface = (mode == 0 || mode == 2) && visco_psv_exact_free_surface();
-	if (exact_free_surface)
+	if (exact_free_surface) {
 		visco_psv_exact_surface_check_sources((*acq).srcpos_loc, nsrc_loc);
+		visco_psv_exact_surface_grid_check((*matPSV).pu);
+	}
 	checkpoint_test = replaying = 0;
 	checkpoint_timestep = replay_first_timestep = replay_last_timestep = replay_steps = 0;
 	/* Forward storage is complete unless alloc_fwiPSV left it out for the
