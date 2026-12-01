@@ -1,0 +1,150 @@
+/* PSV-P-3: flat free surface of the exact viscoelastic P/SV path.
+ *
+ * The surface lies on the sxx/syy/vx row j=1 of the top ranks.  Ghost rows
+ * j=0,-1 are algebraic and regenerated before every use:
+ *
+ *   stress (after the source):  syy[1]=0, syy[1-m]=-syy[1+m], sxy[1-m]=-sxy[m]
+ *   velocity (before stress):   vx[0]  = vx[2] + 2 DH W,  W = sum w_r Qyx[1+r]
+ *                               vy[0]  = vy[1] - DH ey,   vy[-1] = vy[2] - 3 DH ey
+ *
+ * with w = (35,-35,21,-5)/16 and the a3 elimination of the vertical strain
+ * rate from syy_new[1] = 0 including the GSLS memory (L=1):
+ *
+ *   F' = f - h b d,  G' = g - h b e,  h = DT/2,  b = bjm, c = cjm
+ *   ey = -ex + (2 F' ex - h (1 + b c) q_old) / G'.
+ *
+ * Qxx (=ex) and Qyx are the x-CPML corrected operands that the subsequent
+ * stress update computes; they are evaluated here with identical float
+ * arithmetic but without advancing the CPML memories, so each memory is
+ * advanced exactly once per step.  The ordinary FD4 vertical derivative of
+ * vy at j=1 then reproduces ey (9/8 - 3/24 = 1), and the surface row is
+ * advanced by the unchanged volume formulas.  Contract:
+ * docs/psv_p3_free_surface.md.  The historical surface routines
+ * surface_elastic_PML_PSV/surface_visc_PML_PSV are not used here. */
+#include "fd.h"
+
+int visco_psv_exact_supported(void);
+
+static const float surface_w[4] = {35.0f / 16.0f, -35.0f / 16.0f,
+                                   21.0f / 16.0f, -5.0f / 16.0f};
+
+/* Forward modelling (MODE=0) keeps the historical surface unless
+ * DENISE_PSV_EXACT_FREE_SURFACE=1 selects the exact-path surface, so that
+ * synthetic data can be computed with the operator of the exact FWI. */
+static int exact_surface_forward_requested(void) {
+    extern int MODE, L, FDORDER, INVMAT1, BOUNDARY, FW;
+    const char *flag = getenv("DENISE_PSV_EXACT_FREE_SURFACE");
+    int requested = flag && flag[0] == '1' && flag[1] == '\0';
+    if (!requested || MODE != 0) return 0;
+    if (!(L == 1 && FDORDER == 4 && INVMAT1 == 1 && !BOUNDARY && FW > 0))
+        err(" DENISE_PSV_EXACT_FREE_SURFACE=1 needs L=1, FDORDER=4, INVMAT1=1, BOUNDARY=0 and CPML. ");
+    return 1;
+}
+
+int visco_psv_exact_free_surface(void) {
+    extern int FREE_SURF;
+    return FREE_SURF && (visco_psv_exact_supported() ||
+                         exact_surface_forward_requested());
+}
+
+float visco_psv_exact_surface_weight(int r) { return surface_w[r]; }
+
+/* Corrected x operands of one cell exactly as update_s_visc_PML_PSV (FD4)
+ * computes them, without storing the advanced CPML memories. */
+static void corrected_x_operands(int j, int i, float **vx, float **vy,
+                                 float **psi_vxx, float **psi_vyx,
+                                 float *K_x, float *a_x, float *b_x,
+                                 float *K_x_half, float *a_x_half,
+                                 float *b_x_half, float *hc,
+                                 float *qxx, float *qyx) {
+    extern float DH;
+    extern int NX, FW, BOUNDARY, POS[3], NPROCX;
+    float dhi = 1.0 / DH;
+    float vxx = (hc[1] * (vx[j][i] - vx[j][i - 1])
+               + hc[2] * (vx[j][i + 1] - vx[j][i - 2])) * dhi;
+    float vyx = (hc[1] * (vy[j][i + 1] - vy[j][i])
+               + hc[2] * (vy[j][i + 2] - vy[j][i - 1])) * dhi;
+    float psi_xx = psi_vxx[j][i], psi_yx = psi_vyx[j][i];
+    int h1;
+    if ((!BOUNDARY) && (POS[1] == 0) && (i <= FW)) {
+        psi_xx = b_x[i] * psi_xx + a_x[i] * vxx;
+        vxx = vxx / K_x[i] + psi_xx;
+        psi_yx = b_x_half[i] * psi_yx + a_x_half[i] * vyx;
+        vyx = vyx / K_x_half[i] + psi_yx;
+    }
+    if ((!BOUNDARY) && (POS[1] == NPROCX - 1) && (i >= NX - FW + 1)) {
+        h1 = i - NX + 2 * FW;
+        psi_xx = b_x[h1] * psi_vxx[j][h1] + a_x[h1] * vxx;
+        vxx = vxx / K_x[h1] + psi_xx;
+        psi_yx = b_x_half[h1] * psi_vyx[j][h1] + a_x_half[h1] * vyx;
+        vyx = vyx / K_x_half[h1] + psi_yx;
+    }
+    *qxx = vxx;
+    *qyx = vyx;
+}
+
+float visco_psv_exact_surface_ey(float ex, float q_old, float f, float g,
+                                 float d, float e, float b, float c) {
+    extern float DT;
+    float h = DT / 2.0;
+    float hb = h * b;
+    float fp = f - hb * d;
+    float gp = g - hb * e;
+    float memory = h * (1.0f + b * c);
+    float numerator = (2.0f * fp) * ex - memory * q_old;
+    return numerator / gp - ex;
+}
+
+void visco_psv_exact_surface_ghosts(float **vx, float **vy, float ***q,
+        float **f, float **g, float ***d, float ***e, float *bjm, float *cjm,
+        float **psi_vxx, float **psi_vyx, float *K_x, float *a_x, float *b_x,
+        float *K_x_half, float *a_x_half, float *b_x_half, float *hc) {
+    extern float DH;
+    extern int NX, POS[3];
+    int i, r;
+    if (POS[2] != 0) return;
+    for (i = 1; i <= NX; ++i) {
+        float qxx, qyx[4], unused, w = 0.0f, ey;
+        corrected_x_operands(1, i, vx, vy, psi_vxx, psi_vyx, K_x, a_x, b_x,
+                             K_x_half, a_x_half, b_x_half, hc, &qxx, &qyx[0]);
+        for (r = 1; r < 4; ++r)
+            corrected_x_operands(1 + r, i, vx, vy, psi_vxx, psi_vyx, K_x, a_x,
+                                 b_x, K_x_half, a_x_half, b_x_half, hc,
+                                 &unused, &qyx[r]);
+        for (r = 0; r < 4; ++r) w += surface_w[r] * qyx[r];
+        ey = visco_psv_exact_surface_ey(qxx, q[1][i][1], f[1][i], g[1][i],
+                                        d[1][i][1], e[1][i][1], bjm[1], cjm[1]);
+        vx[0][i] = vx[2][i] + (2.0f * DH) * w;
+        vy[0][i] = vy[1][i] - DH * ey;
+        vy[-1][i] = vy[2][i] - (3.0f * DH) * ey;
+    }
+}
+
+void visco_psv_exact_surface_stress(float **syy, float **sxy) {
+    extern int NX, POS[3];
+    int i;
+    if (POS[2] != 0) return;
+    for (i = 1; i <= NX; ++i) {
+        syy[1][i] = 0.0f;
+        syy[0][i] = -syy[2][i];
+        syy[-1][i] = -syy[3][i];
+        sxy[0][i] = -sxy[1][i];
+        sxy[-1][i] = -sxy[2][i];
+    }
+}
+
+/* Envelope checks that need the local geometry and acquisition: at least
+ * four owned rows on the top ranks (cubic extrapolation, FD4 mirrors), no
+ * bottom CPML inside those rows, and no source in the surface row j=1. */
+void visco_psv_exact_surface_check_sources(float **srcpos_loc, int nsrc_loc) {
+    extern int POS[3], NY, FW, NPROCY;
+    int l;
+    if (!visco_psv_exact_free_surface() || POS[2] != 0) return;
+    if (NY < 4)
+        err(" Exact visco PSV free surface needs at least four owned rows on the top ranks. ");
+    if (NPROCY == 1 && FW >= NY - 3)
+        err(" Exact visco PSV free surface: the bottom CPML overlaps the four surface rows (FW < NY-3). ");
+    for (l = 1; l <= nsrc_loc; ++l)
+        if ((int)srcpos_loc[2][l] == 1)
+            err(" Exact visco PSV free surface rejects a source in the surface row j=1. ");
+}

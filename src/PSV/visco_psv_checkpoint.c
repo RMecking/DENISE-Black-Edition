@@ -30,7 +30,7 @@ struct visco_psv_checkpoint {
 static void require_supported(void) {
     int halo = FDORDER / 2 + 1;
     if (MODE != 1 || L != 1 || INVMAT1 != 1 || GRAD_FORM != 2 ||
-        FDORDER != 4 || FREE_SURF ||
+        FDORDER != 4 ||
         BOUNDARY || FW <= 0 || NDT != 1 || DTINV != 1 || LNORM != 2 ||
         READMOD != 1 || NSRC != 1 || NX < halo || NY < halo ||
         NX < FW || NY < FW)
