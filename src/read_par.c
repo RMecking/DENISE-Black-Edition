@@ -97,6 +97,8 @@ extern float STF_LENGTH;
 extern int SH_EXACT_SEGMENTS;
 extern int OPT_BOUNDS;
 extern int OPT_LS_FAIL_NEXT_STAGE;
+extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
+extern float RTM_ILLUM_EPS;
 
 /* definition of local variables */
 char s[120];
@@ -541,6 +543,21 @@ int  c=0, lineno=0, l;
 	 /* PSV-P-2c: optional, read in order; 0 if absent */
 	 case 137 :
 	   fscanf(fp_in,"%s =%i",s,&OPT_LS_FAIL_NEXT_STAGE);
+	    break;
+	 /* A-1: optional, read in order; 0 if absent. Records 138-149 belong
+	  * to other packages and are skipped here (default branch), so a file
+	  * needs placeholder lines up to 149 before these records apply. */
+	 case 150 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_ILLUM);
+	    break;
+	 case 151 :
+	   fscanf(fp_in,"%s =%f",s,&RTM_ILLUM_EPS);
+	    break;
+	 case 152 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_IMAGE_IMPEDANCE);
+	    break;
+	 case 153 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_IMAGE_LAPLACE);
 	    break;
 	 default:
 	    break;

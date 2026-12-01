@@ -12,6 +12,7 @@ extern "C" int denise_cuda_m9_migrate(denise_cuda_m9 *,const float *,size_t,doub
 extern "C" int denise_cuda_m9_replay_diagnostics(const denise_cuda_m9 *,struct denise_cuda_m9_replay_diagnostics *){return -1;}
 extern "C" int denise_cuda_m9_diagnostics(const denise_cuda_m9 *,struct denise_cuda_m9_diagnostics *){return -1;}
 extern "C" int denise_cuda_m9_adjoint_diagnostics(const denise_cuda_m9 *,struct denise_cuda_m9_adjoint_diagnostics *){return -1;}
+extern "C" int denise_cuda_m9_illumination(denise_cuda_m9 *,double *,size_t){return -1;} /* A-1: device-only, not reached here */
 
 int main(){
  float l[49],m[49],rho[49],source[7]={1,0,0,0,0,0,0},data[28]={};

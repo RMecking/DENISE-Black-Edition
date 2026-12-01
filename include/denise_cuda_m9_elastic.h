@@ -58,6 +58,9 @@ struct denise_cuda_m9_adjoint_diagnostics {
 int denise_cuda_m9_apply_jt(struct denise_cuda_m9 *,const float *,size_t values);
 int denise_cuda_m9_image_download(struct denise_cuda_m9 *,double *,double *,size_t cells);
 int denise_cuda_m9_migrate(struct denise_cuda_m9 *,const float *,size_t values,double *,double *,size_t cells);
+/* A-1: per-shot source-side illumination of a prepared migration context,
+ * FP64 row-major [ny][nx]; replay contexts regenerate each segment once. */
+int denise_cuda_m9_illumination(struct denise_cuda_m9 *,double *,size_t cells);
 int denise_cuda_m9_adjoint_diagnostics(const struct denise_cuda_m9 *,struct denise_cuda_m9_adjoint_diagnostics *);
 /* Test-only reverse blocks, transactional in/out padded fields, compact psi8,
  * q4, images2. Modes: 0 halo(first field), 1 CPML(kind,q0), 2 FD(kind,field),

@@ -147,6 +147,22 @@ int denise_elastic_psv_born_copy_strain(
     int timestep,
     float *four_strains);
 
+/*
+ * A-1 read-only background visitor. Calls visit(user, t, four_strains) once
+ * for every timestep t = 0..NT-1 in chronological order, with the retained
+ * operand slot [VXX,VYX,VXY,VYY][ny][nx] of that step. FULL storage reads the
+ * retained trajectory; segmented storage replays each segment exactly once
+ * from its checkpoint (NT replayed forward steps). J, J^T and the background
+ * trajectory are not changed. A nonzero visitor return aborts the walk.
+ */
+typedef int (*denise_elastic_psv_born_background_visitor)(
+    void *user, int timestep, const float *four_strains);
+
+int denise_elastic_psv_born_visit_background(
+    struct denise_elastic_psv_born *context,
+    denise_elastic_psv_born_background_visitor visit,
+    void *user);
+
 int denise_elastic_psv_born_is_prepared(
     const struct denise_elastic_psv_born *context);
 

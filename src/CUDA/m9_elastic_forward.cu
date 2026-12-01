@@ -670,4 +670,5 @@ extern "C" int denise_cuda_m9_test_trajectory_roundtrip(denise_cuda_m9 *c,float 
     m9_host_free(tmp);return ok?0:finish_failure(c);
 }
 #include "m9_elastic_adjoint.cuh"
+#include "m9_elastic_illumination.cuh"
 #endif /* Host-only sanitizer compiles the actual tracked allocation code. */
