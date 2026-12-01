@@ -567,11 +567,13 @@ struct a2_outputs {
 };
 
 static int a2_enabled(void) {
-    extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
+    extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND, RTM_TOPMUTE;
     extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
+    extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
     return LSRTM_ITER != 0 || RTM_DATA_RESIDUAL != 0 || LSRTM_PRECOND != 0
         || LSRTM_RECTAPER_RADIUS != 0.0f || LSRTM_RECTAPER_FLOOR != 0.0f
-        || LSRTM_PRECOND_EPS != 0.0f;
+        || LSRTM_PRECOND_EPS != 0.0f || RTM_TOPMUTE != 0 || RTM_TOPMUTE_THRESHOLD != 0.0f
+        || RTM_TOPMUTE_SHIFT != 0.0f || RTM_TOPMUTE_TAPER != 0.0f;
 }
 
 static int a2_validate(float dh) {
@@ -596,6 +598,21 @@ static int a2_validate(float dh) {
         return mode2_fail("A-2 LSRTM_RECTAPER_FLOOR (record 158) must be 0 without a taper radius");
     if (!isfinite(LSRTM_RECTAPER_FLOOR) || LSRTM_RECTAPER_FLOOR < 0.0f || !(LSRTM_RECTAPER_FLOOR < 1.0f))
         return mode2_fail("A-2 LSRTM_RECTAPER_FLOOR (record 158) must lie in [0, 1)");
+    {
+        extern int RTM_TOPMUTE;
+        extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
+        if (RTM_TOPMUTE != 0 && RTM_TOPMUTE != 1)
+            return mode2_fail("A-2 RTM_TOPMUTE (record 160) must be 0 or 1");
+        if (RTM_TOPMUTE == 0 && (RTM_TOPMUTE_THRESHOLD != 0.0f || RTM_TOPMUTE_SHIFT != 0.0f || RTM_TOPMUTE_TAPER != 0.0f))
+            return mode2_fail("A-2 records 161-163 must be 0 without RTM_TOPMUTE");
+        if (RTM_TOPMUTE == 1 && (!isfinite(RTM_TOPMUTE_THRESHOLD) || !(RTM_TOPMUTE_THRESHOLD > 0.0f)
+                                 || !(RTM_TOPMUTE_THRESHOLD < 1.0f)))
+            return mode2_fail("A-2 RTM_TOPMUTE_THRESHOLD (record 161) must lie in (0, 1)");
+        if (RTM_TOPMUTE == 1 && (!isfinite(RTM_TOPMUTE_SHIFT) || RTM_TOPMUTE_SHIFT < 0.0f))
+            return mode2_fail("A-2 RTM_TOPMUTE_SHIFT (record 162) must be finite and >= 0");
+        if (RTM_TOPMUTE == 1 && (!isfinite(RTM_TOPMUTE_TAPER) || RTM_TOPMUTE_TAPER < 0.0f))
+            return mode2_fail("A-2 RTM_TOPMUTE_TAPER (record 163) must be finite and >= 0");
+    }
     return 0;
 }
 
@@ -663,6 +680,12 @@ static int a2_write_temps(const struct a2_outputs *o, const struct denise_elasti
             LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND, (double)LSRTM_PRECOND_EPS);
     fprintf(text, "# LSRTM_RECTAPER_RADIUS %.9g LSRTM_RECTAPER_FLOOR %.9g\n",
             (double)LSRTM_RECTAPER_RADIUS, (double)LSRTM_RECTAPER_FLOOR);
+    {
+        extern int RTM_TOPMUTE;
+        extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
+        fprintf(text, "# RTM_TOPMUTE %d THRESHOLD %.9g SHIFT %.9g TAPER %.9g\n", RTM_TOPMUTE,
+                (double)RTM_TOPMUTE_THRESHOLD, (double)RTM_TOPMUTE_SHIFT, (double)RTM_TOPMUTE_TAPER);
+    }
     if (w) {
         double a, b, c;
         a2_stats(w, cells, &a, &b, &c);
@@ -712,6 +735,16 @@ static int a2_options(struct denise_elastic_psv_lsrtm_options *opt, const float 
     opt->taper = taper_local;
     opt->mu = mu_local;
     opt->want_common_map = RTM_ILLUM;
+    {
+        extern int RTM_TOPMUTE, NT;
+        extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER, DT;
+        opt->topmute = RTM_TOPMUTE;
+        opt->mute_threshold = (double)RTM_TOPMUTE_THRESHOLD;
+        opt->mute_shift = (double)RTM_TOPMUTE_SHIFT;
+        opt->mute_taper = (double)RTM_TOPMUTE_TAPER;
+        opt->nt = NT;
+        opt->dt = (double)DT;
+    }
     return 0;
 }
 

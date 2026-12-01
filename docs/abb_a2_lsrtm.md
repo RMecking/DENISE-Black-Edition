@@ -40,6 +40,29 @@ T   = min_k T_k,   r = DH * cell distance to receiver k
 is built once from the common receiver geometry. With f = 0 the receiver
 cells are locked (delta m = 0 there).
 
+## Top mute (records 160-163)
+
+Fixed by the Owner on 01.12.2026 after measuring on B4 that `d - F(m0)`
+removes the direct wave only in the first second. Per local trace r of shot s
+the first arrival is picked once on the background data F(m0) of `prepare`:
+
+```text
+t_k  = (k + 1) DT,   e_k = |F_vx(t_k)| + |F_vy(t_k)|
+t1_r = first t_k with e_k >= a * max_k e_k
+W(t) = 0                                   t < t1 + Delta
+W(t) = sin^2(pi (t - t1 - Delta) / (2 L))   t1 + Delta <= t < t1 + Delta + L
+W(t) = 1                                   otherwise          (same W for vx, vy)
+```
+
+With the mute the problem is `min_y 1/2 || W (J M y - d_refl) ||^2`: CGLS
+works with `W J M` and its exact transpose `M J^T W` (W is diagonal and
+non-negative), the first pass is `J^T (W^2 d_refl)` (also for plain RTM),
+and the true residual is `1/2 ||W (d_refl - J delta m)||^2`. W comes from
+F(m0) and does not depend on the image, so the problem stays linear. Owner
+values for B4: a = 1 %, Delta = 0.20 s, L = 0.10 s. Picks are stored per
+shot and trace (small); the weights are recomputed when applied. DT enters
+as the program's FP32 value.
+
 ## Algorithm
 
 CGLS (Hestenes-Stiefel form) with a fixed number of iterations:
@@ -90,10 +113,17 @@ operations in the CPU expression order.
 | 157 | `LSRTM_RECTAPER_RADIUS` | R in metres, 0 off, else >= DH; needs 154 > 0 |
 | 158 | `LSRTM_RECTAPER_FLOOR` | f in [0, 1); 0 unless 157 > 0 |
 | 159 | `LSRTM_PRECOND_EPS` | kappa > 0 with 156 != 0, else 0 |
+| 160 | `RTM_TOPMUTE` | 0 off, 1 top mute (RTM and LSRTM) |
+| 161 | `RTM_TOPMUTE_THRESHOLD` | a in (0, 1) with 160 = 1, else 0 |
+| 162 | `RTM_TOPMUTE_SHIFT` | Delta >= 0 s with 160 = 1, else 0 |
+| 163 | `RTM_TOPMUTE_TAPER` | L >= 0 s with 160 = 1, else 0 |
+
+Records 160-169 belong to the imaging strand; 164-169 are free. Decks keep
+placeholder lines for 138-149 until the SH package is merged.
 
 Nonzero values outside `PHYSICS=1, MODE=2` are rejected in
 `check_mode_phys()`; invalid combinations fail before inputs are read. With
-all six records 0 or absent the program takes the unchanged A-1 path.
+all ten records 0 or absent the program takes the unchanged A-1 path.
 
 ## Outputs
 
@@ -112,7 +142,9 @@ byte-identical to the migration for every preconditioner; `J^T(d - F)`
 byte-identical to the operator API; first iterate proportional to the raw and
 to the A-1 compensated image; class maps byte-identical to the definition on
 `copy_strain`; dot product of `J M` against `M J^T` with taper and residual
-(frozen J^T bound 6e-5) and the driver's own adjointness monitor; an
+(frozen J^T bound 6e-5) and the driver's own adjointness monitor, also with
+the top mute against W from its definition; the mute raw image against
+`J^T(W^2 (d - F))`; an
 inverse-crime solver test (monotone residual, >= 99 % reduction, model error
 decreasing); taper and fluid lock cells; MODE=2 byte-identical to the
 library, invalid records, rejection outside MODE=2, MPI against serial and

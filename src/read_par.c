@@ -101,6 +101,8 @@ extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
 extern float RTM_ILLUM_EPS;
 extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
 extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
+extern int RTM_TOPMUTE;
+extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
 
 /* definition of local variables */
 char s[120];
@@ -579,6 +581,19 @@ int  c=0, lineno=0, l;
 	    break;
 	 case 159 :
 	   fscanf(fp_in,"%s =%f",s,&LSRTM_PRECOND_EPS);
+	    break;
+	 /* A-2 top mute: optional, read in order; 0 if absent */
+	 case 160 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_TOPMUTE);
+	    break;
+	 case 161 :
+	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_THRESHOLD);
+	    break;
+	 case 162 :
+	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_SHIFT);
+	    break;
+	 case 163 :
+	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_TAPER);
 	    break;
 	 default:
 	    break;

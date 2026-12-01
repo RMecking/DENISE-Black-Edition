@@ -13,7 +13,9 @@ extern "C" {
  *
  *   min_y 1/2 || J M y - d_refl ||^2,   delta m = M y,
  *   M = diag(T (W + eps)^(-1/2)) per class (lambda, mu), M_mu = 0 in fluid,
- *   d_refl = d - F(m0) (data_residual = 1) or d (data_residual = 0).
+ *   d_refl = d - F(m0) (data_residual = 1) or d (data_residual = 0),
+ *   optionally weighted by a top mute W built from F(m0) (independent of
+ *   the image, so the problem stays linear).
  *
  * CGLS with a fixed number of iterations. The operator is reached only
  * through the backend table below; serial CPU, collective MPI and CUDA
@@ -48,6 +50,14 @@ struct denise_elastic_psv_lsrtm_options {
     const double *taper;     /* local receiver taper T, NULL = 1 */
     const float *mu;         /* local background mu (fluid: mu == 0) */
     int want_common_map;     /* also return W (A-1 illumination) */
+    /* Top mute (records 160-163): W(t) per trace from the first arrival of
+     * F(m0); objective 1/2 ||W (J M y - d_refl)||^2, pass 0 = J^T W^2 d_refl. */
+    int topmute;
+    double mute_threshold;   /* a in (0, 1): pick at a * max_t(|F_vx| + |F_vy|) */
+    double mute_shift;       /* Delta >= 0 in s */
+    double mute_taper;       /* L >= 0 in s, sin^2 ramp */
+    int nt;                  /* time samples per trace (for the mute) */
+    double dt;               /* sample interval in s (for the mute) */
 };
 
 struct denise_elastic_psv_lsrtm_result {

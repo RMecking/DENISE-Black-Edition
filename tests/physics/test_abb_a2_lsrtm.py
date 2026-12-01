@@ -26,7 +26,9 @@ JT_BOUND = 6e-5  # frozen M9 J^T bound (docs/m9d3_elastic_psv_free_surface.md)
 
 class Options(C.Structure):
     _fields_ = [('iterations', C.c_int), ('data_residual', C.c_int), ('precondition', C.c_int),
-                ('kappa', C.c_double), ('taper', D), ('mu', F), ('want_common_map', C.c_int)]
+                ('kappa', C.c_double), ('taper', D), ('mu', F), ('want_common_map', C.c_int),
+                ('topmute', C.c_int), ('mute_threshold', C.c_double), ('mute_shift', C.c_double),
+                ('mute_taper', C.c_double), ('nt', C.c_int), ('dt', C.c_double)]
 
 
 class Result(C.Structure):
@@ -84,12 +86,14 @@ def born_data(api, exp, dl, dm):
     return data
 
 
-def run(api, exp, data, *, iterations=0, residual=0, precondition=0, kappa=0.1, taper=None, common=0):
+def run(api, exp, data, *, iterations=0, residual=0, precondition=0, kappa=0.1, taper=None, common=0, mute=None, dt=None):
     owner = canonical.RequestOwner(exp, data)
     mu32 = np.ascontiguousarray(exp.mu, np.float32)
     t = None if taper is None else np.ascontiguousarray(taper, np.float64)
+    m = mute or (0, 0.0, 0.0, 0.0)
     opt = Options(iterations, residual, precondition, kappa,
-                  t.ctypes.data_as(D) if t is not None else D(), mu32.ctypes.data_as(F), common)
+                  t.ctypes.data_as(D) if t is not None else D(), mu32.ctypes.data_as(F), common,
+                  m[0], m[1], m[2], m[3], exp.nt, exp.dt if dt is None else dt)
     res = Result()
     status = api.denise_elastic_psv_lsrtm(C.byref(owner.request), C.byref(opt), C.byref(res))
     assert status == 0, api.denise_elastic_psv_lsrtm_last_error().decode()
@@ -137,6 +141,23 @@ def ref_class_maps(api, exp):
         op.close()
         wl = wl + a; wm = wm + b
     return wl, wm
+
+
+def ref_mute_weights(background, nt, dt, a, shift, taper):
+    """W[t, r] from the definition: pick at a * max(|F_vx| + |F_vy|), sin^2 ramp."""
+    e = np.abs(background[:, :, 0].astype(np.float64)) + np.abs(background[:, :, 1].astype(np.float64))
+    t = (np.arange(nt) + 1) * dt
+    pick = np.array([t[np.argmax(e[:, r] >= a * e[:, r].max())] for r in range(e.shape[1])])
+    x = t[:, None] - pick[None, :] - shift
+    w = np.where(x < 0, 0.0, np.where(x >= taper, 1.0, np.sin(np.pi * x / (2 * taper)) ** 2))
+    return w
+
+
+def muted(x, w):
+    return (x.astype(np.float64) * w[:, :, None]).astype(np.float32)
+
+
+MUTE = (1, 0.01, 0.004, 0.002)  # small fixture: NT * DT = 12 ms
 
 
 def cosine(a, b):
@@ -263,6 +284,47 @@ def test_taper_and_fluid_lock_cells(lib):
         assert not np.any(got['it_m'][k][:6])
 
 
+def test_topmute_raw_is_jt_of_w2_dref(lib):
+    exp = experiment()
+    rng = np.random.default_rng(160)
+    data = [rng.standard_normal((exp.nt, len(exp.receivers), 2)).astype(np.float32) for _ in exp.sources]
+    expected_l = np.zeros((exp.ny, exp.nx)); expected_m = np.zeros_like(expected_l)
+    for s, d in enumerate(data):
+        op = m9b1.Operator(lib, exp, s)
+        background = op.prepare()
+        w = ref_mute_weights(background, exp.nt, exp.dt, *MUTE[1:])
+        assert 0 < w.sum() < w.size  # the mute bites in this fixture
+        gl, gm = op.jt(muted(muted(d - background, w), w))
+        op.close()
+        expected_l = expected_l + gl; expected_m = expected_m + gm
+    got = run(lib, exp, data, residual=1, mute=MUTE)
+    for a, b in ((got['raw'][0], expected_l), (got['raw'][1], expected_m)):
+        assert np.linalg.norm(a - b) <= 1e-6 * np.linalg.norm(b)
+
+
+def test_topmute_operator_dot_product_and_solver(lib):
+    exp = experiment()
+    data = born_data(lib, exp, lambda_reflector(exp), np.zeros_like(exp.mu))
+    got = run(lib, exp, data, iterations=6, precondition=1, common=1, mute=MUTE)
+    assert np.all(got['adj'] <= JT_BOUND), got['adj']
+    assert got['stopped'] == 0 and np.all(np.diff(got['misfit']) < 0), got['misfit']
+    # Independent dot test of W J M against M J^T W with W from the definition.
+    m = 1.0 / np.sqrt(got['w'] + got['eps'][0])
+    rng = np.random.default_rng(161)
+    x = rng.standard_normal((2, exp.ny, exp.nx)) * 1e7
+    lhs = rhs = 0.0
+    for s in range(len(exp.sources)):
+        y = rng.standard_normal((exp.nt, len(exp.receivers), 2)).astype(np.float32)
+        op = m9b1.Operator(lib, exp, s); background = op.prepare()
+        w = ref_mute_weights(background, exp.nt, exp.dt, *MUTE[1:])
+        jx = muted(op.j((m * x[0]).astype(np.float32), (m * x[1]).astype(np.float32)), w)
+        gl, gm = op.jt(muted(y, w))
+        op.close()
+        lhs += float(np.sum(jx.astype(np.float64) * y.astype(np.float64)))
+        rhs += float(np.sum(x[0] * m * gl) + np.sum(x[1] * m * gm))
+    assert abs(lhs - rhs) / max(abs(lhs), abs(rhs)) <= JT_BOUND
+
+
 def test_invalid_options_fail(lib):
     exp = experiment()
     data = born_data(lib, exp, lambda_reflector(exp), np.zeros_like(exp.mu))
@@ -270,7 +332,10 @@ def test_invalid_options_fail(lib):
     mu32 = np.ascontiguousarray(exp.mu, np.float32)
     for opt in (Options(-1, 0, 0, 0, D(), mu32.ctypes.data_as(F), 0), Options(1, 2, 0, 0, D(), mu32.ctypes.data_as(F), 0),
                 Options(1, 0, 3, 0.1, D(), mu32.ctypes.data_as(F), 0), Options(1, 0, 1, 0.0, D(), mu32.ctypes.data_as(F), 0),
-                Options(1, 0, 0, 0, D(), F(), 0)):
+                Options(1, 0, 0, 0, D(), F(), 0),
+                Options(1, 0, 0, 0, D(), mu32.ctypes.data_as(F), 0, 2, 0.01, 0.0, 0.0, exp.nt, exp.dt),
+                Options(1, 0, 0, 0, D(), mu32.ctypes.data_as(F), 0, 1, 1.0, 0.0, 0.0, exp.nt, exp.dt),
+                Options(1, 0, 0, 0, D(), mu32.ctypes.data_as(F), 0, 1, 0.01, -1.0, 0.0, exp.nt, exp.dt)):
         res = Result()
         assert lib.denise_elastic_psv_lsrtm(C.byref(owner.request), C.byref(opt), C.byref(res)) != 0
         assert not res.image_lambda_raw
@@ -279,7 +344,8 @@ def test_invalid_options_fail(lib):
 # ---------------------------------------------------------------------------
 # Executable MODE=2 (records 154-159)
 A2_NAMES = ('LSRTM_ITER', 'RTM_DATA_RESIDUAL', 'LSRTM_PRECOND', 'LSRTM_RECTAPER_RADIUS',
-            'LSRTM_RECTAPER_FLOOR', 'LSRTM_PRECOND_EPS')
+            'LSRTM_RECTAPER_FLOOR', 'LSRTM_PRECOND_EPS', 'RTM_TOPMUTE', 'RTM_TOPMUTE_THRESHOLD',
+            'RTM_TOPMUTE_SHIFT', 'RTM_TOPMUTE_TAPER')
 
 
 def deck(directory: Path, a1=(0, 0, 0, 0), a2=(0, 0, 0, 0, 0, 0), edits=None):
@@ -382,6 +448,11 @@ def test_mode2_records_off_with_placeholders_keep_a1_outputs(tmp_path, denise_bi
     ((0, 0, 0, 20, 0, 0), 'LSRTM_RECTAPER_RADIUS (record 157)'),
     ((1, 0, 0, 0, '0.1', 0), 'LSRTM_RECTAPER_FLOOR (record 158)'),
     ((1, 0, 0, 20, 1, 0), 'LSRTM_RECTAPER_FLOOR (record 158)'),
+    ((0, 0, 0, 0, 0, 0, 2, 0, 0, 0), 'RTM_TOPMUTE (record 160)'),
+    ((0, 0, 0, 0, 0, 0, 0, '0.01', 0, 0), 'records 161-163 must be 0'),
+    ((0, 0, 0, 0, 0, 0, 1, 0, 0, 0), 'RTM_TOPMUTE_THRESHOLD (record 161)'),
+    ((0, 0, 0, 0, 0, 0, 1, '0.01', -1, 0), 'RTM_TOPMUTE_SHIFT (record 162)'),
+    ((0, 0, 0, 0, 0, 0, 1, '0.01', 0, -1), 'RTM_TOPMUTE_TAPER (record 163)'),
 ])
 def test_mode2_invalid_records_fail_closed(tmp_path, denise_binary, a2, fragment):
     exp, _ = case(tmp_path)
@@ -398,7 +469,21 @@ def test_records_rejected_outside_m9_mode2(tmp_path, denise_binary, mode):
     case(tmp_path)
     deck(tmp_path, a2=(2, 0, 0, 0, 0, 0), edits={'MODE =2': f'MODE ={mode}'})
     p = mode2(tmp_path, denise_binary)
-    assert p.returncode != 0 and 'A-2 records 154-159' in p.stdout
+    assert p.returncode != 0 and 'A-2 records 154-163' in p.stdout
+
+
+@pytest.mark.integration
+def test_mode2_topmute_lsrtm_matches_library(tmp_path, lib, denise_binary):
+    exp, data = case(tmp_path)
+    deck(tmp_path, a2=(3, 1, 1, 0, 0, '0.100000001', 1, '0.0099999998', '0.004', '0.002'))
+    p = mode2(tmp_path, denise_binary)
+    assert p.returncode == 0, p.stdout
+    mute = (1, float(np.float32(0.0099999998)), float(np.float32(0.004)), float(np.float32(0.002)))
+    ref = run(lib, exp, data, iterations=3, residual=1, precondition=1, kappa=float(np.float32(0.1)), mute=mute,
+              dt=float(np.float32(exp.dt)))  # the program holds DT in FP32
+    assert image(tmp_path, 'image_lambda_raw', exp).tobytes() == ref['raw'][0].tobytes()
+    assert image(tmp_path, 'lsrtm_lambda', exp).tobytes() == ref['it_l'][2].tobytes()
+    assert 'RTM_TOPMUTE 1' in (tmp_path / 'image' / 'm9c.lsrtm_misfit.txt').read_text()
 
 
 @pytest.mark.integration

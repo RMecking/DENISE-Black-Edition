@@ -33,6 +33,9 @@ float RTM_ILLUM_EPS = 0.0f;
 /* A-2 records 154-159: M9 MODE=2 LSRTM and reflection data, 0 = off */
 int LSRTM_ITER = 0, RTM_DATA_RESIDUAL = 0, LSRTM_PRECOND = 0;
 float LSRTM_RECTAPER_RADIUS = 0.0f, LSRTM_RECTAPER_FLOOR = 0.0f, LSRTM_PRECOND_EPS = 0.0f;
+/* A-2 records 160-163: top mute of the imaging data, 0 = off */
+int RTM_TOPMUTE = 0;
+float RTM_TOPMUTE_THRESHOLD = 0.0f, RTM_TOPMUTE_SHIFT = 0.0f, RTM_TOPMUTE_TAPER = 0.0f;
 float ANGLE;
 float REFREC[4] = {0.0, 0.0, 0.0, 0.0}, FPML;
 int SEISMO, NDT, NSRC = 1, SEIS_FORMAT, FREE_SURF, READMOD, READREC, SRCREC, FW = 0;
