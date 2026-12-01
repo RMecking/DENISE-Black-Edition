@@ -30,6 +30,9 @@ int OPT_LS_FAIL_NEXT_STAGE = 0;   /* PSV-P-2c record 137 */
 /* A-1 records 150-153: M9 MODE=2 image conditioning, 0 = off */
 int RTM_ILLUM = 0, RTM_IMAGE_IMPEDANCE = 0, RTM_IMAGE_LAPLACE = 0;
 float RTM_ILLUM_EPS = 0.0f;
+/* A-2 records 154-159: M9 MODE=2 LSRTM and reflection data, 0 = off */
+int LSRTM_ITER = 0, RTM_DATA_RESIDUAL = 0, LSRTM_PRECOND = 0;
+float LSRTM_RECTAPER_RADIUS = 0.0f, LSRTM_RECTAPER_FLOOR = 0.0f, LSRTM_PRECOND_EPS = 0.0f;
 float ANGLE;
 float REFREC[4] = {0.0, 0.0, 0.0, 0.0}, FPML;
 int SEISMO, NDT, NSRC = 1, SEIS_FORMAT, FREE_SURF, READMOD, READREC, SRCREC, FW = 0;

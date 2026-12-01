@@ -164,6 +164,17 @@ static int validate_request(
     return 0;
 }
 
+int denise_elastic_psv_migration_validate(
+        const struct denise_elastic_psv_migration_request *request,
+        size_t *cells, size_t *trajectory_bytes) {
+    size_t image_bytes = 0, maximum_data_bytes = 0, c = 0, t = 0;
+    migration_error[0] = '\0';
+    if (validate_request(request, &c, &t, &image_bytes, &maximum_data_bytes) != 0) return -1;
+    if (cells) *cells = c;
+    if (trajectory_bytes) *trajectory_bytes = t;
+    return 0;
+}
+
 void denise_elastic_psv_migration_result_destroy(
         struct denise_elastic_psv_migration_result *result) {
     if (!result) return;

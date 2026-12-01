@@ -99,6 +99,8 @@ extern int OPT_BOUNDS;
 extern int OPT_LS_FAIL_NEXT_STAGE;
 extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
 extern float RTM_ILLUM_EPS;
+extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
+extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
 
 /* definition of local variables */
 char s[120];
@@ -558,6 +560,25 @@ int  c=0, lineno=0, l;
 	    break;
 	 case 153 :
 	   fscanf(fp_in,"%s =%i",s,&RTM_IMAGE_LAPLACE);
+	    break;
+	 /* A-2: optional, read in order; 0 if absent */
+	 case 154 :
+	   fscanf(fp_in,"%s =%i",s,&LSRTM_ITER);
+	    break;
+	 case 155 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_DATA_RESIDUAL);
+	    break;
+	 case 156 :
+	   fscanf(fp_in,"%s =%i",s,&LSRTM_PRECOND);
+	    break;
+	 case 157 :
+	   fscanf(fp_in,"%s =%f",s,&LSRTM_RECTAPER_RADIUS);
+	    break;
+	 case 158 :
+	   fscanf(fp_in,"%s =%f",s,&LSRTM_RECTAPER_FLOOR);
+	    break;
+	 case 159 :
+	   fscanf(fp_in,"%s =%f",s,&LSRTM_PRECOND_EPS);
 	    break;
 	 default:
 	    break;

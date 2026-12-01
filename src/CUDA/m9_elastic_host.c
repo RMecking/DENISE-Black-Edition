@@ -77,6 +77,7 @@ void m9_host_active_counts(const struct m9_host *h,size_t active[8]){
 #define checked_product m9_migration_checked_product
 #define denise_elastic_psv_migrate m9_private_migrate
 #define denise_elastic_psv_migrate_illuminated m9_private_migrate_illuminated
+#define denise_elastic_psv_migration_validate m9_private_migration_validate
 #define denise_elastic_psv_migration_pack_components m9_private_pack_components
 #define denise_elastic_psv_migration_result_destroy m9_private_result_destroy
 #define denise_elastic_psv_migration_last_error m9_private_migration_error

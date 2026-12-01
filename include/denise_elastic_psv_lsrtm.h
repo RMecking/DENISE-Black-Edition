@@ -1,0 +1,96 @@
+#ifndef DENISE_ELASTIC_PSV_LSRTM_H
+#define DENISE_ELASTIC_PSV_LSRTM_H
+
+#include <stddef.h>
+#include "denise_elastic_psv_migration.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * A-2 elastic P/SV LSRTM on the M9 Born operator (docs/abb_a2_lsrtm.md).
+ *
+ *   min_y 1/2 || J M y - d_refl ||^2,   delta m = M y,
+ *   M = diag(T (W + eps)^(-1/2)) per class (lambda, mu), M_mu = 0 in fluid,
+ *   d_refl = d - F(m0) (data_residual = 1) or d (data_residual = 0).
+ *
+ * CGLS with a fixed number of iterations. The operator is reached only
+ * through the backend table below; serial CPU, collective MPI and CUDA
+ * provide one backend each. Arrays are local: the full grid for serial and
+ * CUDA, the OWNED compact tile for MPI (row-major [ny][nx]).
+ */
+
+struct denise_elastic_psv_lsrtm_backend {
+    void *state;
+    size_t cells;   /* local model cells */
+    int shot_count;
+    size_t (*data_count)(void *state, int shot);  /* local data values */
+    /* Prepare the shot's background; background_data (local) may be NULL. */
+    int (*open)(void *state, int shot, float *background_data);
+    int (*apply_j)(void *state, const float *delta_lambda, const float *delta_mu, float *data);
+    int (*apply_jt)(void *state, const float *data, double *image_lambda, double *image_mu);
+    /* Overwrite every non-NULL map with this shot's illumination (local). */
+    int (*illuminate)(void *state, double *w_common, double *w_lambda, double *w_mu);
+    int (*close)(void *state);
+    /* In-place global sum of count values (identity for one rank). */
+    int (*sum)(void *state, double *values, int count);
+    /* Global eps = kappa * median(w) over the whole grid. */
+    int (*epsilon)(void *state, const double *w, double kappa, double *eps);
+    const char *(*error)(void *state);
+};
+
+struct denise_elastic_psv_lsrtm_options {
+    int iterations;          /* 0: one Jᵀ pass only (RTM with chosen data) */
+    int data_residual;       /* 1: d - F(m0) */
+    int precondition;        /* 0 none, 1 common map, 2 lambda/mu maps */
+    double kappa;            /* eps = kappa * median, > 0 with precondition */
+    const double *taper;     /* local receiver taper T, NULL = 1 */
+    const float *mu;         /* local background mu (fluid: mu == 0) */
+    int want_common_map;     /* also return W (A-1 illumination) */
+};
+
+struct denise_elastic_psv_lsrtm_result {
+    size_t cells;
+    double *image_lambda_raw;  /* sum_s J_s^T d_used (local) */
+    double *image_mu_raw;
+    double *w_common, *w_lambda, *w_mu;   /* local maps, NULL if not computed */
+    double eps_common, eps_lambda, eps_mu;
+    int iterations_done;
+    double *iterate_lambda;    /* iterations_done * cells, delta m after iteration k */
+    double *iterate_mu;
+    double *misfit;            /* iterations_done + 1 values: 1/2 ||r_k||^2 */
+    double *adjoint_relative;  /* per iteration |<Jp,r> - <p,J^T r>| / max(|.|) */
+    double true_misfit;        /* 1/2 ||d_refl - J delta m||^2 after the loop */
+    int stopped;               /* 1: residual increased, loop halted */
+};
+
+const char *denise_elastic_psv_lsrtm_last_error(void);
+
+/* Generic CGLS over a backend; data[s] are the local input traces of shot s. */
+int denise_elastic_psv_lsrtm_run(
+    const struct denise_elastic_psv_lsrtm_backend *backend,
+    const float *const *data,
+    const struct denise_elastic_psv_lsrtm_options *options,
+    struct denise_elastic_psv_lsrtm_result *result);
+
+void denise_elastic_psv_lsrtm_result_destroy(struct denise_elastic_psv_lsrtm_result *result);
+
+/* Receiver taper on the global grid: T = min_k T_k,
+ * T_k = f + (1-f) sin^2(pi r / (2R)) for r < R, else 1; r = DH * cell distance. */
+int denise_elastic_psv_receiver_taper(
+    int nx, int ny, double dh, int receiver_count,
+    const int *receiver_i, const int *receiver_j,
+    double radius, double floor_value, double *taper);
+
+/* Serial CPU entry: same request as denise_elastic_psv_migrate(). */
+int denise_elastic_psv_lsrtm(
+    const struct denise_elastic_psv_migration_request *request,
+    const struct denise_elastic_psv_lsrtm_options *options,
+    struct denise_elastic_psv_lsrtm_result *result);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

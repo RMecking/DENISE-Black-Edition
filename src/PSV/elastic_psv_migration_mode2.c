@@ -5,6 +5,11 @@
 #endif
 #include "denise_elastic_psv_migration_mpi.h"
 #include "denise_elastic_psv_image_conditioning.h"
+#include "denise_elastic_psv_lsrtm.h"
+#include "denise_elastic_psv_lsrtm_mpi.h"
+#ifdef DENISE_ENABLE_CUDA_M9_MODE2
+#include "denise_cuda_m9_lsrtm.h"
+#endif
 
 #include <errno.h>
 #include <float.h>
@@ -551,6 +556,165 @@ static void a1_report(const struct a1_products *p) {
     for (k = 0; k < p->count; ++k) printf("    %s\n", p->item[k].final_path);
 }
 
+/* ---------------------------------------------------------------------
+ * A-2 LSRTM outputs (records 154-159, docs/abb_a2_lsrtm.md).
+ * Nothing below runs while all six records are zero.
+ * ------------------------------------------------------------------- */
+struct a2_outputs {
+    int count;
+    char (*final_path)[1024];
+    char (*temp_path)[1024];
+};
+
+static int a2_enabled(void) {
+    extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
+    extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
+    return LSRTM_ITER != 0 || RTM_DATA_RESIDUAL != 0 || LSRTM_PRECOND != 0
+        || LSRTM_RECTAPER_RADIUS != 0.0f || LSRTM_RECTAPER_FLOOR != 0.0f
+        || LSRTM_PRECOND_EPS != 0.0f;
+}
+
+static int a2_validate(float dh) {
+    extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
+    extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
+    if (LSRTM_ITER < 0 || LSRTM_ITER > 1000)
+        return mode2_fail("A-2 LSRTM_ITER (record 154) must lie in 0..1000");
+    if (RTM_DATA_RESIDUAL != 0 && RTM_DATA_RESIDUAL != 1)
+        return mode2_fail("A-2 RTM_DATA_RESIDUAL (record 155) must be 0 or 1");
+    if (LSRTM_PRECOND < 0 || LSRTM_PRECOND > 2)
+        return mode2_fail("A-2 LSRTM_PRECOND (record 156) must be 0, 1 or 2");
+    if (LSRTM_PRECOND != 0 && LSRTM_ITER == 0)
+        return mode2_fail("A-2 LSRTM_PRECOND (record 156) needs LSRTM_ITER > 0");
+    if (LSRTM_PRECOND != 0 && (!isfinite(LSRTM_PRECOND_EPS) || !(LSRTM_PRECOND_EPS > 0.0f)))
+        return mode2_fail("A-2 LSRTM_PRECOND_EPS (record 159) must be finite and positive with LSRTM_PRECOND");
+    if (LSRTM_PRECOND == 0 && LSRTM_PRECOND_EPS != 0.0f)
+        return mode2_fail("A-2 LSRTM_PRECOND_EPS (record 159) must be 0 without LSRTM_PRECOND");
+    if (LSRTM_RECTAPER_RADIUS != 0.0f
+        && (!isfinite(LSRTM_RECTAPER_RADIUS) || !(LSRTM_RECTAPER_RADIUS >= dh) || LSRTM_ITER == 0))
+        return mode2_fail("A-2 LSRTM_RECTAPER_RADIUS (record 157) must be 0 or >= DH, and needs LSRTM_ITER > 0");
+    if (LSRTM_RECTAPER_RADIUS == 0.0f && LSRTM_RECTAPER_FLOOR != 0.0f)
+        return mode2_fail("A-2 LSRTM_RECTAPER_FLOOR (record 158) must be 0 without a taper radius");
+    if (!isfinite(LSRTM_RECTAPER_FLOOR) || LSRTM_RECTAPER_FLOOR < 0.0f || !(LSRTM_RECTAPER_FLOOR < 1.0f))
+        return mode2_fail("A-2 LSRTM_RECTAPER_FLOOR (record 158) must lie in [0, 1)");
+    return 0;
+}
+
+static void a2_release(struct a2_outputs *o) {
+    free(o->final_path); free(o->temp_path);
+    memset(o, 0, sizeof(*o));
+}
+
+/* Files: lsrtm_lambda, lsrtm_mu, lsrtm_{lambda,mu}.iter_k (k = 1..N), lsrtm_misfit.txt. */
+static int a2_plan(struct a2_outputs *o, const char *prefix) {
+    extern int LSRTM_ITER;
+    int k, n = 0;
+    memset(o, 0, sizeof(*o));
+    if (LSRTM_ITER == 0) return 0;
+    o->count = 3 + 2 * LSRTM_ITER;
+    o->final_path = calloc((size_t)o->count, sizeof(*o->final_path));
+    o->temp_path = calloc((size_t)o->count, sizeof(*o->temp_path));
+    if (!o->final_path || !o->temp_path) { a2_release(o); return mode2_fail("A-2 cannot allocate output names"); }
+    for (k = 0; k < o->count; ++k) {
+        char name[64], format[96];
+        if (k == 0) snprintf(name, sizeof(name), "lsrtm_lambda.bin");
+        else if (k == 1) snprintf(name, sizeof(name), "lsrtm_mu.bin");
+        else if (k == o->count - 1) snprintf(name, sizeof(name), "lsrtm_misfit.txt");
+        else snprintf(name, sizeof(name), "lsrtm_%s.iter_%d.bin", (k - 2) % 2 ? "mu" : "lambda", (k - 2) / 2 + 1);
+        snprintf(format, sizeof(format), "%%s.%s", name);
+        if (make_path(o->final_path[n], sizeof(o->final_path[n]), format, prefix, 0) != 0) { a2_release(o); return -1; }
+        snprintf(format, sizeof(format), "%%s.%s.tmp", name);
+        if (make_path(o->temp_path[n], sizeof(o->temp_path[n]), format, prefix, 0) != 0) { a2_release(o); return -1; }
+        ++n;
+    }
+    return 0;
+}
+
+static void a2_remove(const struct a2_outputs *o) {
+    int k;
+    for (k = 0; k < o->count; ++k) { remove(o->temp_path[k]); remove(o->final_path[k]); }
+}
+
+static void a2_stats(const double *w, size_t cells, double *mn, double *median, double *mx) {
+    size_t p;
+    *mn = *mx = w[0];
+    for (p = 1; p < cells; ++p) { if (w[p] < *mn) *mn = w[p]; if (w[p] > *mx) *mx = w[p]; }
+    if (denise_elastic_psv_illumination_epsilon(w, cells, 1.0, median) != 0) *median = 0.0;
+}
+
+/* Global arrays on the writing rank; iterates hold done * cells values. */
+static int a2_write_temps(const struct a2_outputs *o, const struct denise_elastic_psv_lsrtm_result *r,
+                          const double *it_lambda, const double *it_mu,
+                          const double *w, const double *wl, const double *wm, size_t cells) {
+    extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
+    extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
+    int k, done = r->iterations_done;
+    FILE *text;
+    if (!o->count) return 0;
+    if (done != LSRTM_ITER) return mode2_fail("A-2 LSRTM ended after %d of %d iterations", done, LSRTM_ITER);
+    if (write_f64_file(o->temp_path[0], it_lambda + (size_t)(done - 1) * cells, cells) != 0
+        || write_f64_file(o->temp_path[1], it_mu + (size_t)(done - 1) * cells, cells) != 0) return -1;
+    for (k = 0; k < done; ++k)
+        if (write_f64_file(o->temp_path[2 + 2 * k], it_lambda + (size_t)k * cells, cells) != 0
+            || write_f64_file(o->temp_path[3 + 2 * k], it_mu + (size_t)k * cells, cells) != 0) return -1;
+    text = fopen(o->temp_path[o->count - 1], "w");
+    if (!text) return mode2_fail("A-2 cannot create %s: %s", o->temp_path[o->count - 1], strerror(errno));
+    fprintf(text, "# A-2 LSRTM (CGLS), docs/abb_a2_lsrtm.md\n");
+    fprintf(text, "# LSRTM_ITER %d RTM_DATA_RESIDUAL %d LSRTM_PRECOND %d LSRTM_PRECOND_EPS %.9g\n",
+            LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND, (double)LSRTM_PRECOND_EPS);
+    fprintf(text, "# LSRTM_RECTAPER_RADIUS %.9g LSRTM_RECTAPER_FLOOR %.9g\n",
+            (double)LSRTM_RECTAPER_RADIUS, (double)LSRTM_RECTAPER_FLOOR);
+    if (w) {
+        double a, b, c;
+        a2_stats(w, cells, &a, &b, &c);
+        fprintf(text, "# W common min %.17g median %.17g max %.17g eps %.17g\n", a, b, c, r->eps_common);
+    }
+    if (wl && wm) {
+        double a, b, c;
+        a2_stats(wl, cells, &a, &b, &c);
+        fprintf(text, "# W lambda min %.17g median %.17g max %.17g eps %.17g\n", a, b, c, r->eps_lambda);
+        a2_stats(wm, cells, &a, &b, &c);
+        fprintf(text, "# W mu min %.17g median %.17g max %.17g eps %.17g\n", a, b, c, r->eps_mu);
+    }
+    fprintf(text, "# iteration half_squared_residual adjoint_relative\n");
+    fprintf(text, "0 %.17g -\n", r->misfit[0]);
+    for (k = 0; k < done; ++k)
+        fprintf(text, "%d %.17g %.6e\n", k + 1, r->misfit[k + 1], r->adjoint_relative[k]);
+    fprintf(text, "# true half_squared_residual after the last iteration %.17g\n", r->true_misfit);
+    if (fclose(text) != 0) return mode2_fail("A-2 close failed for %s", o->temp_path[o->count - 1]);
+    return 0;
+}
+
+static int a2_publish(const struct a2_outputs *o) {
+    int k;
+    for (k = 0; k < o->count; ++k)
+        if (rename(o->temp_path[k], o->final_path[k]) != 0)
+            return mode2_fail("A-2 cannot publish %s: %s", o->final_path[k], strerror(errno));
+    return 0;
+}
+
+static void a2_report(const struct a2_outputs *o, const struct denise_elastic_psv_lsrtm_result *r) {
+    int k;
+    printf("  A-2 LSRTM: %d CGLS iterations; 1/2||r||^2:", r->iterations_done);
+    if (r->misfit) for (k = 0; k <= r->iterations_done; ++k) printf(" %.6e", r->misfit[k]);
+    printf("\n  A-2 true 1/2||d - J dm||^2 after the last iteration: %.6e\n", r->true_misfit);
+    for (k = 0; k < o->count; ++k) printf("    %s\n", o->final_path[k]);
+}
+
+static int a2_options(struct denise_elastic_psv_lsrtm_options *opt, const float *mu_local,
+                      const double *taper_local) {
+    extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND, RTM_ILLUM;
+    extern float LSRTM_PRECOND_EPS;
+    memset(opt, 0, sizeof(*opt));
+    opt->iterations = LSRTM_ITER;
+    opt->data_residual = RTM_DATA_RESIDUAL;
+    opt->precondition = LSRTM_PRECOND;
+    opt->kappa = (double)LSRTM_PRECOND_EPS;
+    opt->taper = taper_local;
+    opt->mu = mu_local;
+    opt->want_common_map = RTM_ILLUM;
+    return 0;
+}
+
 static void free_inputs(struct mode2_source *sources, int shot_count,
                         struct denise_elastic_psv_migration_shot *shots,
                         float *lambda, float *mu, float *rho,
@@ -576,6 +740,7 @@ int denise_elastic_psv_migration_mode2(void) {
     extern char MIGRATION_IMAGE_PREFIX[STRING_SIZE2];
     extern FILE *FP;
     extern int RTM_ILLUM;
+    extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR;
 
     struct denise_elastic_psv_migration_request request;
     struct denise_elastic_psv_migration_result result;
@@ -592,11 +757,17 @@ int denise_elastic_psv_migration_mode2(void) {
     struct a1_products a1;
     int a1_on = a1_enabled();
     double *illumination = NULL;
+    struct a2_outputs a2;
+    struct denise_elastic_psv_lsrtm_result lres;
+    int a2_on = a2_enabled();
+    double *taper = NULL;
 
     mode2_error[0] = '\0';
     memset(&request, 0, sizeof(request));
     memset(&result, 0, sizeof(result));
     memset(&a1, 0, sizeof(a1));
+    memset(&a2, 0, sizeof(a2));
+    memset(&lres, 0, sizeof(lres));
     lambda_final[0] = mu_final[0] = lambda_temp[0] = mu_temp[0] = '\0';
 
 #ifdef DENISE_ENABLE_CUDA_M9_MODE2
@@ -624,6 +795,10 @@ int denise_elastic_psv_migration_mode2(void) {
     if (a1_on) {
         if (a1_validate() != 0 || a1_plan(&a1, MIGRATION_IMAGE_PREFIX) != 0) return -1;
         a1_remove(&a1);
+    }
+    if (a2_on) {
+        if (a2_validate(DH) != 0 || a2_plan(&a2, MIGRATION_IMAGE_PREFIX) != 0) return -1;
+        a2_remove(&a2);
     }
 
     if (L != 0) return mode2_fail("M9c MODE=2 requires L=0 (got %d)", L);
@@ -742,6 +917,39 @@ shot_failure:
     request.pml_power=npower; request.pml_kmax=k_max_PML;
     request.pml_fpml=FPML; request.pml_damping_speed=DAMPING;
     request.shot_count=NSHOTS; request.shots=shots;
+    if (a2_on) {
+        struct denise_elastic_psv_lsrtm_options options;
+        int status;
+        if (LSRTM_RECTAPER_RADIUS != 0.0f) {
+            taper = (double *)malloc(cells * sizeof(double));
+            if (!taper || denise_elastic_psv_receiver_taper(NX, NY, (double)DH, receiver_count,
+                    receiver_i, receiver_j, (double)LSRTM_RECTAPER_RADIUS,
+                    (double)LSRTM_RECTAPER_FLOOR, taper) != 0) {
+                mode2_fail("A-2 receiver taper: %s", denise_elastic_psv_lsrtm_last_error());
+                goto failure;
+            }
+        }
+        a2_options(&options, mu, taper);
+#ifdef DENISE_ENABLE_CUDA_M9_MODE2
+        status = denise_cuda_m9_lsrtm(&request, &options, &lres);
+#else
+        status = denise_elastic_psv_lsrtm(&request, &options, &lres);
+#endif
+        if (status != 0) {
+            mode2_fail("A-2 LSRTM failed: %s", denise_elastic_psv_lsrtm_last_error());
+            goto failure;
+        }
+        if (lres.stopped) {
+            a2_report(&a2, &lres);
+            mode2_fail("A-2 LSRTM residual increased at iteration %d; run stopped, nothing published",
+                       lres.iterations_done);
+            goto failure;
+        }
+        result.image_lambda_raw = lres.image_lambda_raw; lres.image_lambda_raw = NULL;
+        result.image_mu_raw = lres.image_mu_raw; lres.image_mu_raw = NULL;
+        result.cell_count = cells; result.shots_completed = NSHOTS;
+        illumination = lres.w_common; lres.w_common = NULL;
+    } else {
     if (RTM_ILLUM) {
         illumination = (double *)malloc(cells * sizeof(double));
         if (!illumination) {
@@ -761,12 +969,16 @@ shot_failure:
 #endif
         goto failure;
     }
+    }
     if (write_f64_file(lambda_temp, result.image_lambda_raw, result.cell_count) != 0
         || write_f64_file(mu_temp, result.image_mu_raw, result.cell_count) != 0)
         goto failure;
     if (a1_on && (a1_build(&a1, result.image_lambda_raw, result.image_mu_raw, illumination,
                            lambda, mu, rho, NX, NY, DH) != 0
                   || a1_write_temps(&a1, result.cell_count) != 0))
+        goto failure;
+    if (a2_on && a2_write_temps(&a2, &lres, lres.iterate_lambda, lres.iterate_mu,
+                                illumination, lres.w_lambda, lres.w_mu, cells) != 0)
         goto failure;
     if (rename(lambda_temp, lambda_final) != 0) {
         mode2_fail("M9c cannot publish %s: %s", lambda_final, strerror(errno));
@@ -779,6 +991,14 @@ shot_failure:
     }
     lambda_published = 0;
     if (a1_on && a1_publish(&a1) != 0) goto failure;
+    if (a2_on && a2_publish(&a2) != 0) goto failure;
+    if (a2_on) {
+        fprintf(FP ? FP : stdout,
+                "\nM9 elastic P/SV MODE=2 with A-2 complete (%d shots)\n"
+                "  image lambda: %s\n  image mu: %s\n  CFL vmax diagnostic: %.9g m/s\n",
+                NSHOTS, lambda_final, mu_final, (double)vmax);
+        a2_report(&a2, &lres);
+    } else
     fprintf(FP ? FP : stdout,
             "\nM9c clean elastic P/SV migration complete\n"
             "  shots: %d (strict ascending physical index)\n"
@@ -824,6 +1044,7 @@ shot_failure:
     if (a1_on) a1_report(&a1);
 
     a1_release(&a1); free(illumination);
+    a2_release(&a2); free(taper); denise_elastic_psv_lsrtm_result_destroy(&lres);
     denise_elastic_psv_migration_result_destroy(&result);
     free_inputs(sources, NSHOTS, shots, lambda, mu, rho, receiver_i, receiver_j);
     return 0;
@@ -831,6 +1052,8 @@ shot_failure:
 failure:
     if (a1_on) a1_remove(&a1);
     a1_release(&a1); free(illumination);
+    if (a2_on) a2_remove(&a2);
+    a2_release(&a2); free(taper); denise_elastic_psv_lsrtm_result_destroy(&lres);
     denise_elastic_psv_migration_result_destroy(&result);
     remove(lambda_temp); remove(mu_temp);
     if (lambda_published) remove(lambda_final);
@@ -918,9 +1141,14 @@ int denise_elastic_psv_migration_mode2_mpi(void) {
     extern char MFILE[STRING_SIZE],SOURCE_FILE[STRING_SIZE],REC_FILE[STRING_SIZE];
     extern char MIGRATION_SOURCE_PREFIX[STRING_SIZE2],MIGRATION_DATA_PREFIX[STRING_SIZE2],MIGRATION_IMAGE_PREFIX[STRING_SIZE2];
     extern int RTM_ILLUM,RTM_IMAGE_IMPEDANCE;
+    extern float LSRTM_RECTAPER_RADIUS,LSRTM_RECTAPER_FLOOR;
     struct a1_products a1;
     int a1_on=a1_enabled();
     double *local_w=NULL,*global_w=NULL;
+    struct a2_outputs a2;
+    struct denise_elastic_psv_lsrtm_result lres;
+    int a2_on=a2_enabled();
+    double *taper_global=NULL,*taper_local=NULL,*iter_global[2]={NULL,NULL},*class_global[2]={NULL,NULL};
     struct denise_elastic_psv_migration_request request;
     struct denise_elastic_psv_migration_result result;
     struct denise_elastic_psv_born_mpi_diagnostics diagnostics,*all_diagnostics=NULL;
@@ -934,6 +1162,7 @@ int denise_elastic_psv_migration_mode2_mpi(void) {
     char path[1024],final[2][1024],temp[2][1024];
     memset(&request,0,sizeof(request));memset(&result,0,sizeof(result));memset(final,0,sizeof(final));memset(temp,0,sizeof(temp));
     memset(&a1,0,sizeof(a1));
+    memset(&a2,0,sizeof(a2));memset(&lres,0,sizeof(lres));memset(&diagnostics,0,sizeof(diagnostics));
     mode2_error[0]='\0';
     MPI_Comm_rank(MPI_COMM_WORLD,&rank);MPI_Comm_size(MPI_COMM_WORLD,&size);
     /* Establish paths and remove stale pairs on root even for invalid topology. */
@@ -941,6 +1170,7 @@ int denise_elastic_psv_migration_mode2_mpi(void) {
         bad=make_path(final[0],sizeof(final[0]),"%s.image_lambda_raw.bin",MIGRATION_IMAGE_PREFIX,0)||make_path(final[1],sizeof(final[1]),"%s.image_mu_raw.bin",MIGRATION_IMAGE_PREFIX,0)||make_path(temp[0],sizeof(temp[0]),"%s.image_lambda_raw.bin.tmp",MIGRATION_IMAGE_PREFIX,0)||make_path(temp[1],sizeof(temp[1]),"%s.image_mu_raw.bin.tmp",MIGRATION_IMAGE_PREFIX,0);
         if(!bad)for(k=0;k<2;k++){remove(final[k]);remove(temp[k]);}
         if(!bad&&a1_on){bad=a1_validate()||a1_plan(&a1,MIGRATION_IMAGE_PREFIX);if(!bad)a1_remove(&a1);}
+        if(!bad&&a2_on){bad=a2_validate(DH)||a2_plan(&a2,MIGRATION_IMAGE_PREFIX);if(!bad)a2_remove(&a2);}
     }
     if(mode2_collective(bad))goto failure;
     bad=NCOLORS!=1||NP!=size||NPROCX<1||NPROCY<1||(long long)NPROCX*NPROCY!=size;
@@ -997,9 +1227,28 @@ int denise_elastic_psv_migration_mode2_mpi(void) {
     }
     request.nx=NX;request.ny=NY;request.nt=NT;request.fw=FW;request.dh=DH;request.dt=DT;request.l=L;request.invmat1=INVMAT1;request.fdorder=FDORDER;request.ndt=NDT;request.dtinv=DTINV;request.free_surface=FREE_SURF;request.boundary=BOUNDARY;request.mpi_size=size;request.receiver_components=2;request.inv_stf=INV_STF;
     request.lambda=model[0];request.mu=model[1];request.rho=model[2];request.cpml_enabled=FW>0;request.pml_reflection=.001f;request.pml_power=npower;request.pml_kmax=k_max_PML;request.pml_fpml=FPML;request.pml_damping_speed=DAMPING;request.shot_count=NSHOTS;request.shots=shots;
+    if(a2_on){
+        struct denise_elastic_psv_lsrtm_options options;
+        int ox=(rank%NPROCX)*nx,oy=(rank/NPROCX)*ny,j;
+        if(LSRTM_RECTAPER_RADIUS!=0.0f){
+            taper_global=malloc(cells*sizeof(double));taper_local=malloc(local_cells*sizeof(double));
+            bad=!taper_global||!taper_local;
+            if(!bad)bad=denise_elastic_psv_receiver_taper(NX,NY,(double)DH,nrec,ri,rj,(double)LSRTM_RECTAPER_RADIUS,(double)LSRTM_RECTAPER_FLOOR,taper_global)!=0;
+            if(!bad)for(j=0;j<ny;j++)memcpy(taper_local+(size_t)j*nx,taper_global+(size_t)(oy+j)*NX+ox,(size_t)nx*sizeof(double));
+            if(mode2_collective(bad)){mode2_fail("A-2 receiver taper: %s",denise_elastic_psv_lsrtm_last_error());goto failure;}
+        }
+        a2_options(&options,model[1],taper_local);
+        if(denise_elastic_psv_lsrtm_mpi(&request,MPI_COMM_WORLD,NPROCX,NPROCY,&options,&lres)){mode2_fail("A-2 MPI LSRTM: %s",denise_elastic_psv_lsrtm_last_error());goto failure;}
+        if(lres.stopped){if(rank==0)a2_report(&a2,&lres);mode2_fail("A-2 LSRTM residual increased at iteration %d; run stopped, nothing published",lres.iterations_done);goto failure;}
+        result.image_lambda_raw=lres.image_lambda_raw;lres.image_lambda_raw=NULL;
+        result.image_mu_raw=lres.image_mu_raw;lres.image_mu_raw=NULL;
+        result.cell_count=local_cells;
+        local_w=lres.w_common;lres.w_common=NULL;
+    } else {
     if(RTM_ILLUM){local_w=malloc(local_cells*sizeof(double));if(mode2_collective(!local_w))goto failure;}
     if(RTM_ILLUM?denise_elastic_psv_migrate_mpi_illuminated(&request,MPI_COMM_WORLD,NPROCX,NPROCY,&result,&diagnostics,local_w)
                 :denise_elastic_psv_migrate_mpi(&request,MPI_COMM_WORLD,NPROCX,NPROCY,&result,&diagnostics)){mode2_fail("M9d2 MPI migration: %s",denise_elastic_psv_born_mpi_last_error());goto failure;}
+    }
     if(rank==0){image[0]=malloc(cells*sizeof(double));image[1]=malloc(cells*sizeof(double));all_diagnostics=malloc((size_t)size*sizeof(diagnostics));}
     if(mode2_collective(rank==0&&(!image[0]||!image[1]||!all_diagnostics)))goto failure;
     if(mode2_image_gather(result.image_lambda_raw,image[0],NX,nx,ny,NPROCX,size,rank)||mode2_image_gather(result.image_mu_raw,image[1],NX,nx,ny,NPROCX,size,rank))goto failure;
@@ -1008,29 +1257,48 @@ int denise_elastic_psv_migration_mode2_mpi(void) {
         if(mode2_collective(rank==0&&!global_w))goto failure;
         if(mode2_image_gather(local_w,global_w,NX,nx,ny,NPROCX,size,rank))goto failure;
     }
+    if(a2_on&&lres.iterations_done>0){
+        size_t done=(size_t)lres.iterations_done;
+        if(rank==0){iter_global[0]=malloc(done*cells*sizeof(double));iter_global[1]=malloc(done*cells*sizeof(double));}
+        if(mode2_collective(rank==0&&(!iter_global[0]||!iter_global[1])))goto failure;
+        for(k=0;k<(int)done;k++)
+            if(mode2_image_gather(lres.iterate_lambda+(size_t)k*local_cells,rank==0?iter_global[0]+(size_t)k*cells:NULL,NX,nx,ny,NPROCX,size,rank)
+               ||mode2_image_gather(lres.iterate_mu+(size_t)k*local_cells,rank==0?iter_global[1]+(size_t)k*cells:NULL,NX,nx,ny,NPROCX,size,rank))goto failure;
+        if(lres.w_lambda&&lres.w_mu){
+            if(rank==0){class_global[0]=malloc(cells*sizeof(double));class_global[1]=malloc(cells*sizeof(double));}
+            if(mode2_collective(rank==0&&(!class_global[0]||!class_global[1])))goto failure;
+            if(mode2_image_gather(lres.w_lambda,class_global[0],NX,nx,ny,NPROCX,size,rank)||mode2_image_gather(lres.w_mu,class_global[1],NX,nx,ny,NPROCX,size,rank))goto failure;
+        }
+    }
     MPI_Gather(&diagnostics,(int)sizeof(diagnostics),MPI_BYTE,all_diagnostics,(int)sizeof(diagnostics),MPI_BYTE,0,MPI_COMM_WORLD);
     /* All ranks have completed before root writes/publishes the pair. */
     if(mode2_collective(0))goto failure;
     if(rank==0){
         bad=write_f64_file(temp[0],image[0],cells)||write_f64_file(temp[1],image[1],cells);
         if(!bad&&a1_on)bad=a1_build(&a1,image[0],image[1],global_w,global_model[0],global_model[1],global_model[2],NX,NY,DH)||a1_write_temps(&a1,cells);
+        if(!bad&&a2_on)bad=a2_write_temps(&a2,&lres,iter_global[0],iter_global[1],global_w,class_global[0],class_global[1],cells)!=0;
         if(!bad&&rename(temp[0],final[0]))bad=mode2_fail("M9d2 cannot publish lambda: %s",strerror(errno));
         if(!bad&&rename(temp[1],final[1]))bad=mode2_fail("M9d2 cannot publish mu: %s",strerror(errno));
         if(!bad&&a1_on)bad=a1_publish(&a1);
+        if(!bad&&a2_on)bad=a2_publish(&a2)!=0;
     }
     if(mode2_collective(bad))goto failure;
     if(rank==0){
         printf("M9d2 distributed elastic P/SV MODE=2 complete: %dx%d; %d ascending shots; chronological [time][receiver][vx,vy]; float64 native row-major images\n",NPROCX,NPROCY,NSHOTS);
-        for(k=0;k<size;k++){struct denise_elastic_psv_born_mpi_diagnostics *d=&all_diagnostics[k];printf("  rank %d FULL/replay/retained bytes: %lu / %lu / %lu; backend %s; payload/object/pointer/schedule/operand: %lu / %lu / %lu / %lu / %lu; local traces bytes %lu; forward/adjoint halo bytes/step %lu / %lu\n",k,(unsigned long)d->full_bytes,(unsigned long)d->replay_estimate,(unsigned long)d->retained_backend_bytes,d->replay.segmented?"SEGMENTED":"FULL",(unsigned long)d->replay.checkpoint_bytes,(unsigned long)d->replay.checkpoint_metadata_bytes,(unsigned long)d->replay.checkpoint_pointer_bytes,(unsigned long)d->replay.segment_schedule_bytes,(unsigned long)d->replay.segment_operand_bytes,(unsigned long)d->local_data_bytes,(unsigned long)d->forward_halo_bytes_per_step,(unsigned long)d->adjoint_halo_bytes_per_step);}
-        printf("  communicator FULL min/max/sum: %llu / %llu / %llu; replay min/max/sum: %llu / %llu / %llu\n",diagnostics.full_min,diagnostics.full_max,diagnostics.full_sum,diagnostics.replay_min,diagnostics.replay_max,diagnostics.replay_sum);
+        if(a2_on)a2_report(&a2,&lres);
+        else for(k=0;k<size;k++){struct denise_elastic_psv_born_mpi_diagnostics *d=&all_diagnostics[k];printf("  rank %d FULL/replay/retained bytes: %lu / %lu / %lu; backend %s; payload/object/pointer/schedule/operand: %lu / %lu / %lu / %lu / %lu; local traces bytes %lu; forward/adjoint halo bytes/step %lu / %lu\n",k,(unsigned long)d->full_bytes,(unsigned long)d->replay_estimate,(unsigned long)d->retained_backend_bytes,d->replay.segmented?"SEGMENTED":"FULL",(unsigned long)d->replay.checkpoint_bytes,(unsigned long)d->replay.checkpoint_metadata_bytes,(unsigned long)d->replay.checkpoint_pointer_bytes,(unsigned long)d->replay.segment_schedule_bytes,(unsigned long)d->replay.segment_operand_bytes,(unsigned long)d->local_data_bytes,(unsigned long)d->forward_halo_bytes_per_step,(unsigned long)d->adjoint_halo_bytes_per_step);}
+        if(!a2_on)printf("  communicator FULL min/max/sum: %llu / %llu / %llu; replay min/max/sum: %llu / %llu / %llu\n",diagnostics.full_min,diagnostics.full_max,diagnostics.full_sum,diagnostics.replay_min,diagnostics.replay_max,diagnostics.replay_sum);
         if(a1_on)a1_report(&a1);
     }
     bad=0;goto cleanup;
 failure:
     bad=-1;if(rank==0)for(k=0;k<2;k++){if(final[k][0])remove(final[k]);if(temp[k][0])remove(temp[k]);}
     if(rank==0&&a1_on)a1_remove(&a1);
+    if(rank==0&&a2_on)a2_remove(&a2);
 cleanup:
     a1_release(&a1);free(local_w);free(global_w);
+    a2_release(&a2);denise_elastic_psv_lsrtm_result_destroy(&lres);free(taper_global);free(taper_local);
+    free(iter_global[0]);free(iter_global[1]);free(class_global[0]);free(class_global[1]);
     denise_elastic_psv_migration_result_destroy(&result);
     for(k=0;k<3;k++){free(model[k]);free(global_model[k]);}
     for(k=0;k<2;k++)free(image[k]);

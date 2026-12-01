@@ -14,6 +14,8 @@ void check_mode_phys(){
         extern int MODE, PHYSICS, MYID, INVMAT1;
         extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
         extern float RTM_ILLUM_EPS;
+        extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
+        extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
 
         if (MYID==0){
 
@@ -21,6 +23,12 @@ void check_mode_phys(){
 		if(!((PHYSICS==1)&&(MODE==2))&&
 		   (RTM_ILLUM!=0||RTM_ILLUM_EPS!=0.0f||RTM_IMAGE_IMPEDANCE!=0||RTM_IMAGE_LAPLACE!=0)){
 			err(" A-1 records 150-153 (RTM_ILLUM, RTM_ILLUM_EPS, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE) must be 0 outside the M9 elastic P/SV migration (PHYSICS=1, MODE=2). ");
+		}
+		/* A-2 records 154-159 likewise. */
+		if(!((PHYSICS==1)&&(MODE==2))&&
+		   (LSRTM_ITER!=0||RTM_DATA_RESIDUAL!=0||LSRTM_PRECOND!=0||LSRTM_RECTAPER_RADIUS!=0.0f
+		    ||LSRTM_RECTAPER_FLOOR!=0.0f||LSRTM_PRECOND_EPS!=0.0f)){
+			err(" A-2 records 154-159 (LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND, LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS) must be 0 outside the M9 elastic P/SV migration (PHYSICS=1, MODE=2). ");
 		}
 
 		/* The historical PSV impedance parameterization has no defined
