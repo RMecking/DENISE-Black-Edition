@@ -27,6 +27,10 @@ int SH_EXACT_SEGMENTS = 0;
 /* PSV-P-2b optional record 136 (default = previous behaviour) */
 int OPT_BOUNDS = 0;
 int OPT_LS_FAIL_NEXT_STAGE = 0;   /* PSV-P-2c record 137 */
+/* SH-PRECOND-TOPO-01 optional records 138-145 (0 = off, previous behaviour) */
+int OPT_PRECOND_REC_TERM = 0, SWS_TAPER_GRAD_RECEIVERS = 0, SWS_TAPER_GRAD_TOPO = 0;
+float RECTAPER_RADIUS = 0.0f, RECTAPER_FLOOR = 0.0f, TOPOTAPER_LENGTH = 0.0f;
+float TOPOTAPER_EXP = 0.0f, TOPOTAPER_CLIP = 0.0f;
 /* A-1 records 150-153: M9 MODE=2 image conditioning, 0 = off */
 int RTM_ILLUM = 0, RTM_IMAGE_IMPEDANCE = 0, RTM_IMAGE_LAPLACE = 0;
 float RTM_ILLUM_EPS = 0.0f;

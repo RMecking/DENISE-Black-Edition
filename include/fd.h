@@ -1500,6 +1500,30 @@ int visco_sh_exact_mask_change_report(float **base[3], float **trial[3],
         float **mask, float **taper, int nx, int ny, int pos_x, int pos_y,
         int nyg, struct visco_sh_exact_mask_report *report);
 
+/* SH-PRECOND-TOPO-01 (docs/sh_precond_topo_01_contract.md): receiver-sum
+ * term (record 138), receiver taper (139-141), topography depth taper
+ * (141-143) and its depth gain (144-145) at the exact SH optimizer boundary. */
+int visco_sh_exact_build_receiver_sum_term(float **term, int nx, int ny,
+        int pos_x, int pos_y, int **recpos, int ntr);
+
+int visco_sh_exact_build_receiver_taper(float **taper, int nx, int ny,
+        int pos_x, int pos_y, float dh, int **recpos, int ntr, float radius,
+        float floor_value);
+
+int visco_sh_exact_build_topo_taper(float **taper, float **mask, int nx,
+        int ny, int pos_x, int pos_y, int nxg, float dh, float length,
+        float floor_value);
+
+int visco_sh_exact_taper_minimum(float **taper, float **other, int nx,
+        int ny);
+
+int visco_sh_exact_build_topo_gain(float **gain, float **mask, int nx,
+        int ny, int pos_x, int pos_y, int nxg, float dh, float length,
+        float exponent, float clip);
+
+int visco_sh_exact_apply_topo_gain(float **taper, float **gain, int nx,
+        int ny);
+
 /* SH-LBFGS-01 (docs/sh_lbfgs_01_contract.md): limited-memory BFGS direction
  * in class-scaled variables with H0 = gamma * diag(w * P). */
 #define VISCO_SH_EXACT_LBFGS_MAX_MEMORY 20

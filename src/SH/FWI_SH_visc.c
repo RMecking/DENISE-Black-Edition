@@ -158,6 +158,10 @@ extern float OPT_PRECOND_EPS, OPT_ALPHA_ADAPT_FACTOR;
 extern int OPT_LBFGS, OPT_LBFGS_M;
 extern int OPT_BOUNDS;              /* PSV-P-2b record 136 */
 extern int OPT_LS_FAIL_NEXT_STAGE;  /* PSV-P-2c record 137 */
+/* SH-PRECOND-TOPO-01 records 138-145 */
+extern int OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, SWS_TAPER_GRAD_TOPO;
+extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
+extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;   /* records 144-145 */
 extern float STF_LENGTH, EPS_STF;   /* SH-S3 */
 extern int QUELLART;
 extern char INV_MODELFILE[STRING_SIZE];
@@ -221,6 +225,11 @@ float **exact_taper=NULL;
 float **exact_mask_base[3], **exact_mask_trial[3];
 struct visco_sh_exact_mask_report exact_mask_report;
 int exact_mask_active=0;
+/* SH-PRECOND-TOPO-01: receiver taper (B) and topography taper (C). */
+float **exact_rec_taper=NULL, **exact_topo_taper=NULL, **exact_topo_gain=NULL;
+struct visco_sh_exact_mask_report exact_topo_report;
+double exact_rec_taper_share=-1.0, exact_topo_taper_share=-1.0;
+int exact_rterm_written=0;
 struct visco_sh_exact_trial_state_request exact_trial_state;
 struct visco_sh_exact_trial_objective_request exact_trial_objective;
 struct visco_sh_exact_line_search_request exact_line_search;
@@ -322,6 +331,47 @@ if(SWS_TAPER_GRAD_SOURCES==1){
             "Exact viscoelastic SH FWI: SRTRADIUS must be finite and >= DH.");
     exact_sh_require_collective_success(FILTSIZE<0,
             "Exact viscoelastic SH FWI: FILTSIZE must be >= 0.");
+}
+/* SH-PRECOND-TOPO-01 controls (records 138-145); parameters of a switch
+   that is off are not validated. */
+exact_sh_require_config_int("OPT_PRECOND_REC_TERM",OPT_PRECOND_REC_TERM,0,1,0);
+exact_sh_require_config_int("SWS_TAPER_GRAD_RECEIVERS",SWS_TAPER_GRAD_RECEIVERS,0,1,0);
+exact_sh_require_config_int("SWS_TAPER_GRAD_TOPO",SWS_TAPER_GRAD_TOPO,0,1,0);
+exact_sh_require_collective_success(
+        OPT_PRECOND_REC_TERM==1 && OPT_PRECOND!=2,
+        "Exact viscoelastic SH FWI: OPT_PRECOND_REC_TERM = 1 requires OPT_PRECOND = 2.");
+exact_sh_require_collective_success(
+        (OPT_PRECOND_REC_TERM==1 || SWS_TAPER_GRAD_RECEIVERS==1) && READREC!=1,
+        "Exact viscoelastic SH FWI: OPT_PRECOND_REC_TERM and SWS_TAPER_GRAD_RECEIVERS require one receiver file for all shots (READREC = 1).");
+exact_sh_require_collective_success(
+        (SWS_TAPER_GRAD_RECEIVERS==1 || SWS_TAPER_GRAD_TOPO==1) && OPT_STEP_SCALING==0,
+        "Exact viscoelastic SH FWI: SWS_TAPER_GRAD_RECEIVERS and SWS_TAPER_GRAD_TOPO require OPT_STEP_SCALING 1 or 2.");
+if(SWS_TAPER_GRAD_RECEIVERS==1){
+    exact_sh_require_collective_success(
+            !isfinite(RECTAPER_RADIUS) || RECTAPER_RADIUS<DH,
+            "Exact viscoelastic SH FWI: RECTAPER_RADIUS must be finite and >= DH.");
+}
+if(SWS_TAPER_GRAD_TOPO==1){
+    exact_sh_require_collective_success(
+            !isfinite(TOPOTAPER_LENGTH) || TOPOTAPER_LENGTH<DH,
+            "Exact viscoelastic SH FWI: TOPOTAPER_LENGTH must be finite and >= DH.");
+}
+exact_sh_require_collective_success(
+        TOPOTAPER_EXP!=0.0f && SWS_TAPER_GRAD_TOPO!=1,
+        "Exact viscoelastic SH FWI: TOPOTAPER_EXP != 0 requires SWS_TAPER_GRAD_TOPO = 1.");
+if(TOPOTAPER_EXP!=0.0f){
+    exact_sh_require_collective_success(
+            !isfinite(TOPOTAPER_EXP) || !(TOPOTAPER_EXP>0.0f),
+            "Exact viscoelastic SH FWI: TOPOTAPER_EXP must be finite and > 0 (0 = no depth gain).");
+    exact_sh_require_collective_success(
+            !isfinite(TOPOTAPER_CLIP) || !(TOPOTAPER_CLIP>=TOPOTAPER_LENGTH),
+            "Exact viscoelastic SH FWI: TOPOTAPER_CLIP must be finite and >= TOPOTAPER_LENGTH.");
+}
+if(SWS_TAPER_GRAD_RECEIVERS==1 || SWS_TAPER_GRAD_TOPO==1){
+    exact_sh_require_collective_success(
+            !isfinite(RECTAPER_FLOOR) || !(RECTAPER_FLOOR>0.0f) || !(RECTAPER_FLOOR<1.0f),
+            "Exact viscoelastic SH FWI: RECTAPER_FLOOR must be finite, > 0 and < 1.");
+    exact_mask_active=1;
 }
 exact_sh_require_collective_success(
         !isfinite(OPT_ALPHA_ADAPT_FACTOR) || OPT_ALPHA_ADAPT_FACTOR<1.0f,
@@ -647,10 +697,21 @@ if(OPT_PRECOND!=0){
     exact_work_q = matrix(1,NY,1,NX);
     if(OPT_PRECOND==2){
         exact_receiver_term = matrix(1,NY,1,NX);
+        if(OPT_PRECOND_REC_TERM==1){
+            /* SH-PRECOND-TOPO-01 A: sum over the receivers (exact-PSV form). */
+            exact_sh_require_collective_success(
+                    visco_sh_exact_build_receiver_sum_term(exact_receiver_term,NX,NY,
+                            POS[1],POS[2],acq.recpos,ntr_glob),
+                    "Exact SH receiver-sum term construction failed.");
+            if(MYID==0){
+                printf("Exact SH receiver term: OPT_PRECOND_REC_TERM 1 receivers %d\n",ntr_glob);
+            }
+        } else {
         exact_sh_require_collective_success(
                 visco_sh_exact_build_receiver_line_term(exact_receiver_term,NX,NY,
                         POS[1],POS[2],exact_receiver_x_min,exact_receiver_x_max),
                 "Exact SH receiver-line term construction failed.");
+        }
     }
 }
 
@@ -703,6 +764,33 @@ if(SWS_TAPER_FILE==1){
              "rejected: %s (status %d).",TFILE,TFILE,exact_mask_reason,exact_mask_status_all);
     exact_sh_require_collective_success(exact_mask_status_all,exact_mask_message);
 }
+if(SWS_TAPER_GRAD_TOPO==1){
+    /* SH-PRECOND-TOPO-01 C: depth taper below the first free cell of each
+       column of the mask after CPML and file mask (before the source taper). */
+    exact_topo_taper = matrix(1,NY,1,NX);
+    exact_sh_require_collective_success(
+            visco_sh_exact_build_topo_taper(exact_topo_taper,exact_update_mask,NX,NY,
+                    POS[1],POS[2],NXG,DH,TOPOTAPER_LENGTH,RECTAPER_FLOOR),
+            "Exact SH topography-taper construction failed.");
+    if(TOPOTAPER_EXP!=0.0f){
+        /* C depth gain G, clipped at TOPOTAPER_CLIP; factor of the metric. */
+        exact_topo_gain = matrix(1,NY,1,NX);
+        exact_sh_require_collective_success(
+                visco_sh_exact_build_topo_gain(exact_topo_gain,exact_update_mask,NX,NY,
+                        POS[1],POS[2],NXG,DH,TOPOTAPER_LENGTH,TOPOTAPER_EXP,TOPOTAPER_CLIP),
+                "Exact SH topography-gain construction failed.");
+    }
+}
+if(SWS_TAPER_GRAD_RECEIVERS==1){
+    /* SH-PRECOND-TOPO-01 B: taper around every receiver (floor > 0). */
+    exact_sh_require_collective_success(!exact_receiver_extent_valid,
+            "Exact viscoelastic SH FWI: SWS_TAPER_GRAD_RECEIVERS = 1 needs receivers.");
+    exact_rec_taper = matrix(1,NY,1,NX);
+    exact_sh_require_collective_success(
+            visco_sh_exact_build_receiver_taper(exact_rec_taper,NX,NY,POS[1],POS[2],
+                    DH,acq.recpos,ntr_glob,RECTAPER_RADIUS,RECTAPER_FLOOR),
+            "Exact SH receiver-taper construction failed.");
+}
 if(SWS_TAPER_GRAD_SOURCES==1){
     /* SH-MASK: source taper T (SRTSHAPE 3); cells with T = 0 are fixed. */
     exact_taper = matrix(1,NY,1,NX);
@@ -716,6 +804,33 @@ if(SWS_TAPER_GRAD_SOURCES==1){
         exact_work_rho = matrix(1,NY,1,NX);
         exact_work_q = matrix(1,NY,1,NX);
     }
+}
+if(exact_rec_taper!=NULL || exact_topo_taper!=NULL){
+    /* SH-PRECOND-TOPO-01: total taper T = min(source, receiver, topography);
+       without the source taper the source factor is 1. */
+    if(exact_taper==NULL){
+        exact_taper = matrix(1,NY,1,NX);
+        for(exact_j=1;exact_j<=NY;exact_j++){
+            for(exact_i=1;exact_i<=NX;exact_i++) exact_taper[exact_j][exact_i]=1.0f;
+        }
+        if(OPT_PRECOND==0){
+            exact_work_primary = matrix(1,NY,1,NX);
+            exact_work_rho = matrix(1,NY,1,NX);
+            exact_work_q = matrix(1,NY,1,NX);
+        }
+    }
+    if(exact_rec_taper!=NULL)
+        exact_sh_require_collective_success(
+                visco_sh_exact_taper_minimum(exact_taper,exact_rec_taper,NX,NY),
+                "Exact SH receiver-taper combination failed.");
+    if(exact_topo_taper!=NULL)
+        exact_sh_require_collective_success(
+                visco_sh_exact_taper_minimum(exact_taper,exact_topo_taper,NX,NY),
+                "Exact SH topography-taper combination failed.");
+    if(exact_topo_gain!=NULL)
+        exact_sh_require_collective_success(
+                visco_sh_exact_apply_topo_gain(exact_taper,exact_topo_gain,NX,NY),
+                "Exact SH topography-gain product failed.");
 }
 if(exact_mask_active){
     double exact_free_local=0.0, exact_free_global=0.0;
@@ -735,6 +850,13 @@ if(exact_mask_active){
                "SRTSHAPE %d SRTRADIUS %e FILTSIZE %d free_cells %.0f of %d\n",SWS_TAPER_FILE,
                SWS_TAPER_FILE ? TFILE : "-",SWS_TAPER_GRAD_SOURCES,SRTSHAPE,
                (double)SRTRADIUS,FILTSIZE,exact_free_global,NXG*NYG);
+        if(exact_rec_taper!=NULL || exact_topo_taper!=NULL)
+            printf("Exact SH receiver/topography taper: SWS_TAPER_GRAD_RECEIVERS %d "
+                   "RECTAPER_RADIUS %e SWS_TAPER_GRAD_TOPO %d TOPOTAPER_LENGTH %e "
+                   "RECTAPER_FLOOR %e TOPOTAPER_EXP %e TOPOTAPER_CLIP %e\n",
+                   SWS_TAPER_GRAD_RECEIVERS,(double)RECTAPER_RADIUS,
+                   SWS_TAPER_GRAD_TOPO,(double)TOPOTAPER_LENGTH,(double)RECTAPER_FLOOR,
+                   (double)TOPOTAPER_EXP,(double)TOPOTAPER_CLIP);
     }
 }
 
@@ -1267,6 +1389,11 @@ if(OPT_DIAG_OUT==1){
         if(exact_taper!=NULL)
             exact_sh_write_diag_field(exact_taper,"taper",nstage,iter);
     }
+    if(OPT_PRECOND_REC_TERM==1 && !exact_rterm_written){
+        /* SH-PRECOND-TOPO-01 A: the receiver-sum term, once. */
+        exact_sh_write_diag_field(exact_receiver_term,"rterm",nstage,iter);
+        exact_rterm_written=1;
+    }
 }
 
 opteps_vs=0.0;
@@ -1356,6 +1483,33 @@ if(exact_mask_active){
                exact_mask_report.fixed_change_max,exact_mask_report.taper_share,
                exact_mask_report.max_change,(double)exact_mask_report.max_i*DH,
                (double)exact_mask_report.max_j*DH);
+    }
+    if(exact_rec_taper!=NULL || exact_topo_taper!=NULL){
+        /* SH-PRECOND-TOPO-01: change share on cells with T_rec < 1 and with
+           T_topo < 1 (-1 for a switch that is off). */
+        exact_rec_taper_share=-1.0;
+        exact_topo_taper_share=-1.0;
+        if(exact_rec_taper!=NULL){
+            exact_sh_require_collective_success(
+                    visco_sh_exact_mask_change_report(exact_mask_base,exact_mask_trial,
+                            exact_update_mask,exact_rec_taper,NX,NY,POS[1],POS[2],NYG,
+                            &exact_topo_report),
+                    "Exact SH receiver-taper report failed.");
+            exact_rec_taper_share=exact_topo_report.taper_share;
+        }
+        if(exact_topo_taper!=NULL){
+            exact_sh_require_collective_success(
+                    visco_sh_exact_mask_change_report(exact_mask_base,exact_mask_trial,
+                            exact_update_mask,exact_topo_taper,NX,NY,POS[1],POS[2],NYG,
+                            &exact_topo_report),
+                    "Exact SH topography-taper report failed.");
+            exact_topo_taper_share=exact_topo_report.taper_share;
+        }
+        if(MYID==0){
+            printf("Exact SH receiver/topography taper: stage %d iteration %d "
+                   "rec_taper_share %e topo_taper_share %e\n",nstage,iter,
+                   exact_rec_taper_share,exact_topo_taper_share);
+        }
     }
 }
 
@@ -1488,6 +1642,9 @@ free_matrix(exact_step_rho,1,NY,1,NX);
 free_matrix(exact_step_q,1,NY,1,NX);
 if(exact_update_mask!=NULL) free_matrix(exact_update_mask,1,NY,1,NX);
 if(exact_taper!=NULL) free_matrix(exact_taper,1,NY,1,NX);
+if(exact_rec_taper!=NULL) free_matrix(exact_rec_taper,1,NY,1,NX);
+if(exact_topo_taper!=NULL) free_matrix(exact_topo_taper,1,NY,1,NX);
+if(exact_topo_gain!=NULL) free_matrix(exact_topo_gain,1,NY,1,NX);
 if(exact_energy!=NULL) free_matrix(exact_energy,1,NY,1,NX);
 if(exact_precond!=NULL) free_matrix(exact_precond,1,NY,1,NX);
 if(exact_receiver_term!=NULL) free_matrix(exact_receiver_term,1,NY,1,NX);
