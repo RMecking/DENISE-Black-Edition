@@ -44,6 +44,7 @@ def _case(directory, model, mode, observed=None):
     _explosive(directory)
 
 
+@pytest.mark.optional_prerequisite   # needs a CUDA toolchain and GPU (absent in Hosted CI)
 def test_cpu_and_cuda_are_byte_identical_with_free_surface(
         tmp_path, repository_root, denise_binary, cuda_denise_binary, mpiexec, monkeypatch):
     config = g.Config()
