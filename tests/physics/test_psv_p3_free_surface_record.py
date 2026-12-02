@@ -34,6 +34,11 @@ def test_record_170_selects_and_names_the_surface(tmp_path, repository_root, den
     assert old.returncode == 0 and new.returncode == 0
     assert "Free surface (FREE_SURF=1): historical routine" in old.stdout_path.read_text()
     assert "Free surface (FREE_SURF=1): exact visco-PSV surface" in new.stdout_path.read_text()
+    # grid rule (owner decision 4): this coarse case has 0.87*Vs_min/(2/TS*DH)
+    # = 1348.5/(26*10) = 5.2 < 15 points; warning only with the exact surface
+    warning = "WARNING (exact visco PSV free surface): 5.2 grid points per Rayleigh wavelength"
+    assert warning in new.stdout_path.read_text()
+    assert "WARNING (exact visco PSV free surface)" not in old.stdout_path.read_text()
     old_x = (tmp_path / "historical" / "su" / "synthetic_x.su.shot1").read_bytes()
     new_x = (tmp_path / "exact" / "su" / "synthetic_x.su.shot1").read_bytes()
     assert old_x != new_x

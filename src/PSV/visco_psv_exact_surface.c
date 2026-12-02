@@ -71,12 +71,13 @@ static void corrected_x_operands(int j, int i, float **vx, float **vy,
                + hc[2] * (vx[j][i + 1] - vx[j][i - 2])) * dhi;
     float vyx = (hc[1] * (vy[j][i + 1] - vy[j][i])
                + hc[2] * (vy[j][i + 2] - vy[j][i - 1])) * dhi;
-    float psi_xx = psi_vxx[j][i], psi_yx = psi_vyx[j][i];
+    /* The x-CPML memories are 2*FW wide: read them only inside a branch. */
+    float psi_xx, psi_yx;
     int h1;
     if ((!BOUNDARY) && (POS[1] == 0) && (i <= FW)) {
-        psi_xx = b_x[i] * psi_xx + a_x[i] * vxx;
+        psi_xx = b_x[i] * psi_vxx[j][i] + a_x[i] * vxx;
         vxx = vxx / K_x[i] + psi_xx;
-        psi_yx = b_x_half[i] * psi_yx + a_x_half[i] * vyx;
+        psi_yx = b_x_half[i] * psi_vyx[j][i] + a_x_half[i] * vyx;
         vyx = vyx / K_x_half[i] + psi_yx;
     }
     if ((!BOUNDARY) && (POS[1] == NPROCX - 1) && (i >= NX - FW + 1)) {
