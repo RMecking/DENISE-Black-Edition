@@ -135,10 +135,11 @@ With 154 = N > 0, besides the raw pair and the A-1 products (built from
 files are written as temporaries and published together after every write
 succeeded; failures remove them.
 
-The program revision is the git commit of the source tree at build time
-(`src/denise_revision.c`; `-dirty` with uncommitted changes). A build without
-git metadata, for example from `git archive`, reports `unknown` unless it is
-built with `make DENISE_REVISION=<commit>`.
+The program revision is `unknown` unless the build sets it with
+`make DENISE_REVISION=<commit>` (`src/denise_revision.c`). The build never
+queries git, so the same source gives the same binary on every build path and
+a documentation-only commit does not change it. Evidence runs set the value
+and record the binary hash next to the results.
 
 ## Verification
 

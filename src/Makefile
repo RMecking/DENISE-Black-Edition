@@ -366,13 +366,11 @@ snapmerge:	$(SNAPMERGE_OBJ)
 denise:		$(DENISE_OBJ)
 	$(CC) $(SFLAGS) $(DENISE_OBJ) -o $(EXEC)/denise $(LFLAGS)
 
-# Program state for result files: the stamp is rewritten only when the
-# revision changes, so an unchanged tree does not force a relink.
-# Only the repository whose top level is this source tree counts; a copy
-# placed inside some other repository reports "unknown".
-DENISE_REVISION ?= $(shell top=$$(git -C .. rev-parse --show-toplevel 2>/dev/null); \
-	if [ -n "$$top" ] && [ "$$(cd "$$top" && pwd -P)" = "$$(cd .. && pwd -P)" ]; then \
-	git -C .. describe --always --dirty --abbrev=40 2>/dev/null || echo unknown; else echo unknown; fi)
+# Program state for result files. The default is fixed, so the same source
+# gives the same binary on every build path and a docs-only commit does not
+# change it; evidence runs pass make DENISE_REVISION=<commit> and record the
+# binary hash. The stamp is rewritten only when the value changes.
+DENISE_REVISION ?= unknown
 .PHONY: denise_revision_force
 denise_revision_force:
 .denise_revision: denise_revision_force
