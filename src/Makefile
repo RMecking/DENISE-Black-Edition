@@ -366,6 +366,20 @@ snapmerge:	$(SNAPMERGE_OBJ)
 denise:		$(DENISE_OBJ)
 	$(CC) $(SFLAGS) $(DENISE_OBJ) -o $(EXEC)/denise $(LFLAGS)
 
+# Program state for result files: the stamp is rewritten only when the
+# revision changes, so an unchanged tree does not force a relink.
+# Only the repository whose top level is this source tree counts; a copy
+# placed inside some other repository reports "unknown".
+DENISE_REVISION ?= $(shell top=$$(git -C .. rev-parse --show-toplevel 2>/dev/null); \
+	if [ -n "$$top" ] && [ "$$(cd "$$top" && pwd -P)" = "$$(cd .. && pwd -P)" ]; then \
+	git -C .. describe --always --dirty --abbrev=40 2>/dev/null || echo unknown; else echo unknown; fi)
+.PHONY: denise_revision_force
+denise_revision_force:
+.denise_revision: denise_revision_force
+	@echo '$(DENISE_REVISION)' | cmp -s - $@ || echo '$(DENISE_REVISION)' > $@
+denise_revision.o: denise_revision.c ../include/denise_revision.h .denise_revision
+	$(CC) $(CFLAGS) -DDENISE_REVISION='"$(DENISE_REVISION)"' -c $< $(IFLAGS)
+
 .PHONY: cuda_foundation cuda_psv_fd4_l1 denise_cuda cuda_psv_forward cuda_clean
 
 cuda_foundation: $(CUDA_FOUNDATION_BIN)

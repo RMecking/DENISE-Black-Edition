@@ -7,6 +7,7 @@
 #include "denise_elastic_psv_image_conditioning.h"
 #include "denise_elastic_psv_lsrtm.h"
 #include "denise_elastic_psv_lsrtm_mpi.h"
+#include "denise_revision.h"
 #ifdef DENISE_ENABLE_CUDA_M9_MODE2
 #include "denise_cuda_m9_lsrtm.h"
 #endif
@@ -676,6 +677,7 @@ static int a2_write_temps(const struct a2_outputs *o, const struct denise_elasti
     text = fopen(o->temp_path[o->count - 1], "w");
     if (!text) return mode2_fail("A-2 cannot create %s: %s", o->temp_path[o->count - 1], strerror(errno));
     fprintf(text, "# A-2 LSRTM (CGLS), docs/abb_a2_lsrtm.md\n");
+    fprintf(text, "# program revision %s\n", denise_revision());
     fprintf(text, "# LSRTM_ITER %d RTM_DATA_RESIDUAL %d LSRTM_PRECOND %d LSRTM_PRECOND_EPS %.9g\n",
             LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND, (double)LSRTM_PRECOND_EPS);
     fprintf(text, "# LSRTM_RECTAPER_RADIUS %.9g LSRTM_RECTAPER_FLOOR %.9g\n",

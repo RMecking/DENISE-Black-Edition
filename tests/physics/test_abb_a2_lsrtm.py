@@ -325,6 +325,56 @@ def test_topmute_operator_dot_product_and_solver(lib):
     assert abs(lhs - rhs) / max(abs(lhs), abs(rhs)) <= JT_BOUND
 
 
+def test_solver_matches_numpy_cgls_with_mute_taper_and_residual(lib):
+    """Iterates, misfits and true residual against CGLS written from the definition
+    (FP64 on the unchanged J/J^T API): min 1/2 ||W (J M y - (d - F))||^2, dm = M y."""
+    exp = experiment()
+    rng = np.random.default_rng(162)
+    ops = [m9b1.Operator(lib, exp, s) for s in range(len(exp.sources))]
+    background = [op.prepare() for op in ops]
+    dm_true = 0.3 * lambda_reflector(exp)
+    data = []
+    for op, f in zip(ops, background):
+        born = op.j(lambda_reflector(exp), dm_true.astype(np.float32))
+        noise = 0.05 * np.std(born) * rng.standard_normal(born.shape)
+        data.append((f.astype(np.float64) + born + noise).astype(np.float32))
+    ri = [i - 1 for i, _ in exp.receivers]; rj = [j - 1 for _, j in exp.receivers]
+    taper = ref_taper(exp.nx, exp.ny, exp.dh, ri, rj, 2.5 * exp.dh, 0.0)
+    n = 4
+    got = run(lib, exp, data, iterations=n, residual=1, precondition=1, taper=taper, common=1, mute=MUTE)
+    assert got['done'] == n and got['stopped'] == 0
+    m = taper / np.sqrt(got['w'] + 0.1 * np.median(got['w']))
+    w = [ref_mute_weights(f, exp.nt, exp.dt, *MUTE[1:]) for f in background]
+    b = [d - f for d, f in zip(data, background)]                       # FP32 subtraction, as d_refl
+    wd = lambda x, s: x.astype(np.float64) * w[s][:, :, None]
+    def a(p):                                                           # W J M p
+        return [wd(op.j((m * p[0]).astype(np.float32), (m * p[1]).astype(np.float32)), s) for s, op in enumerate(ops)]
+    def at(r):                                                          # M J^T W r
+        g = np.zeros((2, exp.ny, exp.nx))
+        for s, op in enumerate(ops):
+            gl, gm = op.jt(wd(r[s], s).astype(np.float32)); g[0] += gl; g[1] += gm
+        return m * g
+    dot = lambda u, v: float(sum(np.sum(x * y) for x, y in zip(u, v)))
+    r = [wd(x, s) for s, x in enumerate(b)]
+    y = np.zeros((2, exp.ny, exp.nx)); sv = at(r); p = sv.copy(); gamma = float(np.sum(sv * sv))
+    misfit, iterates = [0.5 * dot(r, r)], []
+    for _ in range(n):
+        q = a(p); alpha = gamma / dot(q, q)
+        y = y + alpha * p; r = [ri_ - alpha * qi for ri_, qi in zip(r, q)]
+        sv = at(r); g_new = float(np.sum(sv * sv)); p = sv + (g_new / gamma) * p; gamma = g_new
+        misfit.append(0.5 * dot(r, r)); iterates.append(m * y)
+    fit = a(y)
+    true = 0.5 * sum(float(np.sum((wd(x, s) - f) ** 2)) for s, (x, f) in enumerate(zip(b, fit)))
+    for op in ops:
+        op.close()
+    np.testing.assert_allclose(got['misfit'], misfit, rtol=1e-6, atol=0)
+    assert abs(got['true_misfit'] - true) <= 1e-6 * true
+    for k in range(n):
+        for name, c in (('it_l', 0), ('it_m', 1)):
+            ref = iterates[k][c]
+            assert np.linalg.norm(got[name][k] - ref) <= 1e-6 * np.linalg.norm(ref), (k, name)
+
+
 def test_invalid_options_fail(lib):
     exp = experiment()
     data = born_data(lib, exp, lambda_reflector(exp), np.zeros_like(exp.mu))

@@ -130,10 +130,15 @@ all ten records 0 or absent the program takes the unchanged A-1 path.
 With 154 = N > 0, besides the raw pair and the A-1 products (built from
 `J^T d_refl`): `lsrtm_lambda.bin`, `lsrtm_mu.bin` (final image),
 `lsrtm_lambda.iter_k.bin`, `lsrtm_mu.iter_k.bin` (k = 1..N), all FP64 row-major
-`[y][x]`, and `lsrtm_misfit.txt` with the records, W min/median/max and eps,
+`[y][x]`, and `lsrtm_misfit.txt` with the program revision, the records, W min/median/max and eps,
 `1/2 ||r_k||^2` and the adjointness per iteration and the true residual. All
 files are written as temporaries and published together after every write
 succeeded; failures remove them.
+
+The program revision is the git commit of the source tree at build time
+(`src/denise_revision.c`; `-dirty` with uncommitted changes). A build without
+git metadata, for example from `git archive`, reports `unknown` unless it is
+built with `make DENISE_REVISION=<commit>`.
 
 ## Verification
 
@@ -144,7 +149,8 @@ to the A-1 compensated image; class maps byte-identical to the definition on
 `copy_strain`; dot product of `J M` against `M J^T` with taper and residual
 (frozen J^T bound 6e-5) and the driver's own adjointness monitor, also with
 the top mute against W from its definition; the mute raw image against
-`J^T(W^2 (d - F))`; an
+`J^T(W^2 (d - F))`; iterates, residuals and true residual against a NumPy
+CGLS written from the definition (mute, taper, d - F; 1e-6); an
 inverse-crime solver test (monotone residual, >= 99 % reduction, model error
 decreasing); taper and fluid lock cells; MODE=2 byte-identical to the
 library, invalid records, rejection outside MODE=2, MPI against serial and
