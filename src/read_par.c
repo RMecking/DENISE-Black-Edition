@@ -97,9 +97,12 @@ extern float STF_LENGTH;
 extern int SH_EXACT_SEGMENTS;
 extern int OPT_BOUNDS;
 extern int OPT_LS_FAIL_NEXT_STAGE;
-extern int FREE_SURF_EXACT;
+extern int OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, SWS_TAPER_GRAD_TOPO;
+extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
+extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
 extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
 extern float RTM_ILLUM_EPS;
+extern int FREE_SURF_EXACT;
 
 /* definition of local variables */
 char s[120];
@@ -545,9 +548,34 @@ int  c=0, lineno=0, l;
 	 case 137 :
 	   fscanf(fp_in,"%s =%i",s,&OPT_LS_FAIL_NEXT_STAGE);
 	    break;
-	 /* A-1: optional, read in order; 0 if absent. Records 138-149 belong
-	  * to other packages and are skipped here (default branch), so a file
-	  * needs placeholder lines up to 149 before these records apply. */
+	 /* SH-PRECOND-TOPO-01: optional, read in order; 0 if absent */
+	 case 138 :
+	   fscanf(fp_in,"%s =%i",s,&OPT_PRECOND_REC_TERM);
+	    break;
+	 case 139 :
+	   fscanf(fp_in,"%s =%i",s,&SWS_TAPER_GRAD_RECEIVERS);
+	    break;
+	 case 140 :
+	   fscanf(fp_in,"%s =%f",s,&RECTAPER_RADIUS);
+	    break;
+	 case 141 :
+	   fscanf(fp_in,"%s =%f",s,&RECTAPER_FLOOR);
+	    break;
+	 case 142 :
+	   fscanf(fp_in,"%s =%i",s,&SWS_TAPER_GRAD_TOPO);
+	    break;
+	 case 143 :
+	   fscanf(fp_in,"%s =%f",s,&TOPOTAPER_LENGTH);
+	    break;
+	 case 144 :
+	   fscanf(fp_in,"%s =%f",s,&TOPOTAPER_EXP);
+	    break;
+	 case 145 :
+	   fscanf(fp_in,"%s =%f",s,&TOPOTAPER_CLIP);
+	    break;
+	 /* A-1: optional, read in order; 0 if absent. Records 138-145 are read
+	  * above (SH-PRECOND-TOPO-01) and 146-149 are skipped (default branch),
+	  * so a file needs lines up to 149 before these records apply. */
 	 case 150 :
 	   fscanf(fp_in,"%s =%i",s,&RTM_ILLUM);
 	    break;
@@ -560,8 +588,8 @@ int  c=0, lineno=0, l;
 	 case 153 :
 	   fscanf(fp_in,"%s =%i",s,&RTM_IMAGE_LAPLACE);
 	    break;
-	 /* PSV-P-3: optional, 0 if absent.  Records 154-169 belong to other
-	  * packages; a file needs placeholder lines up to 169 before it. */
+	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 154-169 are
+	  * skipped here (other packages), so a file needs lines up to 169. */
 	 case 170 :
 	   fscanf(fp_in,"%s =%i",s,&FREE_SURF_EXACT);
 	    break;

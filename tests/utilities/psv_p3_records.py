@@ -2,8 +2,8 @@
 
 read_par.c reads optional records by line number (non-comment lines) and
 skips unknown numbers, so a deck that sets record 170 (FREE_SURF_EXACT)
-needs every line from 116 on.  Known records get the program defaults,
-records of other packages get placeholder lines.
+needs every line from 116 on.  Known records (including SH 138-145 and
+A-1 150-153) get the program defaults; 146-149 and 154-169 get placeholders.
 """
 
 from __future__ import annotations
@@ -19,6 +19,10 @@ KNOWN = {
     131: ("OPT_ALPHA_ADAPT_FACTOR", 2.0), 132: ("OPT_LBFGS", 0), 133: ("OPT_LBFGS_M", 5),
     134: ("STF_LENGTH", -1.0), 135: ("SH_EXACT_SEGMENTS", 0), 136: ("OPT_BOUNDS", 0),
     137: ("OPT_LS_FAIL_NEXT_STAGE", 0),
+    138: ("OPT_PRECOND_REC_TERM", 0), 139: ("SWS_TAPER_GRAD_RECEIVERS", 0),
+    140: ("RECTAPER_RADIUS", 0.0), 141: ("RECTAPER_FLOOR", 0.0),
+    142: ("SWS_TAPER_GRAD_TOPO", 0), 143: ("TOPOTAPER_LENGTH", 0.0),
+    144: ("TOPOTAPER_EXP", 0.0), 145: ("TOPOTAPER_CLIP", 0.0),
     150: ("RTM_ILLUM", 0), 151: ("RTM_ILLUM_EPS", 0.0), 152: ("RTM_IMAGE_IMPEDANCE", 0),
     153: ("RTM_IMAGE_LAPLACE", 0),
     170: ("FREE_SURF_EXACT", 0),
