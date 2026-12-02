@@ -17,6 +17,9 @@ extern float OPT_PRECOND_EPS, DH, EPS_SCALE, OPT_ALPHA_ADAPT_FACTOR;
 extern int SWS_TAPER_GRAD_VERT, SWS_TAPER_GRAD_HOR, SWS_TAPER_GRAD_SOURCES;
 extern int SWS_TAPER_CIRCULAR_PER_SHOT, SWS_TAPER_FILE, SRTSHAPE, FILTSIZE;
 extern float SRTRADIUS;
+extern int OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, SWS_TAPER_GRAD_TOPO;
+extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
+extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
 extern float VPLOWERLIM, VPUPPERLIM, VSLOWERLIM, VSUPPERLIM;
 extern char JACOBIAN[STRING_SIZE];
 extern MPI_Comm SHOT_COMM;
@@ -58,6 +61,12 @@ void visco_psv_exact_direction_check_config(void){
         err(" Exact visco PSV FWI: OPT_ALPHA_ADAPT must be 0 or 1. ");
     if(OPT_LS_FAIL_NEXT_STAGE!=0 && OPT_LS_FAIL_NEXT_STAGE!=1)
         err(" Exact visco PSV FWI: OPT_LS_FAIL_NEXT_STAGE must be 0 or 1. ");
+    /* SH-PRECOND-TOPO-01: records 138-145 exist only on the exact SH path. */
+    if(OPT_PRECOND_REC_TERM!=0 || SWS_TAPER_GRAD_RECEIVERS!=0 ||
+       SWS_TAPER_GRAD_TOPO!=0 || RECTAPER_RADIUS!=0.0f ||
+       RECTAPER_FLOOR!=0.0f || TOPOTAPER_LENGTH!=0.0f ||
+       TOPOTAPER_EXP!=0.0f || TOPOTAPER_CLIP!=0.0f)
+        err(" Exact visco PSV FWI: records 138-145 (OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, RECTAPER_RADIUS, RECTAPER_FLOOR, SWS_TAPER_GRAD_TOPO, TOPOTAPER_LENGTH, TOPOTAPER_EXP, TOPOTAPER_CLIP) must be 0; they exist only on the exact visco-SH FWI path. ");
     if((OPT_PRECOND!=0 || OPT_LBFGS!=0 || P2_TAPER || OPT_DIAG_OUT!=0 ||
         OPT_BOUNDS!=0) && !visco_psv_exact_direction_enabled())
         err(" Exact visco PSV FWI: OPT_PRECOND, OPT_LBFGS, SWS_TAPER_CIRCULAR_PER_SHOT, OPT_DIAG_OUT and OPT_BOUNDS require OPT_STEP_SCALING = 2 or 3. ");
@@ -96,10 +105,12 @@ void visco_psv_exact_direction_check_config(void){
         err(" Exact visco PSV FWI: OPT_PRECOND = 2 requires one receiver file for all shots (READREC != 2). ");
 }
 
-/* Update mask M: 0.0f inside the FW CPML cells of all four sides. */
+/* Update mask M: 0.0f inside the FW CPML cells.  With a free surface
+ * (PSV-P-3) the top FW rows are model cells, not CPML, and stay free. */
 static float p2_mask(int j,int i){
+    extern int FREE_SURF;
     int gi=i+POS[1]*NX, gj=j+POS[2]*NY;
-    return (gi<=FW || gi>NXG-FW || gj<=FW || gj>NYG-FW)?0.0f:1.0f;
+    return (gi<=FW || gi>NXG-FW || (!FREE_SURF && gj<=FW) || gj>NYG-FW)?0.0f:1.0f;
 }
 
 static void p2_write_field(const char *kind,const char *class_name,

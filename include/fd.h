@@ -661,6 +661,18 @@ void assemble_gradPSV_exact(struct fwiPSV *fwiPSV, struct matPSV *matPSV,
                             MPI_Request *req_send, MPI_Request *req_rec);
 
 int visco_psv_exact_supported(void);
+int visco_psv_exact_free_surface(void);
+float visco_psv_exact_surface_weight(int r);
+float visco_psv_exact_surface_ey(float ex, float q_old, float f, float g,
+                                 float d, float e, float b, float c);
+void visco_psv_exact_surface_ghosts(float **vx, float **vy, float ***q,
+        float **f, float **g, float ***d, float ***e, float *bjm, float *cjm,
+        float **psi_vxx, float **psi_vyx, float *K_x, float *a_x, float *b_x,
+        float *K_x_half, float *a_x_half, float *b_x_half, float *hc);
+void visco_psv_exact_surface_stress(float **syy, float **sxy);
+void visco_psv_exact_surface_check_sources(float **srcpos_loc, int nsrc_loc);
+void visco_psv_exact_surface_grid_check(float **vs);
+void visco_psv_surface_log(int exact);
 int visco_psv_exact_enabled(void);
 void visco_psv_exact_begin(void);
 void visco_psv_exact_forward_boundary(struct wavePSV *wave,
@@ -1499,6 +1511,30 @@ int visco_sh_exact_apply_taper_metric(float **metric, float **taper, int nx,
 int visco_sh_exact_mask_change_report(float **base[3], float **trial[3],
         float **mask, float **taper, int nx, int ny, int pos_x, int pos_y,
         int nyg, struct visco_sh_exact_mask_report *report);
+
+/* SH-PRECOND-TOPO-01 (docs/sh_precond_topo_01_contract.md): receiver-sum
+ * term (record 138), receiver taper (139-141), topography depth taper
+ * (141-143) and its depth gain (144-145) at the exact SH optimizer boundary. */
+int visco_sh_exact_build_receiver_sum_term(float **term, int nx, int ny,
+        int pos_x, int pos_y, int **recpos, int ntr);
+
+int visco_sh_exact_build_receiver_taper(float **taper, int nx, int ny,
+        int pos_x, int pos_y, float dh, int **recpos, int ntr, float radius,
+        float floor_value);
+
+int visco_sh_exact_build_topo_taper(float **taper, float **mask, int nx,
+        int ny, int pos_x, int pos_y, int nxg, float dh, float length,
+        float floor_value);
+
+int visco_sh_exact_taper_minimum(float **taper, float **other, int nx,
+        int ny);
+
+int visco_sh_exact_build_topo_gain(float **gain, float **mask, int nx,
+        int ny, int pos_x, int pos_y, int nxg, float dh, float length,
+        float exponent, float clip);
+
+int visco_sh_exact_apply_topo_gain(float **taper, float **gain, int nx,
+        int ny);
 
 /* SH-LBFGS-01 (docs/sh_lbfgs_01_contract.md): limited-memory BFGS direction
  * in class-scaled variables with H0 = gamma * diag(w * P). */

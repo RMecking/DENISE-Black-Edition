@@ -134,6 +134,7 @@ DENISE += alloc_fwiPSV.c \
 	  elastic_psv_lsrtm_mpi.c \
 	  visco_psv_checkpoint.c \
 	  visco_psv_exact_gradient.c \
+	  visco_psv_exact_surface.c \
 	  visco_psv_exact_fwi.c \
 	  visco_psv_exact_direction.c \
 	  visco_psv_exact_lbfgs.c \
@@ -295,6 +296,7 @@ DENISE += alloc_fwiSH.c \
 	  visco_sh_exact_step_scaling.c \
 	  visco_sh_exact_precond.c \
 	  visco_sh_exact_update_mask.c \
+	  visco_sh_exact_precond_topo.c \
 	  visco_sh_exact_lbfgs.c \
 	  visco_sh_exact_data_operators.c \
 	  visco_sh_exact_stf.c \

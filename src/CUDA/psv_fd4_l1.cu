@@ -30,6 +30,7 @@ struct adjoint_fields {
     double *psxx, *psxyx, *pvxx, *pvyx;
     double *psxyy, *psyy, *pvxy, *pvyy;
     double *wxx, *wyx, *wxy, *wyy;
+    double *sexx, *seyx, *saq;   /* PSV-P-3 surface scratch (FREE_SURF=1) */
 };
 
 struct native_gradient_fields {
@@ -110,9 +111,10 @@ int validate_config(const denise_cuda_psv_fd4_l1_config *c,
     if (c->mpi_ranks_x != 1 || c->mpi_ranks_y != 1)
         return contract_failure(operation, __FILE__, __LINE__,
                                 "only a single MPI rank is supported");
-    if (c->boundary != 0 || c->free_surface != 0 || c->mode != 0)
+    if (c->boundary != 0 || (c->free_surface != 0 && c->free_surface != 1) ||
+        c->mode != 0)
         return contract_failure(operation, __FILE__, __LINE__,
-                                "requires BOUNDARY=0 FREE_SURF=0 mode=0");
+                                "requires BOUNDARY=0 FREE_SURF=0/1 mode=0");
     if (!(c->dt > 0.0f) || !(c->dh > 0.0f))
         return contract_failure(operation, __FILE__, __LINE__,
                                 "DT and DH must be positive");
@@ -253,7 +255,7 @@ __device__ __forceinline__ size_t yi(int i,int h,int nx) {
 /* Two regular 2-D kernels retain compact CPML storage. Boundary predicates
  * select the four CPML strips/corners while bulk threads follow the same
  * instruction stream without host/device state movement between kernels. */
-__global__ void velocity_fd4(device_fields d,int nx,int ny,int fw,size_t pitch,
+__global__ void velocity_fd4(device_fields d,int nx,int ny,int fw,int fs,size_t pitch,
                              float dt,float dh,float hc1,float hc2,
                              float *operands,int slot,size_t stride) {
     int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
@@ -276,7 +278,7 @@ __global__ void velocity_fd4(device_fields d,int nx,int ny,int fw,size_t pitch,
     sxy_y=sxy_y/d.K_y[c]+d.psi_sxy_y[m]; } while(0)
     if(i<=fw) XCPML(i);
     if(i>=nx-fw+1) XCPML(i-nx+2*fw);
-    if(j<=fw) YCPML(j);
+    if(j<=fw&&!fs) YCPML(j);
     if(j>=ny-fw+1) YCPML(j-ny+2*fw);
 #undef XCPML
 #undef YCPML
@@ -293,7 +295,7 @@ __global__ void velocity_fd4(device_fields d,int nx,int ny,int fw,size_t pitch,
 #undef A
 }
 
-__global__ void stress_fd4_l1(device_fields d,int nx,int ny,int fw,size_t pitch,
+__global__ void stress_fd4_l1(device_fields d,int nx,int ny,int fw,int fs,size_t pitch,
                               float dt,float dh,float hc1,float hc2,
                               float bip1,float bjm1,float cip1,float cjm1,
                               float *operands,int slot,size_t stride) {
@@ -318,7 +320,7 @@ __global__ void stress_fd4_l1(device_fields d,int nx,int ny,int fw,size_t pitch,
     vxy=vxy/d.K_y_half[c]+d.psi_vxy[m]; } while(0)
     if(i<=fw) XCPML(i);
     if(i>=nx-fw+1) XCPML(i-nx+2*fw);
-    if(j<=fw) YCPML(j);
+    if(j<=fw&&!fs) YCPML(j);
     if(j>=ny-fw+1) YCPML(j-ny+2*fw);
 #undef XCPML
 #undef YCPML
@@ -347,11 +349,89 @@ __global__ void stress_fd4_l1(device_fields d,int nx,int ny,int fw,size_t pitch,
 #undef A
 }
 
+/* PSV-P-3 flat free surface (docs/psv_p3_free_surface.md).  The ghost
+ * kernel evaluates the x operands of rows 1..4 exactly as stress_fd4_l1 does
+ * (without advancing the CPML memories) and writes the a3 velocity ghosts;
+ * the surface kernel projects syy and writes the stress mirrors after the
+ * source.  Arithmetic mirrors visco_psv_exact_surface.c operation by
+ * operation, so the no-FMA build matches the CPU. */
+__global__ void surface_ghosts_fd4(device_fields d,int nx,int fw,size_t pitch,
+                                   float dt,float dh,float hc1,float hc2,
+                                   float bjm1,float cjm1) {
+    int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
+    if(i>nx) return;
+#define A(m,jj,ii) d.m[fi((ii),(jj),pitch)]
+    const float wr[4]={35.0f/16.0f,-35.0f/16.0f,21.0f/16.0f,-5.0f/16.0f};
+    float dhi=1.0f/dh,qxx=0.0f,w=0.0f;
+    for(int r=0;r<4;++r) {
+        int j=1+r;
+        float vxx=(hc1*(A(vx,j,i)-A(vx,j,i-1))+hc2*(A(vx,j,i+1)-A(vx,j,i-2)))*dhi;
+        float vyx=(hc1*(A(vy,j,i+1)-A(vy,j,i))+hc2*(A(vy,j,i+2)-A(vy,j,i-1)))*dhi;
+        if(i<=fw) {
+            size_t m=xi(i,j,fw),c=(size_t)(i-1);
+            float px=d.b_x[c]*d.psi_vxx[m]+d.a_x[c]*vxx;
+            vxx=vxx/d.K_x[c]+px;
+            float py=d.b_x_half[c]*d.psi_vyx[m]+d.a_x_half[c]*vyx;
+            vyx=vyx/d.K_x_half[c]+py;
+        }
+        if(i>=nx-fw+1) {
+            int hh=i-nx+2*fw;
+            size_t m=xi(hh,j,fw),c=(size_t)(hh-1);
+            float px=d.b_x[c]*d.psi_vxx[m]+d.a_x[c]*vxx;
+            vxx=vxx/d.K_x[c]+px;
+            float py=d.b_x_half[c]*d.psi_vyx[m]+d.a_x_half[c]*vyx;
+            vyx=vyx/d.K_x_half[c]+py;
+        }
+        if(r==0) qxx=vxx;
+        w+=wr[r]*vyx;
+    }
+    float h=dt/2.0f;
+    float hb=h*bjm1;
+    float fp=A(f,1,i)-hb*A(d1,1,i);
+    float gp=A(g,1,i)-hb*A(e1,1,i);
+    float memory=h*(1.0f+bjm1*cjm1);
+    float numerator=(2.0f*fp)*qxx-memory*A(q1,1,i);
+    float ey=numerator/gp-qxx;
+    A(vx,0,i)=A(vx,2,i)+(2.0f*dh)*w;
+    A(vy,0,i)=A(vy,1,i)-dh*ey;
+    A(vy,-1,i)=A(vy,2,i)-(3.0f*dh)*ey;
+#undef A
+}
+
+__global__ void surface_stress_fd4(device_fields d,int nx,size_t pitch) {
+    int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
+    if(i>nx) return;
+#define A(m,jj,ii) d.m[fi((ii),(jj),pitch)]
+    A(syy,1,i)=0.0f;
+    A(syy,0,i)=-A(syy,2,i);
+    A(syy,-1,i)=-A(syy,3,i);
+    A(sxy,0,i)=-A(sxy,1,i);
+    A(sxy,-1,i)=-A(sxy,2,i);
+#undef A
+}
+
+int launch_surface_ghosts(denise_cuda_psv_fd4_l1_impl *c) {
+    if(!c->config.free_surface) return 0;
+    surface_ghosts_fd4<<<(c->config.nx+127)/128,128>>>(c->fields,c->config.nx,
+        c->config.fw,c->full_nx,c->config.dt,c->config.dh,c->config.hc1,
+        c->config.hc2,c->config.bjm1,c->config.cjm1);
+    PSV_CUDA_CALL("surface ghost kernel launch",cudaGetLastError());
+    return 0;
+}
+
+int launch_surface_stress(denise_cuda_psv_fd4_l1_impl *c) {
+    if(!c->config.free_surface) return 0;
+    surface_stress_fd4<<<(c->config.nx+127)/128,128>>>(c->fields,c->config.nx,
+        c->full_nx);
+    PSV_CUDA_CALL("surface stress kernel launch",cudaGetLastError());
+    return 0;
+}
+
 int launch_velocity(denise_cuda_psv_fd4_l1_impl *c,float *operands=nullptr,
                     int slot=0,size_t stride=0) {
     dim3 block(32,4),grid((c->config.nx+31)/32,(c->config.ny+3)/4);
     velocity_fd4<<<grid,block>>>(c->fields,c->config.nx,c->config.ny,c->config.fw,
-        c->full_nx,c->config.dt,c->config.dh,c->config.hc1,c->config.hc2,
+        c->config.free_surface,c->full_nx,c->config.dt,c->config.dh,c->config.hc1,c->config.hc2,
         operands,slot,stride);
     PSV_CUDA_CALL("velocity kernel launch",cudaGetLastError());
     return 0;
@@ -368,7 +448,7 @@ int launch_stress(denise_cuda_psv_fd4_l1_impl *c,float *operands=nullptr,
                   int slot=0,size_t stride=0) {
     dim3 block(32,4),grid((c->config.nx+31)/32,(c->config.ny+3)/4);
     stress_fd4_l1<<<grid,block>>>(c->fields,c->config.nx,c->config.ny,c->config.fw,
-        c->full_nx,c->config.dt,c->config.dh,c->config.hc1,c->config.hc2,
+        c->config.free_surface,c->full_nx,c->config.dt,c->config.dh,c->config.hc1,c->config.hc2,
         c->config.bip1,c->config.bjm1,c->config.cip1,c->config.cjm1,
         operands,slot,stride);
     PSV_CUDA_CALL("stress kernel launch",cudaGetLastError());
@@ -485,7 +565,7 @@ __global__ void native_gradient_velocity_correlation(
 }
 
 __global__ void adjoint_stress_local(
-        device_fields d,adjoint_fields a,int nx,int ny,int fw,size_t pitch,
+        device_fields d,adjoint_fields a,int nx,int ny,int fw,int fs,size_t pitch,
         float dt,float bjm1,float cjm1) {
     int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
     int j=1+(int)(blockIdx.y*blockDim.y+threadIdx.y);
@@ -501,13 +581,18 @@ __global__ void adjoint_stress_local(
     ax+=b*(-(double)d.e1[p]*(lam_p+lam_q)+2.0*(double)d.d1[p]*lam_q);
     ay+=b*(-(double)d.e1[p]*(lam_p+lam_q)+2.0*(double)d.d1[p]*lam_p);
     double shear=a.asxy[p]*(double)d.fipjp[p]-b*lam_r*(double)d.dip1[p];
+    double shear_x=shear;
     a.ar[p]=dt2*a.asxy[p]+b*c*lam_r;
     a.ap[p]=dt2*a.asxx[p]+b*c*lam_p;
     a.aq[p]=dt2*a.asyy[p]+b*c*lam_q;
+    if(fs&&j<=4) {             /* PSV-P-3 ghost cotangents of Qxx/Qyx */
+        if(j==1) ax+=a.sexx[i];
+        shear_x+=a.seyx[(size_t)(j-1)*(size_t)(nx+1)+(size_t)i];
+    }
     int hx=i<=fw?i:(i>=nx-fw+1?i-nx+2*fw:0);
-    int hy=j<=fw?j:(j>=ny-fw+1?j-ny+2*fw:0);
+    int hy=(j<=fw&&!fs)?j:(j>=ny-fw+1?j-ny+2*fw:0);
     a.wxx[p]=adjoint_cpml_x(ax,a.pvxx,hx,j,fw,d.K_x,d.a_x,d.b_x);
-    a.wyx[p]=adjoint_cpml_x(shear,a.pvyx,hx,j,fw,
+    a.wyx[p]=adjoint_cpml_x(shear_x,a.pvyx,hx,j,fw,
                             d.K_x_half,d.a_x_half,d.b_x_half);
     a.wxy[p]=adjoint_cpml_y(shear,a.pvxy,hy,i,nx,
                             d.K_y_half,d.a_y_half,d.b_y_half);
@@ -541,7 +626,7 @@ __global__ void adjoint_stress_gather(
 }
 
 __global__ void adjoint_velocity_local(
-        device_fields d,adjoint_fields a,int nx,int ny,int fw,size_t pitch,
+        device_fields d,adjoint_fields a,int nx,int ny,int fw,int fs,size_t pitch,
         float dt,float dh) {
     int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
     int j=1+(int)(blockIdx.y*blockDim.y+threadIdx.y);
@@ -550,13 +635,86 @@ __global__ void adjoint_velocity_local(
     double ax=a.avx[p]*(double)dt*(double)d.rip[p]/(double)dh;
     double ay=a.avy[p]*(double)dt*(double)d.rjp[p]/(double)dh;
     int hx=i<=fw?i:(i>=nx-fw+1?i-nx+2*fw:0);
-    int hy=j<=fw?j:(j>=ny-fw+1?j-ny+2*fw:0);
+    int hy=(j<=fw&&!fs)?j:(j>=ny-fw+1?j-ny+2*fw:0);
     a.wxx[p]=adjoint_cpml_x(ax,a.psxx,hx,j,fw,
                             d.K_x_half,d.a_x_half,d.b_x_half);
     a.wyx[p]=adjoint_cpml_x(ay,a.psxyx,hx,j,fw,d.K_x,d.a_x,d.b_x);
     a.wxy[p]=adjoint_cpml_y(ax,a.psxyy,hy,i,nx,d.K_y,d.a_y,d.b_y);
     a.wyy[p]=adjoint_cpml_y(ay,a.psyy,hy,i,nx,
                             d.K_y_half,d.a_y_half,d.b_y_half);
+}
+
+/* PSV-P-3 surface transposes (one thread per column, top surface row).
+ * Mirror/projection: the stress mirrors of the previous forward step are
+ * folded back, syy[1] cotangents are consumed.  Ghosts: the cotangents that
+ * the stress gather would deposit in the ghost rows come only from the y
+ * operands of rows 1-2 (no y-CPML there); they are formed first so that the
+ * corrected x operands receive theirs ahead of the x-CPML transpose. */
+__global__ void adjoint_surface_mirrors(adjoint_fields a,int nx,size_t pitch) {
+    int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
+    if(i>nx) return;
+    a.asyy[fi(i,3,pitch)]-=a.asyy[fi(i,-1,pitch)];
+    a.asyy[fi(i,2,pitch)]-=a.asyy[fi(i,0,pitch)];
+    a.asxy[fi(i,2,pitch)]-=a.asxy[fi(i,-1,pitch)];
+    a.asxy[fi(i,1,pitch)]-=a.asxy[fi(i,0,pitch)];
+    a.asyy[fi(i,-1,pitch)]=0.0; a.asyy[fi(i,0,pitch)]=0.0;
+    a.asxy[fi(i,-1,pitch)]=0.0; a.asxy[fi(i,0,pitch)]=0.0;
+    a.asyy[fi(i,1,pitch)]=0.0;
+}
+
+__global__ void adjoint_surface_ghosts(
+        device_fields d,adjoint_fields a,native_gradient_fields g,int natives,
+        const float *operands,size_t operand_stride,size_t slot,int nx,int ny,
+        size_t pitch,float dt,float dh,float hc1,float hc2,float bjm1,float cjm1) {
+    int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
+    if(i>nx) return;
+    const double wr[4]={35.0/16.0,-35.0/16.0,21.0/16.0,-5.0/16.0};
+    double dt2=(double)dt*0.5,b=(double)bjm1,c=(double)cjm1,s=1.0/(double)dh;
+    double ay[3];
+    for(int j=1;j<=2;++j) {
+        size_t p=fi(i,j,pitch);
+        double lp=a.ap[p]+dt2*a.asxx[p],lq=a.aq[p]+dt2*a.asyy[p];
+        double gg=(double)d.g[p],ff=(double)d.f[p];
+        ay[j]=a.asyy[p]*gg+a.asxx[p]*(gg-2.0*ff);
+        ay[j]+=b*(-(double)d.e1[p]*(lp+lq)+2.0*(double)d.d1[p]*lp);
+    }
+    size_t p1=fi(i,1,pitch);
+    double lr=a.ar[p1]+dt2*a.asxy[p1];
+    double xy1=a.asxy[p1]*(double)d.fipjp[p1]-b*lr*(double)d.dip1[p1];
+    double g0=-s*(double)hc2*xy1;
+    double y0=-s*((double)hc1*ay[1]+(double)hc2*ay[2]);
+    double y1=-s*(double)hc2*ay[1];
+    a.avx[fi(i,2,pitch)]+=g0;
+    for(int r=0;r<4;++r)
+        a.seyx[(size_t)r*(size_t)(nx+1)+(size_t)i]=2.0*(double)dh*wr[r]*g0;
+    a.avy[fi(i,1,pitch)]+=y0;
+    a.avy[fi(i,2,pitch)]+=y1;
+    double eyb=-(double)dh*y0-3.0*(double)dh*y1;
+    double f=(double)d.f[p1],gq=(double)d.g[p1];
+    double dd=(double)d.d1[p1],e=(double)d.e1[p1];
+    double fp=f-dt2*b*dd,gp=gq-dt2*b*e;
+    a.sexx[i]=(-1.0+2.0*fp/gp)*eyb;
+    a.saq[i]=-dt2*(1.0+b*c)/gp*eyb;
+    if(natives) {
+        size_t q=(size_t)(i-1);
+        size_t o=slot*(size_t)nx*(size_t)ny+q;
+        double ex=(double)operands[2*operand_stride+o];
+        double ey=(double)operands[5*operand_stride+o];
+        double nn=gp*(ex+ey);
+        g.gf[q]+=2.0*ex/gp*eyb;
+        g.gd[q]+=-2.0*dt2*b*ex/gp*eyb;
+        g.gg[q]+=-nn/(gp*gp)*eyb;
+        g.ge[q]+=dt2*b*nn/(gp*gp)*eyb;
+    }
+}
+
+__global__ void adjoint_surface_post(adjoint_fields a,int nx,size_t pitch) {
+    int k=(int)(blockIdx.x*blockDim.x+threadIdx.x);
+    if(k>=(int)pitch) return;
+    int i=k-2;
+    a.avx[fi(i,0,pitch)]=0.0; a.avx[fi(i,-1,pitch)]=0.0;
+    a.avy[fi(i,0,pitch)]=0.0; a.avy[fi(i,-1,pitch)]=0.0;
+    if(i>=1&&i<=nx) a.aq[fi(i,1,pitch)]+=a.saq[i];
 }
 
 __global__ void adjoint_velocity_gather(
@@ -878,6 +1036,21 @@ int launch_adjoint_operator(denise_cuda_psv_forward *f,int timestep,
             f->receiver_i,f->receiver_j,f->adjoint_residual,
             f->config.ntr,timestep);
     rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
+    if(c.config.free_surface) {
+        size_t stride=(size_t)f->stats.max_segment_length*
+                      (size_t)c.config.nx*(size_t)c.config.ny;
+        size_t slot=(size_t)(timestep-segment_begin);
+        int surface_grid=(c.config.nx+127)/128;
+        adjoint_surface_mirrors<<<surface_grid,128>>>(f->adjoint,c.config.nx,
+            c.full_nx);
+        rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
+        adjoint_surface_ghosts<<<surface_grid,128>>>(c.fields,f->adjoint,
+            f->native_gradient,f->native_gradient_storage?1:0,
+            f->segment_operands,stride,slot,c.config.nx,c.config.ny,
+            c.full_nx,c.config.dt,c.config.dh,c.config.hc1,c.config.hc2,
+            c.config.bjm1,c.config.cjm1);
+        rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
+    }
     if(f->native_gradient_storage) {
         size_t stride=(size_t)f->stats.max_segment_length*
                       (size_t)c.config.nx*(size_t)c.config.ny;
@@ -888,12 +1061,17 @@ int launch_adjoint_operator(denise_cuda_psv_forward *f,int timestep,
         rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
     }
     adjoint_stress_local<<<grid,block>>>(c.fields,f->adjoint,c.config.nx,
-        c.config.ny,c.config.fw,c.full_nx,c.config.dt,c.config.bjm1,
-        c.config.cjm1);
+        c.config.ny,c.config.fw,c.config.free_surface,c.full_nx,c.config.dt,
+        c.config.bjm1,c.config.cjm1);
     rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
     adjoint_stress_gather<<<linear_grid,linear_block>>>(f->adjoint,c.config.nx,
         c.config.ny,c.full_nx,c.config.dh,c.config.hc1,c.config.hc2);
     rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
+    if(c.config.free_surface) {
+        adjoint_surface_post<<<(int)((c.full_nx+127)/128),128>>>(f->adjoint,
+            c.config.nx,c.full_nx);
+        rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
+    }
     if(f->native_gradient_storage) {
         size_t stride=(size_t)f->stats.max_segment_length*
                       (size_t)c.config.nx*(size_t)c.config.ny;
@@ -904,13 +1082,15 @@ int launch_adjoint_operator(denise_cuda_psv_forward *f,int timestep,
         rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
     }
     adjoint_velocity_local<<<grid,block>>>(c.fields,f->adjoint,c.config.nx,
-        c.config.ny,c.config.fw,c.full_nx,c.config.dt,c.config.dh);
+        c.config.ny,c.config.fw,c.config.free_surface,c.full_nx,c.config.dt,
+        c.config.dh);
     rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
     adjoint_velocity_gather<<<linear_grid,linear_block>>>(f->adjoint,c.config.nx,
         c.config.ny,c.full_nx,c.config.hc1,c.config.hc2);
     rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
     ++f->adjoint_stats.steps;
     f->adjoint_stats.kernel_launches+=f->native_gradient_storage?7:5;
+    if(c.config.free_surface) f->adjoint_stats.kernel_launches+=3;
     if(f->native_gradient_storage) {
         ++f->native_gradient_stats.accumulated_timesteps;
         f->native_gradient_stats.correlation_kernel_launches+=2;
@@ -977,7 +1157,10 @@ int denise_cuda_psv_fd4_l1_step(denise_cuda_psv_fd4_l1 *ctx,int count) {
     if(rc!=cudaSuccess) { cudaEventDestroy(a); return cuda_failure("kernel event create",rc,__FILE__,__LINE__); }
     for(int k=0;k<count;++k) {
         float vm=0.0f,sm=0.0f;
-        if(timed_velocity(&ctx->impl,a,b,&vm)!=0||timed_stress(&ctx->impl,a,b,&sm)!=0) {
+        if(timed_velocity(&ctx->impl,a,b,&vm)!=0||
+           launch_surface_ghosts(&ctx->impl)!=0||
+           timed_stress(&ctx->impl,a,b,&sm)!=0||
+           launch_surface_stress(&ctx->impl)!=0) {
             cudaEventDestroy(b); cudaEventDestroy(a); return -1;
         }
         ctx->impl.stats.velocity_kernel_ms+=vm;
@@ -1164,6 +1347,13 @@ int calculate_adjoint_plan(const denise_cuda_psv_forward_config *c,
         return contract_failure("adjoint required bytes",__FILE__,__LINE__,
                                 "adjoint state size overflows size_t");
     total=plan->main_state_bytes;
+    if(c->core.free_surface) {       /* PSV-P-3 surface scratch */
+        size_t surface;
+        if(!checked_mul((size_t)c->core.nx+1,6*sizeof(double),&surface)||
+           !checked_add(total,surface,&total))
+            return contract_failure("adjoint required bytes",__FILE__,__LINE__,
+                                    "surface scratch size overflows size_t");
+    }
     if(!checked_add(total,plan->cpml_state_bytes,&total)||
        !checked_add(total,plan->workspace_bytes,&total)||
        !checked_add(total,plan->residual_bytes,&total))
@@ -1189,6 +1379,12 @@ void assign_adjoint_slices(denise_cuda_psv_forward *f) {
     A(psxx,x); A(psxyx,x); A(pvxx,x); A(pvyx,x);
     A(psxyy,y); A(psyy,y); A(pvxy,y); A(pvyy,y);
     A(wxx,n); A(wyx,n); A(wxy,n); A(wyy,n);
+    if(c.config.free_surface) {
+        size_t s=(size_t)c.config.nx+1;
+        A(sexx,s); A(seyx,4*s); A(saq,s);
+    } else {
+        f->adjoint.sexx=f->adjoint.seyx=f->adjoint.saq=nullptr;
+    }
 #undef A
     f->adjoint_residual=(float*)p;
 }
@@ -1541,6 +1737,7 @@ int denise_cuda_psv_forward_run_range(denise_cuda_psv_forward *f,
         size_t d2h_before=c.stats.d2h_transfer_calls;
         size_t event=((size_t)nt-(size_t)begin)*4;
         if(launch_velocity(&c,operands,nt-begin,operand_stride)!=0) goto launch_fail;
+        if(launch_surface_ghosts(&c)!=0) goto launch_fail;
         if(f->profiling_enabled) {
             rc=cudaEventRecord(events[event+1]); if(rc!=cudaSuccess) goto fail;
             ++f->stats.profile_event_records;
@@ -1551,6 +1748,7 @@ int denise_cuda_psv_forward_run_range(denise_cuda_psv_forward *f,
             ++f->stats.profile_event_records;
         }
         if(launch_source(f,nt)!=0) goto launch_fail;
+        if(launch_surface_stress(&c)!=0) goto launch_fail;
         if(f->profiling_enabled) {
             rc=cudaEventRecord(events[event+3]); if(rc!=cudaSuccess) goto fail;
             ++f->stats.profile_event_records;
@@ -1872,6 +2070,10 @@ static int adjoint_prepare_impl(
 #undef AU
     rc=cudaMemset(f->adjoint.wxx,0,plan.workspace_bytes);
     if(rc!=cudaSuccess) goto fail;
+    if(c.config.free_surface) {
+        rc=cudaMemset(f->adjoint.sexx,0,6*((size_t)c.config.nx+1)*sizeof(double));
+        if(rc!=cudaSuccess) goto fail;
+    }
     }
     f->stats.remaining_budget_bytes-=plan.total_bytes;
     c.stats.remaining_budget_bytes=f->stats.remaining_budget_bytes;
@@ -2466,6 +2668,7 @@ int denise_cuda_psv_forward_run(denise_cuda_psv_forward *f) {
         size_t d2h_before=c.stats.d2h_transfer_calls;
         size_t event=(size_t)(nt-1)*4;
         if(launch_velocity(&c)!=0) goto launch_fail;
+        if(launch_surface_ghosts(&c)!=0) goto launch_fail;
         if(f->profiling_enabled) {
             rc=cudaEventRecord(events[event+1]); if(rc!=cudaSuccess) goto fail;
             ++f->stats.profile_event_records;
@@ -2476,6 +2679,7 @@ int denise_cuda_psv_forward_run(denise_cuda_psv_forward *f) {
             ++f->stats.profile_event_records;
         }
         if(launch_source(f,nt)!=0) goto launch_fail;
+        if(launch_surface_stress(&c)!=0) goto launch_fail;
         if(f->profiling_enabled) {
             rc=cudaEventRecord(events[event+3]); if(rc!=cudaSuccess) goto fail;
             ++f->stats.profile_event_records;
