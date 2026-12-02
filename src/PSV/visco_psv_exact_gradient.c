@@ -96,7 +96,7 @@ static void allocate_records(int capacity) {
 int visco_psv_exact_supported(void) {
     int halo = FDORDER / 2 + 1;
     return MODE == 1 && L == 1 && INVMAT1 == 1 && GRAD_FORM == 2 &&
-           FDORDER == 4 && !FREE_SURF && !BOUNDARY && FW > 0 &&
+           FDORDER == 4 && !BOUNDARY && FW > 0 &&
            NDT == 1 && DTINV == 1 && LNORM == 2 && READMOD == 1 &&
            NSRC >= 1 && NCOLORS == 1 && (NSRC == 1 || RUN_MULTIPLE_SHOTS) &&
            NX >= halo && NY >= halo && NX >= FW && NY >= FW;
@@ -272,13 +272,71 @@ static void zero_forward_state(struct wavePSV *wave, struct wavePSV_PML *pml) {
                          wave->pr, wave->pp, wave->pq);
 }
 
-static void replay_forward_segment(
-        const struct visco_psv_exact_fwi_request *request, int segment) {
+/* One complete production-ordered forward timestep of the exact path.
+ * The CPU replay, the operand recorder and the PSV-P-3 dot test share it. */
+static void exact_forward_step(
+        const struct visco_psv_exact_fwi_request *request, int t) {
     struct wavePSV *wave = request->wave;
     struct wavePSV_PML *pml = request->pml;
     struct matPSV *mat = request->material;
     struct mpiPSV *mpi = request->mpi;
     struct acq *acq = request->acquisition;
+    visco_psv_exact_step(t);
+    update_v_PML_PSV(1, NX, 1, NY, t,
+                     wave->pvx, wave->pvxp1, wave->pvxm1,
+                     wave->pvy, wave->pvyp1, wave->pvym1,
+                     wave->uttx, wave->utty,
+                     wave->psxx, wave->psyy, wave->psxy,
+                     mat->prip, mat->prjp, acq->srcpos_loc,
+                     acq->signals, acq->signals, request->nsrc_loc,
+                     pml->absorb_coeff, request->hc, 0, 0,
+                     pml->K_x, pml->a_x, pml->b_x,
+                     pml->K_x_half, pml->a_x_half, pml->b_x_half,
+                     pml->K_y, pml->a_y, pml->b_y,
+                     pml->K_y_half, pml->a_y_half, pml->b_y_half,
+                     pml->psi_sxx_x, pml->psi_syy_y,
+                     pml->psi_sxy_y, pml->psi_sxy_x, 0);
+    exchange_v_PSV(wave->pvx, wave->pvy,
+                   mpi->bufferlef_to_rig, mpi->bufferrig_to_lef,
+                   mpi->buffertop_to_bot, mpi->bufferbot_to_top,
+                   request->req_send, request->req_rec);
+    if (FREE_SURF)
+        visco_psv_exact_surface_ghosts(wave->pvx, wave->pvy, wave->pq,
+                mat->f, mat->g, mat->d, mat->e, mat->bjm, mat->cjm,
+                pml->psi_vxx, pml->psi_vyx, pml->K_x, pml->a_x, pml->b_x,
+                pml->K_x_half, pml->a_x_half, pml->b_x_half, request->hc);
+    update_s_visc_PML_PSV(1, NX, 1, NY, NX, NY,
+                          wave->pvx, wave->pvy, wave->ux, wave->uy,
+                          wave->uxy, wave->uyx,
+                          wave->psxx, wave->psyy, wave->psxy,
+                          mat->ppi, mat->pu, mat->puipjp, mat->prho,
+                          request->hc, 0, wave->pr, wave->pp, wave->pq,
+                          mat->fipjp, mat->f, mat->g,
+                          mat->bip, mat->bjm, mat->cip, mat->cjm,
+                          mat->d, mat->e, mat->dip,
+                          pml->K_x, pml->a_x, pml->b_x,
+                          pml->K_x_half, pml->a_x_half, pml->b_x_half,
+                          pml->K_y, pml->a_y, pml->b_y,
+                          pml->K_y_half, pml->a_y_half, pml->b_y_half,
+                          pml->psi_vxx, pml->psi_vyy,
+                          pml->psi_vxy, pml->psi_vyx, 0);
+    if (QUELLTYP == 1)
+        psource(t, wave->psxx, wave->psyy, acq->srcpos_loc,
+                acq->signals, request->nsrc_loc, 0);
+    if (QUELLTYP == 5)
+        msource(t, wave->psxx, wave->psyy, wave->psxy,
+                acq->srcpos_loc, acq->signals, request->nsrc_loc, 0);
+    if (FREE_SURF) visco_psv_exact_surface_stress(wave->psyy, wave->psxy);
+    exchange_s_PSV(wave->psxx, wave->psyy, wave->psxy,
+                   mpi->bufferlef_to_rig, mpi->bufferrig_to_lef,
+                   mpi->buffertop_to_bot, mpi->bufferbot_to_top,
+                   request->req_send, request->req_rec);
+}
+
+static void replay_forward_segment(
+        const struct visco_psv_exact_fwi_request *request, int segment) {
+    struct wavePSV *wave = request->wave;
+    struct wavePSV_PML *pml = request->pml;
     int t, begin = exact.segment_start[segment] + 1;
     int end = exact.segment_end[segment];
 
@@ -289,50 +347,7 @@ static void replay_forward_segment(
     exact.record_first = begin;
     exact.recording = 1;
     for (t = begin; t <= end; ++t) {
-        visco_psv_exact_step(t);
-        update_v_PML_PSV(1, NX, 1, NY, t,
-                         wave->pvx, wave->pvxp1, wave->pvxm1,
-                         wave->pvy, wave->pvyp1, wave->pvym1,
-                         wave->uttx, wave->utty,
-                         wave->psxx, wave->psyy, wave->psxy,
-                         mat->prip, mat->prjp, acq->srcpos_loc,
-                         acq->signals, acq->signals, request->nsrc_loc,
-                         pml->absorb_coeff, request->hc, 0, 0,
-                         pml->K_x, pml->a_x, pml->b_x,
-                         pml->K_x_half, pml->a_x_half, pml->b_x_half,
-                         pml->K_y, pml->a_y, pml->b_y,
-                         pml->K_y_half, pml->a_y_half, pml->b_y_half,
-                         pml->psi_sxx_x, pml->psi_syy_y,
-                         pml->psi_sxy_y, pml->psi_sxy_x, 0);
-        exchange_v_PSV(wave->pvx, wave->pvy,
-                       mpi->bufferlef_to_rig, mpi->bufferrig_to_lef,
-                       mpi->buffertop_to_bot, mpi->bufferbot_to_top,
-                       request->req_send, request->req_rec);
-        update_s_visc_PML_PSV(1, NX, 1, NY, NX, NY,
-                              wave->pvx, wave->pvy, wave->ux, wave->uy,
-                              wave->uxy, wave->uyx,
-                              wave->psxx, wave->psyy, wave->psxy,
-                              mat->ppi, mat->pu, mat->puipjp, mat->prho,
-                              request->hc, 0, wave->pr, wave->pp, wave->pq,
-                              mat->fipjp, mat->f, mat->g,
-                              mat->bip, mat->bjm, mat->cip, mat->cjm,
-                              mat->d, mat->e, mat->dip,
-                              pml->K_x, pml->a_x, pml->b_x,
-                              pml->K_x_half, pml->a_x_half, pml->b_x_half,
-                              pml->K_y, pml->a_y, pml->b_y,
-                              pml->K_y_half, pml->a_y_half, pml->b_y_half,
-                              pml->psi_vxx, pml->psi_vyy,
-                              pml->psi_vxy, pml->psi_vyx, 0);
-        if (QUELLTYP == 1)
-            psource(t, wave->psxx, wave->psyy, acq->srcpos_loc,
-                    acq->signals, request->nsrc_loc, 0);
-        if (QUELLTYP == 5)
-            msource(t, wave->psxx, wave->psyy, wave->psxy,
-                    acq->srcpos_loc, acq->signals, request->nsrc_loc, 0);
-        exchange_s_PSV(wave->psxx, wave->psyy, wave->psxy,
-                       mpi->bufferlef_to_rig, mpi->bufferrig_to_lef,
-                       mpi->buffertop_to_bot, mpi->bufferbot_to_top,
-                       request->req_send, request->req_rec);
+        exact_forward_step(request, t);
         exact.replayed_steps++;
     }
     exact.recording = 0;
@@ -569,7 +584,8 @@ static double reverse_cpml(double corrected, double *psi_adj, int p,
                            float *a, float *b) {
     int h;
     double combined;
-    int at_low_boundary = axis == 1 ? POS[1] == 0 : POS[2] == 0;
+    /* With a free surface the top y-CPML is inactive in the forward. */
+    int at_low_boundary = axis == 1 ? POS[1] == 0 : (POS[2] == 0 && !FREE_SURF);
     int at_high_boundary = axis == 1 ? POS[1] == NPROCX - 1
                                      : POS[2] == NPROCY - 1;
     if (at_low_boundary && coordinate <= FW) h = coordinate;
@@ -660,6 +676,273 @@ static void reduce_physical_gradient_halos(double *physical[5]) {
     for (f = 0; f < 5; ++f)
         for (i = 1; i <= NX; ++i)
             physical[f][adjoint_cell(1, i, exact.pitch)] += exact.recv_a[n++];
+}
+
+/* PSV-P-3 free surface, transposes on the top ranks (docs/psv_p3_free_surface.md).
+ * Forward order of step t: ... velocity ghosts (from corrected Qxx/Qyx, q_old
+ * and f,g,d,e), stress update, source, syy[1]=0 and stress mirrors, stress
+ * exchange.  The stress mirrors are consumed by the velocity update of step
+ * t+1, so their cotangents are folded at the start of reverse step t. */
+static void surface_reverse_stress_mirrors(double *asyy, double *asxy) {
+    int i;
+    if (POS[2] != 0) return;
+    for (i = 1; i <= NX; ++i) {
+        asyy[cell(3,i)] -= asyy[cell(-1,i)];
+        asyy[cell(2,i)] -= asyy[cell(0,i)];
+        asxy[cell(2,i)] -= asxy[cell(-1,i)];
+        asxy[cell(1,i)] -= asxy[cell(0,i)];
+        asyy[cell(-1,i)] = asyy[cell(0,i)] = 0.0;
+        asxy[cell(-1,i)] = asxy[cell(0,i)] = 0.0;
+    }
+}
+
+/* Velocity-ghost transpose.  The cotangents that the stress transpose would
+ * scatter into the ghost rows come only from the y-operands of rows 1 and 2,
+ * where no y-CPML is active; they are formed here before the stress loop so
+ * that the extra cotangents of the corrected x-operands (exx row 1, eyx rows
+ * 1..4) can enter that loop ahead of the x-CPML transposes.  The ghost-row
+ * scatter of the stress loop itself is discarded afterwards. */
+static void surface_reverse_ghosts(int t, const double *asxx,
+        const double *asyy, const double *asxy, const double *ar,
+        const double *ap, const double *aq, double *avx, double *avy,
+        double *native[NNATIVE], struct matPSV *mat, const float *hc,
+        double b, double c, double dt2, double *exx, double *eyx,
+        double *aq_extra) {
+    int i, rr;
+    double s = 1.0 / DH;
+    if (POS[2] != 0) return;
+    for (i = 1; i <= NX; ++i) {
+        double ay[3], xy1, g0, y0, y1, eyb, ex, ey, fp, gp, nn;
+        int jj;
+        for (jj = 1; jj <= 2; ++jj) {
+            int p = cell(jj,i);
+            double lp = ap[p] + dt2*asxx[p], lq = aq[p] + dt2*asyy[p];
+            ay[jj] = asyy[p]*mat->g[jj][i] + asxx[p]*(mat->g[jj][i]-2.0*mat->f[jj][i]);
+            ay[jj] += b*(-mat->e[jj][i][1]*(lp+lq) + 2.0*mat->d[jj][i][1]*lp);
+        }
+        {
+            int p = cell(1,i);
+            double lr = ar[p] + dt2*asxy[p];
+            xy1 = asxy[p]*mat->fipjp[1][i] - b*lr*mat->dip[1][i][1];
+        }
+        g0 = -s*hc[2]*xy1;
+        y0 = -s*(hc[1]*ay[1] + hc[2]*ay[2]);
+        y1 = -s*hc[2]*ay[1];
+        avx[cell(2,i)] += g0;
+        for (rr = 0; rr < 4; ++rr)
+            eyx[rr*(NX+1)+i] = 2.0*DH*(double)visco_psv_exact_surface_weight(rr)*g0;
+        avy[cell(1,i)] += y0;
+        avy[cell(2,i)] += y1;
+        eyb = -DH*y0 - 3.0*DH*y1;
+        {
+            size_t r = record_index(t,1,i);
+            double f = mat->f[1][i], g = mat->g[1][i];
+            double d = mat->d[1][i][1], e = mat->e[1][i][1];
+            int p = cell(1,i);
+            ex = exact.record[VXX][r]; ey = exact.record[VYY][r];
+            fp = f - dt2*b*d; gp = g - dt2*b*e; nn = gp*(ex + ey);
+            exx[i] = (-1.0 + 2.0*fp/gp)*eyb;
+            aq_extra[i] = -dt2*(1.0 + b*c)/gp*eyb;
+            native[GF][p] += 2.0*ex/gp*eyb;
+            native[GD][p] += -2.0*dt2*b*ex/gp*eyb;
+            native[GG][p] += -nn/(gp*gp)*eyb;
+            native[GE][p] += dt2*b*nn/(gp*gp)*eyb;
+        }
+    }
+}
+
+/* PSV-P-3 program dot-product test (DENISE_PSV_EXACT_DOT_TEST=1).
+ *
+ * After the production reverse pass (segmented replay) the native material
+ * gradient g = J^T r is complete.  A tangent-linear forward in the production
+ * step kernels then propagates a deterministic direction dm of the native
+ * coefficients (f, g, d, e, fipjp, dip, prip, prjp) around the base
+ * trajectory, which is recomputed step by step alongside it:
+ *
+ *   tangent state:   the unchanged step kernels applied to the tangent fields
+ *   material terms:  dm times the recorded base operands of the same step,
+ *                    including the a3 surface term of the velocity ghosts.
+ *
+ * <J dm, r> over the injected residual samples is compared with <dm, g>.
+ * The test writes <JACOBIAN>.dot_test.json and changes no other output. */
+static float dot_direction(int gi, int gj, int k) {
+    double w = sin(0.37 * gi + 0.23 * gj + 0.9 * k);
+    return (float)(0.01 * w * (1.0 + 2.0 * exp(-(gj - 1) / 2.0)));
+}
+
+static float **dot_matrix(int nd) {
+    float **m = matrix(-nd + 1, NY + nd, -nd + 1, NX + nd);
+    int i, j;
+    for (j = -nd + 1; j <= NY + nd; ++j)
+        for (i = -nd + 1; i <= NX + nd; ++i) m[j][i] = 0.0f;
+    return m;
+}
+
+static void dot_free(float **m, int nd) {
+    free_matrix(m, -nd + 1, NY + nd, -nd + 1, NX + nd);
+}
+
+static void dot_test(const struct visco_psv_exact_fwi_request *request,
+                     double *native[NNATIVE]) {
+    struct wavePSV *base = request->wave;
+    struct wavePSV_PML *pml = request->pml;
+    struct matPSV *mat = request->material;
+    struct mpiPSV *mpi = request->mpi;
+    struct acq *acq = request->acquisition;
+    struct seisPSVfwi *data = request->data;
+    struct wavePSV tw;
+    struct wavePSV_PML tp;
+    int nd = FDORDER / 2 + 1, t, i, j, k;
+    float **dm[8];
+    double local[2] = {0.0, 0.0}, global[2];
+    double h = 0.5 * DT, b = mat->bjm[1], bip = mat->bip[1];
+    const char *flag = getenv("DENISE_PSV_EXACT_DOT_TEST");
+    if (!(flag && flag[0] == '1' && flag[1] == '\0')) return;
+    /* Sources do not depend on the material: the tangent has none. */
+    if (TIME_FILT)
+        err(" PSV-P-3 dot test supports TIME_FILT=0 only. ");
+    tw = *base; tp = *pml;
+    tw.pvx = dot_matrix(nd); tw.pvy = dot_matrix(nd);
+    tw.psxx = dot_matrix(nd); tw.psyy = dot_matrix(nd); tw.psxy = dot_matrix(nd);
+    tw.pvxp1 = dot_matrix(nd); tw.pvyp1 = dot_matrix(nd);
+    tw.pvxm1 = dot_matrix(nd); tw.pvym1 = dot_matrix(nd);
+    tw.ux = dot_matrix(nd); tw.uy = dot_matrix(nd); tw.uxy = dot_matrix(nd);
+    tw.uyx = dot_matrix(nd); tw.uttx = dot_matrix(nd); tw.utty = dot_matrix(nd);
+    tw.pr = f3tensor(-nd + 1, NY + nd, -nd + 1, NX + nd, 1, 1);
+    tw.pp = f3tensor(-nd + 1, NY + nd, -nd + 1, NX + nd, 1, 1);
+    tw.pq = f3tensor(-nd + 1, NY + nd, -nd + 1, NX + nd, 1, 1);
+    tp.psi_sxx_x = matrix(1, NY, 1, 2 * FW); tp.psi_sxy_x = matrix(1, NY, 1, 2 * FW);
+    tp.psi_vxx = matrix(1, NY, 1, 2 * FW); tp.psi_vyx = matrix(1, NY, 1, 2 * FW);
+    tp.psi_vxxs = matrix(1, NY, 1, 2 * FW);
+    tp.psi_syy_y = matrix(1, 2 * FW, 1, NX); tp.psi_sxy_y = matrix(1, 2 * FW, 1, NX);
+    tp.psi_vyy = matrix(1, 2 * FW, 1, NX); tp.psi_vxy = matrix(1, 2 * FW, 1, NX);
+    zero_forward_state(&tw, &tp);
+    for (k = 0; k < 8; ++k) dm[k] = dot_matrix(nd);
+    for (j = 1; j <= NY; ++j) for (i = 1; i <= NX; ++i) {
+        int gi = POS[1] * NX + i, gj = POS[2] * NY + j, p = cell(j, i);
+        dm[0][j][i] = dot_direction(gi, gj, 0) * mat->f[j][i];
+        dm[1][j][i] = dot_direction(gi, gj, 1) * mat->g[j][i];
+        dm[2][j][i] = dot_direction(gi, gj, 2) * mat->d[j][i][1];
+        dm[3][j][i] = dot_direction(gi, gj, 3) * mat->e[j][i][1];
+        dm[4][j][i] = dot_direction(gi, gj, 4) * mat->fipjp[j][i];
+        dm[5][j][i] = dot_direction(gi, gj, 5) * mat->dip[j][i][1];
+        dm[6][j][i] = dot_direction(gi, gj, 6) * mat->prip[j][i];
+        dm[7][j][i] = dot_direction(gi, gj, 7) * mat->prjp[j][i];
+        local[1] += (double)dm[0][j][i] * native[GF][p] + (double)dm[1][j][i] * native[GG][p]
+                  + (double)dm[2][j][i] * native[GD][p] + (double)dm[3][j][i] * native[GE][p]
+                  + (double)dm[4][j][i] * native[GFC][p] + (double)dm[5][j][i] * native[GDC][p]
+                  + (double)dm[6][j][i] * native[GRX][p] + (double)dm[7][j][i] * native[GRY][p];
+    }
+    zero_forward_state(base, pml);
+    for (t = 1; t <= NT; ++t) {
+        size_t r0;
+        /* base step; its operands land in record slot t (full) or 0 */
+        exact.record_first = t;
+        exact.recording = 1;
+        exact_forward_step(request, t);
+        exact.recording = 0;
+        /* tangent velocity */
+        update_v_PML_PSV(1, NX, 1, NY, t, tw.pvx, tw.pvxp1, tw.pvxm1, tw.pvy,
+                         tw.pvyp1, tw.pvym1, tw.uttx, tw.utty, tw.psxx, tw.psyy,
+                         tw.psxy, mat->prip, mat->prjp, acq->srcpos_loc,
+                         acq->signals, acq->signals, 0, pml->absorb_coeff,
+                         request->hc, 0, 0, pml->K_x, pml->a_x, pml->b_x,
+                         pml->K_x_half, pml->a_x_half, pml->b_x_half,
+                         pml->K_y, pml->a_y, pml->b_y, pml->K_y_half,
+                         pml->a_y_half, pml->b_y_half, tp.psi_sxx_x,
+                         tp.psi_syy_y, tp.psi_sxy_y, tp.psi_sxy_x, 0);
+        for (j = 1; j <= NY; ++j) for (i = 1; i <= NX; ++i) {
+            r0 = record_index(t, j, i);
+            tw.pvx[j][i] += DT * dm[6][j][i] * exact.record[FX][r0] / DH;
+            tw.pvy[j][i] += DT * dm[7][j][i] * exact.record[FY][r0] / DH;
+        }
+        if (t > 1) for (k = 1; k <= request->ntr; ++k) {
+            i = acq->recpos_loc[1][k]; j = acq->recpos_loc[2][k];
+            local[0] += (double)tw.pvx[j][i] * data->sectionvxdiff[k][NT - t + 1]
+                      + (double)tw.pvy[j][i] * data->sectionvydiff[k][NT - t + 1];
+        }
+        exchange_v_PSV(tw.pvx, tw.pvy, mpi->bufferlef_to_rig, mpi->bufferrig_to_lef,
+                       mpi->buffertop_to_bot, mpi->bufferbot_to_top,
+                       request->req_send, request->req_rec);
+        if (FREE_SURF && POS[2] == 0) {
+            visco_psv_exact_surface_ghosts(tw.pvx, tw.pvy, tw.pq, mat->f, mat->g,
+                    mat->d, mat->e, mat->bjm, mat->cjm, tp.psi_vxx, tp.psi_vyx,
+                    pml->K_x, pml->a_x, pml->b_x, pml->K_x_half, pml->a_x_half,
+                    pml->b_x_half, request->hc);
+            for (i = 1; i <= NX; ++i) {
+                double f = mat->f[1][i], g = mat->g[1][i];
+                double d = mat->d[1][i][1], e = mat->e[1][i][1];
+                double fp = f - h * b * d, gp = g - h * b * e, ex, ey, nn, dey;
+                r0 = record_index(t, 1, i);
+                ex = exact.record[VXX][r0]; ey = exact.record[VYY][r0];
+                nn = gp * (ex + ey);
+                dey = 2.0 * ex / gp * dm[0][1][i] - 2.0 * h * b * ex / gp * dm[2][1][i]
+                    - nn / (gp * gp) * dm[1][1][i] + h * b * nn / (gp * gp) * dm[3][1][i];
+                tw.pvy[0][i] -= (float)(DH * dey);
+                tw.pvy[-1][i] -= (float)(3.0 * DH * dey);
+            }
+        }
+        update_s_visc_PML_PSV(1, NX, 1, NY, NX, NY, tw.pvx, tw.pvy, tw.ux, tw.uy,
+                              tw.uxy, tw.uyx, tw.psxx, tw.psyy, tw.psxy, mat->ppi,
+                              mat->pu, mat->puipjp, mat->prho, request->hc, 0,
+                              tw.pr, tw.pp, tw.pq, mat->fipjp, mat->f, mat->g,
+                              mat->bip, mat->bjm, mat->cip, mat->cjm, mat->d,
+                              mat->e, mat->dip, pml->K_x, pml->a_x, pml->b_x,
+                              pml->K_x_half, pml->a_x_half, pml->b_x_half,
+                              pml->K_y, pml->a_y, pml->b_y, pml->K_y_half,
+                              pml->a_y_half, pml->b_y_half, tp.psi_vxx,
+                              tp.psi_vyy, tp.psi_vxy, tp.psi_vyx, 2);
+        for (j = 1; j <= NY; ++j) for (i = 1; i <= NX; ++i) {
+            double xx, yx, xy, yy, div, shear, mp, mq, mr;
+            r0 = record_index(t, j, i);
+            xx = exact.record[VXX][r0]; yx = exact.record[VYX][r0];
+            xy = exact.record[VXY][r0]; yy = exact.record[VYY][r0];
+            div = xx + yy; shear = xy + yx;
+            mr = -bip * dm[5][j][i] * shear;
+            mp = b * (-dm[3][j][i] * div + 2.0 * dm[2][j][i] * yy);
+            mq = b * (-dm[3][j][i] * div + 2.0 * dm[2][j][i] * xx);
+            tw.psxy[j][i] += (float)(dm[4][j][i] * shear + h * mr);
+            tw.psxx[j][i] += (float)(dm[1][j][i] * div - 2.0 * dm[0][j][i] * yy + h * mp);
+            tw.psyy[j][i] += (float)(dm[1][j][i] * div - 2.0 * dm[0][j][i] * xx + h * mq);
+            tw.pr[j][i][1] += (float)mr;
+            tw.pp[j][i][1] += (float)mp;
+            tw.pq[j][i][1] += (float)mq;
+        }
+        if (FREE_SURF) visco_psv_exact_surface_stress(tw.psyy, tw.psxy);
+        exchange_s_PSV(tw.psxx, tw.psyy, tw.psxy, mpi->bufferlef_to_rig,
+                       mpi->bufferrig_to_lef, mpi->buffertop_to_bot,
+                       mpi->bufferbot_to_top, request->req_send, request->req_rec);
+    }
+    MPI_Allreduce(local, global, 2, MPI_DOUBLE, MPI_SUM, SHOT_COMM);
+    if (MYID_SHOT == 0) {
+        char path[STRING_SIZE + 32];
+        FILE *out;
+        double scale = fabs(global[0]) > fabs(global[1]) ? fabs(global[0]) : fabs(global[1]);
+        snprintf(path, sizeof(path), "%s.dot_test.json", JACOBIAN);
+        out = fopen(path, "w");
+        if (!out) err(" Could not write the PSV-P-3 dot test report. ");
+        fprintf(out, "{\n  \"j_dm_dot_r\": %.17g,\n  \"dm_dot_jt_r\": %.17g,\n"
+                     "  \"relative_difference\": %.17g,\n  \"free_surface\": %d,\n"
+                     "  \"nt\": %d,\n  \"segments\": %d,\n  \"decomposition\": [%d, %d]\n}\n",
+                global[0], global[1], scale > 0.0 ? fabs(global[0] - global[1]) / scale : 0.0,
+                FREE_SURF, NT, exact.full_storage ? 1 : exact.segment_count, NPROCX, NPROCY);
+        fclose(out);
+    }
+    zero_forward_state(base, pml);
+    dot_free(tw.pvx, nd); dot_free(tw.pvy, nd); dot_free(tw.psxx, nd);
+    dot_free(tw.psyy, nd); dot_free(tw.psxy, nd); dot_free(tw.pvxp1, nd);
+    dot_free(tw.pvyp1, nd); dot_free(tw.pvxm1, nd); dot_free(tw.pvym1, nd);
+    dot_free(tw.ux, nd); dot_free(tw.uy, nd); dot_free(tw.uxy, nd);
+    dot_free(tw.uyx, nd); dot_free(tw.uttx, nd); dot_free(tw.utty, nd);
+    free_f3tensor(tw.pr, -nd + 1, NY + nd, -nd + 1, NX + nd, 1, 1);
+    free_f3tensor(tw.pp, -nd + 1, NY + nd, -nd + 1, NX + nd, 1, 1);
+    free_f3tensor(tw.pq, -nd + 1, NY + nd, -nd + 1, NX + nd, 1, 1);
+    free_matrix(tp.psi_sxx_x, 1, NY, 1, 2 * FW); free_matrix(tp.psi_sxy_x, 1, NY, 1, 2 * FW);
+    free_matrix(tp.psi_vxx, 1, NY, 1, 2 * FW); free_matrix(tp.psi_vyx, 1, NY, 1, 2 * FW);
+    free_matrix(tp.psi_vxxs, 1, NY, 1, 2 * FW);
+    free_matrix(tp.psi_syy_y, 1, 2 * FW, 1, NX); free_matrix(tp.psi_sxy_y, 1, 2 * FW, 1, NX);
+    free_matrix(tp.psi_vyy, 1, 2 * FW, 1, NX); free_matrix(tp.psi_vxy, 1, 2 * FW, 1, NX);
+    for (k = 0; k < 8; ++k) dot_free(dm[k], nd);
 }
 
 static void write_field(const char *suffix, double *gradient) {
@@ -857,6 +1140,8 @@ void visco_psv_exact_finish(
     double phase_started;
     double eta, b, c, dt2, div, shear, ax, ay, xx, yy, xy, yx;
     double lambda_r, lambda_p, lambda_q;
+    double *surf_exx = NULL, *surf_eyx = NULL, *surf_aq = NULL;
+    int surface_top = 0;
     size_t r;
     if (cuda_exact_fwi_selected()) {
 #if defined(__GNUC__)
@@ -919,6 +1204,14 @@ void visco_psv_exact_finish(
         if (!physical[k]) err(" Out of memory for exact visco PSV physical gradient. ");
     }
     eta=mat->peta[1]; b=mat->bjm[1]; c=mat->cjm[1]; dt2=DT*0.5;
+    surface_top = FREE_SURF && POS[2] == 0;
+    if (surface_top) {
+        surf_exx = calloc((size_t)NX + 1, sizeof(double));
+        surf_eyx = calloc(4 * ((size_t)NX + 1), sizeof(double));
+        surf_aq = calloc((size_t)NX + 1, sizeof(double));
+        if (!surf_exx || !surf_eyx || !surf_aq)
+            err(" Out of memory for exact visco PSV free-surface adjoint. ");
+    }
     for (segment = exact.full_storage ? 0 : exact.segment_count - 1;
          segment >= 0; --segment) {
         if (exact.full_storage) {
@@ -942,7 +1235,17 @@ void visco_psv_exact_finish(
             avx[p] += (double)data->sectionvxdiff[k][NT-t+1];
             avy[p] += (double)data->sectionvydiff[k][NT-t+1];
         }
+        /* The forward stress exchange never writes the top ghost rows, while
+         * its transpose clears them on top ranks: fold the mirrors first. */
+        if (surface_top) surface_reverse_stress_mirrors(asyy, asxy);
         exchange_s_adjoint_PSV(asxx, asyy, asxy, exact.pitch);
+        if (surface_top) {
+            /* Projection syy[1] = 0 precedes the stress exchange forward. */
+            for (i=1;i<=NX;i++) asyy[cell(1,i)] = 0.0;
+            surface_reverse_ghosts(t, asxx, asyy, asxy, ar, ap, aq, avx, avy,
+                                   native, mat, hc, b, c, dt2,
+                                   surf_exx, surf_eyx, surf_aq);
+        }
         /* Transpose stress and all three relaxation-memory recurrences. */
         for (j=1;j<=NY;j++) for (i=1;i<=NX;i++) {
             p=cell(j,i); r=record_index(t,j,i);
@@ -966,6 +1269,10 @@ void visco_psv_exact_finish(
             ar[p]=dt2*asxy[p]+b*c*lambda_r;
             ap[p]=dt2*asxx[p]+b*c*lambda_p;
             aq[p]=dt2*asyy[p]+b*c*lambda_q;
+            if (surface_top && j <= 4) {
+                if (j == 1) ax += surf_exx[i];
+                yx += surf_eyx[(j-1)*(NX+1)+i];
+            }
             xx=reverse_cpml(ax,psi[PVXX],p,i,NX,1,pml->K_x,pml->a_x,pml->b_x);
             yx=reverse_cpml(yx,psi[PVYX],p,i,NX,1,pml->K_x_half,pml->a_x_half,pml->b_x_half);
             xy=reverse_cpml(xy,psi[PVXY],p,j,NY,2,pml->K_y_half,pml->a_y_half,pml->b_y_half);
@@ -974,6 +1281,14 @@ void visco_psv_exact_finish(
             add_forward_x(avy,j,i,yx,hc,1.0/DH);
             add_forward_y(avx,j,i,xy,hc,1.0/DH);
             add_backward_y(avy,j,i,yy,hc,1.0/DH);
+        }
+        if (surface_top) {
+            /* Ghost-row scatter was already transposed above. */
+            for (i=-2;i<=NX+3;i++) {
+                avx[cell(0,i)] = avx[cell(-1,i)] = 0.0;
+                avy[cell(0,i)] = avy[cell(-1,i)] = 0.0;
+            }
+            for (i=1;i<=NX;i++) aq[cell(1,i)] += surf_aq[i];
         }
         exchange_v_adjoint_PSV(avx, avy, exact.pitch);
         /* Transpose velocity and its four independent CPML recurrences. */
@@ -996,7 +1311,9 @@ void visco_psv_exact_finish(
         exact.reverse_seconds += MPI_Wtime() - phase_started;
         if (exact.full_storage) break;
     }
+    dot_test(request, native);
     exact.active = 0;
+    free(surf_exx); free(surf_eyx); free(surf_aq);
     init_q_tau_mapping(&mapping,Q_PARAMETERIZATION_MODE,L,FL,
                        Q_APPROX_FMIN,Q_APPROX_FMAX,Q_APPROX_DF);
     /* Local constitutive map: native f,g,d,e and corner f,dip. */

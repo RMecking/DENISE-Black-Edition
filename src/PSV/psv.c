@@ -235,6 +235,7 @@ void psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct matPSV
 	/* local variables */
 	int i, j, nt, lsamp, lsnap, nsnap, nd, hin1, imat, imat1, imat2, infoout;
 	int exact_elastic_psv_adjoint, checkpoint_test, replaying, store_forward;
+	int exact_free_surface;
 	int checkpoint_timestep, replay_first_timestep, replay_last_timestep, replay_steps;
 	struct visco_psv_checkpoint *middle_checkpoint;
 	float *receiver_reference;
@@ -258,6 +259,14 @@ void psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct matPSV
 	exact_elastic_psv_adjoint=((MODE==1)&&(mode==1)&&(L==0)&&
 	                            (INVMAT1==1)&&
 	                            ((GRAD_FORM==1)||(GRAD_FORM==2)));
+	/* PSV-P-3: the exact visco-PSV FWI forward (modes 0 and 2) uses its own
+	 * flat free surface; every other path keeps the historical routines. */
+	exact_free_surface = (mode == 0 || mode == 2) && visco_psv_exact_free_surface();
+	visco_psv_surface_log(exact_free_surface);
+	if (exact_free_surface) {
+		visco_psv_exact_surface_check_sources((*acq).srcpos_loc, nsrc_loc);
+		visco_psv_exact_surface_grid_check((*matPSV).pu);
+	}
 	checkpoint_test = replaying = 0;
 	checkpoint_timestep = replay_first_timestep = replay_last_timestep = replay_steps = 0;
 	/* Forward storage is complete unless alloc_fwiPSV left it out for the
@@ -492,6 +501,12 @@ void psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct matPSV
 		  if (infoout)  fprintf(FP," finished (real time: %4.2f s).\n",time5-time4);
 		}*/
 
+		/* PSV-P-3: velocity ghosts of the exact free surface (a3). */
+		if (exact_free_surface)
+			visco_psv_exact_surface_ghosts((*wavePSV).pvx, (*wavePSV).pvy, (*wavePSV).pq, (*matPSV).f, (*matPSV).g, (*matPSV).d, (*matPSV).e, (*matPSV).bjm, (*matPSV).cjm,
+										   (*wavePSV_PML).psi_vxx, (*wavePSV_PML).psi_vyx, (*wavePSV_PML).K_x, (*wavePSV_PML).a_x, (*wavePSV_PML).b_x,
+										   (*wavePSV_PML).K_x_half, (*wavePSV_PML).a_x_half, (*wavePSV_PML).b_x_half, hc);
+
 		if (timing_enabled) timing_phase_start = MPI_Wtime();
 		if (L) /* viscoelastic */
 			update_s_visc_PML_PSV(1, NX, 1, NY, NX, NY, (*wavePSV).pvx, (*wavePSV).pvy, (*wavePSV).ux, (*wavePSV).uy, (*wavePSV).uxy, (*wavePSV).uyx, (*wavePSV).psxx, (*wavePSV).psyy, (*wavePSV).psxy, (*matPSV).ppi, (*matPSV).pu,
@@ -526,7 +541,9 @@ void psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct matPSV
 		if (QUELLTYP == 5)
 			msource(nt, (*wavePSV).psxx, (*wavePSV).psyy, (*wavePSV).psxy, (*acq).srcpos_loc, (*acq).signals, nsrc_loc, 0);
 
-		if ((FREE_SURF) && (POS[2] == 0))
+		if (exact_free_surface)
+			visco_psv_exact_surface_stress((*wavePSV).psyy, (*wavePSV).psxy);
+		else if ((FREE_SURF) && (POS[2] == 0))
 		{
 			if (L) /* viscoelastic */
 				surface_visc_PML_PSV(1, (*wavePSV).pvx, (*wavePSV).pvy, (*wavePSV).psxx, (*wavePSV).psyy, (*wavePSV).psxy, (*wavePSV).pp, (*wavePSV).pq, (*matPSV).ppi,

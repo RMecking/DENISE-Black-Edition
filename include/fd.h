@@ -661,6 +661,18 @@ void assemble_gradPSV_exact(struct fwiPSV *fwiPSV, struct matPSV *matPSV,
                             MPI_Request *req_send, MPI_Request *req_rec);
 
 int visco_psv_exact_supported(void);
+int visco_psv_exact_free_surface(void);
+float visco_psv_exact_surface_weight(int r);
+float visco_psv_exact_surface_ey(float ex, float q_old, float f, float g,
+                                 float d, float e, float b, float c);
+void visco_psv_exact_surface_ghosts(float **vx, float **vy, float ***q,
+        float **f, float **g, float ***d, float ***e, float *bjm, float *cjm,
+        float **psi_vxx, float **psi_vyx, float *K_x, float *a_x, float *b_x,
+        float *K_x_half, float *a_x_half, float *b_x_half, float *hc);
+void visco_psv_exact_surface_stress(float **syy, float **sxy);
+void visco_psv_exact_surface_check_sources(float **srcpos_loc, int nsrc_loc);
+void visco_psv_exact_surface_grid_check(float **vs);
+void visco_psv_surface_log(int exact);
 int visco_psv_exact_enabled(void);
 void visco_psv_exact_begin(void);
 void visco_psv_exact_forward_boundary(struct wavePSV *wave,

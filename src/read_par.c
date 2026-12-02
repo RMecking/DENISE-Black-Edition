@@ -102,6 +102,7 @@ extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
 extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
 extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
 extern float RTM_ILLUM_EPS;
+extern int FREE_SURF_EXACT;
 
 /* definition of local variables */
 char s[120];
@@ -586,6 +587,11 @@ int  c=0, lineno=0, l;
 	    break;
 	 case 153 :
 	   fscanf(fp_in,"%s =%i",s,&RTM_IMAGE_LAPLACE);
+	    break;
+	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 154-169 are
+	  * skipped here (other packages), so a file needs lines up to 169. */
+	 case 170 :
+	   fscanf(fp_in,"%s =%i",s,&FREE_SURF_EXACT);
 	    break;
 	 default:
 	    break;
