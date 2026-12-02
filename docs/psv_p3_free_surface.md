@@ -132,5 +132,18 @@ with the default no-FMA build CPU and CUDA are byte-identical.
   fc = 2 FL).  It is a known limit of the historical path, left unchanged.
 * Surface closure accuracy: the Rayleigh speed error is about +0.23 % at 20
   and +0.06 % at 40 points per Rayleigh wavelength (Vp/Vs = sqrt 3).
+* CUDA under WSL: of eight GPU ladder runs with the unchanged CUDA code
+  (worker runs 1-3 and one diagnostic run, four runs of the independent
+  review) two aborted with `cudaErrorUnknown` at the adjoint
+  segment synchronisation (`psv_fd4_l1.cu`, later messages are follow-up
+  errors); the cause is not established.  Runs that complete are
+  byte-identical to the CPU.  A memory-checker run on native Linux is the
+  open clarification.
+* The ladder-case data generation (`MODE`=0, unfiltered, highest frequency
+  2/TS = 10 Hz) was just below the grid rule (14.9 points per Rayleigh
+  wavelength); the inversion used at most 8 Hz (18.6 points).
+* The program dot test sees errors in the corner of free surface and side
+  CPML only weakly (little energy reaches it); the code there is checked
+  against the stage-0 reference and the review.
 * Source-signal estimation, data selection (offset/time windows, trace
   weighting), FD8, fluid layers and topography are not part of P-3 step 1.
