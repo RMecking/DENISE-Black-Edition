@@ -137,8 +137,12 @@ with the default no-FMA build CPU and CUDA are byte-identical.
   review) two aborted with `cudaErrorUnknown` at the adjoint
   segment synchronisation (`psv_fd4_l1.cu`, later messages are follow-up
   errors); the cause is not established.  Runs that complete are
-  byte-identical to the CPU.  A memory-checker run on native Linux is the
-  open clarification.
+  byte-identical to the CPU.  A `compute-sanitizer --tool memcheck` run of
+  the same ladder inversion on native Linux (merge state 243c4cd, RTX 5070
+  Ti, no-FMA build, 2 stages x 10 iterations, all 20 accepted) reported
+  0 errors, and its final model is byte-identical to the CPU run.  No
+  invalid device memory access was found; the WSL aborts remain
+  unexplained.
 * The ladder-case data generation (`MODE`=0, unfiltered, highest frequency
   2/TS = 10 Hz) was just below the grid rule (14.9 points per Rayleigh
   wavelength); the inversion used at most 8 Hz (18.6 points).
