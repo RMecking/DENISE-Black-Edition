@@ -33,7 +33,7 @@ def _write(directory: Path, *, mode: int, free_surface: bool, viscoelastic: bool
            observed: Path | None = None) -> None:
     config = g.Config()
     model = g._reference_model(config)
-    g._write_case(directory, config, model, mode=mode, observed=observed)
+    g._write_case(directory, config, model, mode=mode, observed=observed, exact_surface=False)
     text = (directory / "denise.inp").read_text(encoding="ascii")
     if not free_surface:
         text = text.replace("FREE_SURF =1", "FREE_SURF =0")
@@ -61,7 +61,6 @@ def _files(directory: Path, sub: str) -> dict[str, bytes]:
 def test_historical_forward_with_free_surface_is_unchanged(
         tmp_path, repository_root, denise_binary, mpiexec, viscoelastic, monkeypatch):
     base = _base_binary()
-    monkeypatch.delenv("DENISE_PSV_EXACT_FREE_SURFACE", raising=False)
     new, old = tmp_path / "new", tmp_path / "old"
     for directory, binary in ((new, denise_binary), (old, base)):
         _write(directory, mode=0, free_surface=True, viscoelastic=viscoelastic)
@@ -72,7 +71,8 @@ def test_historical_forward_with_free_surface_is_unchanged(
 def _observed(tmp_path, repository_root, mpiexec, *, free_surface, viscoelastic) -> Path:
     directory = tmp_path / "observed"
     config = g.Config()
-    g._write_case(directory, config, g._target_model(g._reference_model(config), config), mode=0)
+    g._write_case(directory, config, g._target_model(g._reference_model(config), config), mode=0,
+                  exact_surface=False)
     text = (directory / "denise.inp").read_text(encoding="ascii")
     if not free_surface:
         text = text.replace("FREE_SURF =1", "FREE_SURF =0")
@@ -87,7 +87,6 @@ def _observed(tmp_path, repository_root, mpiexec, *, free_surface, viscoelastic)
 def test_gradient_paths_are_unchanged(tmp_path, repository_root, denise_binary, mpiexec,
                                       case, monkeypatch):
     base = _base_binary()
-    monkeypatch.delenv("DENISE_PSV_EXACT_FREE_SURFACE", raising=False)
     monkeypatch.setenv("DENISE_PSV_EXACT_VISCO_GRADIENT", "1" if case == "exact_visco_no_surface" else "0")
     free_surface = case == "elastic_fwi_free_surface"
     viscoelastic = case == "exact_visco_no_surface"

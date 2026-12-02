@@ -14,8 +14,17 @@ void check_mode_phys(){
         extern int MODE, PHYSICS, MYID, INVMAT1;
         extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
         extern float RTM_ILLUM_EPS;
+        extern int FREE_SURF_EXACT, FREE_SURF, L, FDORDER, BOUNDARY, FW;
 
         if (MYID==0){
+
+		/* PSV-P-3 record 170 selects the exact free surface for MODE=0;
+		 * the exact FWI (MODE=1) always uses it.  Only its envelope. */
+		if(FREE_SURF_EXACT!=0 && FREE_SURF_EXACT!=1)
+			err(" PSV-P-3 record 170 (FREE_SURF_EXACT) must be 0 or 1. ");
+		if(FREE_SURF_EXACT==1 && !((PHYSICS==1)&&(MODE==0||MODE==1)&&(FREE_SURF==1)&&
+		   (L==1)&&(FDORDER==4)&&(INVMAT1==1)&&(BOUNDARY==0)&&(FW>0)))
+			err(" PSV-P-3 record 170 FREE_SURF_EXACT=1 requires PHYSICS=1, MODE=0 or 1, FREE_SURF=1, L=1, FDORDER=4, INVMAT1=1, BOUNDARY=0 and CPML (FW>0). ");
 
 		/* A-1 records 150-153 exist only on the M9 elastic P/SV MODE=2 path. */
 		if(!((PHYSICS==1)&&(MODE==2))&&

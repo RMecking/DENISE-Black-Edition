@@ -97,6 +97,7 @@ extern float STF_LENGTH;
 extern int SH_EXACT_SEGMENTS;
 extern int OPT_BOUNDS;
 extern int OPT_LS_FAIL_NEXT_STAGE;
+extern int FREE_SURF_EXACT;
 extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
 extern float RTM_ILLUM_EPS;
 
@@ -558,6 +559,11 @@ int  c=0, lineno=0, l;
 	    break;
 	 case 153 :
 	   fscanf(fp_in,"%s =%i",s,&RTM_IMAGE_LAPLACE);
+	    break;
+	 /* PSV-P-3: optional, 0 if absent.  Records 154-169 belong to other
+	  * packages; a file needs placeholder lines up to 169 before it. */
+	 case 170 :
+	   fscanf(fp_in,"%s =%i",s,&FREE_SURF_EXACT);
 	    break;
 	 default:
 	    break;

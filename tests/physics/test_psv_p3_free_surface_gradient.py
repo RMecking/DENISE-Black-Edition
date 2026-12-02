@@ -6,7 +6,7 @@ Vp/Vs/rho/Qp/Qs gradient of the exact path, with FREE_SURF=1, a source in
 row j=2 and receivers in rows j=1 and j=2.  Directions are confined to the
 four surface rows (all five classes and joint) and, as a control, to the
 interior (joint).  Qp != Qs.  The objective is evaluated with MODE=0 and
-DENISE_PSV_EXACT_FREE_SURFACE=1, i.e. with the same surface operator.  The
+record 170 FREE_SURF_EXACT=1, i.e. with the same surface operator.  The
 same gradient on 2x2 ranks must be byte-identical to 1x1.
 
 Thresholds are the frozen M7c ones (2 % relative, sign agreement).
@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +25,7 @@ import pytest
 
 from tests.cases.homogeneous_psv import HomogeneousPSVConfig, _parameter_lines
 from tests.utilities.fwi_gradient import read_su_float_samples
+from tests.utilities.psv_p3_records import records_text
 from tests.utilities.runner import result_summary, run_denise
 
 pytestmark = pytest.mark.integration
@@ -108,7 +108,10 @@ def _workflow() -> str:
 
 
 def _write_case(directory: Path, config: Config, model: Mapping[str, Sequence[float]],
-                mode: int, observed: Path | None = None, nprocx: int = 1, nprocy: int = 1) -> None:
+                mode: int, observed: Path | None = None, nprocx: int = 1, nprocy: int = 1,
+                exact_surface: bool = True, optional: Mapping[str, object] | None = None) -> None:
+    """``exact_surface`` sets record 170 FREE_SURF_EXACT; ``optional`` other
+    records 116..170 by name (tests.utilities.psv_p3_records)."""
     for name in ("model", "su", "log", "snap", "wavelet", "jacobian", "taper",
                  "picked_times", "trace_kill", "gravity", "observed"):
         (directory / name).mkdir(parents=True, exist_ok=True)
@@ -123,7 +126,8 @@ def _write_case(directory: Path, config: Config, model: Mapping[str, Sequence[fl
     records = _records(config, mode=mode, nprocx=nprocx, nprocy=nprocy)
     (directory / "denise.inp").write_text(
         "# PSV-P-3 free-surface gradient\n" + "".join(
-            f"# positional parameter {k:03d}\n{r}\n" for k, r in enumerate(records, start=1)),
+            f"# positional parameter {k:03d}\n{r}\n" for k, r in enumerate(records, start=1))
+        + records_text(116, FREE_SURF_EXACT=int(exact_surface), **dict(optional or {})),
         encoding="ascii")
     (directory / "workflow.inp").write_text(_workflow(), encoding="ascii")
     if observed is not None:
@@ -210,18 +214,7 @@ def _objective(synthetic, observed, config: Config) -> float:
 
 
 @pytest.fixture(scope="module")
-def exact_surface_forward():
-    previous = os.environ.get("DENISE_PSV_EXACT_FREE_SURFACE")
-    os.environ["DENISE_PSV_EXACT_FREE_SURFACE"] = "1"
-    yield
-    if previous is None:
-        os.environ.pop("DENISE_PSV_EXACT_FREE_SURFACE", None)
-    else:
-        os.environ["DENISE_PSV_EXACT_FREE_SURFACE"] = previous
-
-
-@pytest.fixture(scope="module")
-def fd_measurements(tmp_path_factory, repository_root, denise_binary, mpiexec, exact_surface_forward):
+def fd_measurements(tmp_path_factory, repository_root, denise_binary, mpiexec):
     root = tmp_path_factory.mktemp("psv_p3_free_surface_gradient")
     config = Config()
     model = _reference_model(config)

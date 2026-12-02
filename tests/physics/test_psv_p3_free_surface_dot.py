@@ -32,7 +32,6 @@ def test_program_dot_product_with_free_surface(tmp_path, repository_root, denise
                                                mpiexec, monkeypatch):
     config = g.Config()
     model = g._reference_model(config)
-    monkeypatch.setenv("DENISE_PSV_EXACT_FREE_SURFACE", "1")
     observed = tmp_path / "observed"
     g._write_case(observed, config, g._target_model(model, config), mode=0)
     g._forward(observed, repository_root, denise_binary, mpiexec, config)

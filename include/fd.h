@@ -672,6 +672,7 @@ void visco_psv_exact_surface_ghosts(float **vx, float **vy, float ***q,
 void visco_psv_exact_surface_stress(float **syy, float **sxy);
 void visco_psv_exact_surface_check_sources(float **srcpos_loc, int nsrc_loc);
 void visco_psv_exact_surface_grid_check(float **vs);
+void visco_psv_surface_log(int exact);
 int visco_psv_exact_enabled(void);
 void visco_psv_exact_begin(void);
 void visco_psv_exact_forward_boundary(struct wavePSV *wave,

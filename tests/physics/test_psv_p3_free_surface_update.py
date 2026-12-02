@@ -18,33 +18,18 @@ from tests.utilities.runner import result_summary, run_denise
 
 pytestmark = pytest.mark.integration
 
-OPTIONAL_RECORDS = (            # records 116..137 in parser order
-    ("Q_PARAMETERIZATION_MODE", 0), ("Q_APPROX_FMIN", 1.0), ("Q_APPROX_FMAX", 10.0),
-    ("Q_APPROX_DF", 0.25),
-    ("MIGRATION_SOURCE_PREFIX", "unused_a"), ("MIGRATION_DATA_PREFIX", "unused_b"),
-    ("MIGRATION_IMAGE_PREFIX", "unused_c"),
-    ("OPT_STEP_SCALING", 3), ("OPT_WEIGHT_PRIMARY", 1.0), ("OPT_WEIGHT_RHO", 1.0),
-    ("OPT_WEIGHT_Q", 1.0), ("OPT_DIAG_OUT", 1), ("OPT_PRECOND", 0),
-    ("OPT_PRECOND_EPS", 0.005), ("OPT_ALPHA_ADAPT", 0),
-    ("OPT_ALPHA_ADAPT_FACTOR", 2.0), ("OPT_LBFGS", 0), ("OPT_LBFGS_M", 5),
-    ("STF_LENGTH", -1.0), ("SH_EXACT_SEGMENTS", 0), ("OPT_BOUNDS", 1),
-)
+OPTIONAL = dict(OPT_STEP_SCALING=3, OPT_DIAG_OUT=1, OPT_BOUNDS=1)
 
 
 def test_search_direction_reaches_surface_rows(tmp_path, repository_root, denise_binary,
                                                mpiexec, monkeypatch):
     config = g.Config()
     model = g._reference_model(config)
-    monkeypatch.setenv("DENISE_PSV_EXACT_FREE_SURFACE", "1")
     observed = tmp_path / "observed"
     g._write_case(observed, config, g._target_model(model, config), mode=0)
     g._forward(observed, repository_root, denise_binary, mpiexec, config)
     run = tmp_path / "update"
-    g._write_case(run, config, model, mode=1, observed=observed)
-    deck = run / "denise.inp"
-    deck.write_text(deck.read_text(encoding="ascii") + "".join(
-        f"# optional record\n{name} ={value}\n" for name, value in OPTIONAL_RECORDS),
-        encoding="ascii")
+    g._write_case(run, config, model, mode=1, observed=observed, optional=OPTIONAL)
     flow = (run / "workflow.inp").read_text(encoding="ascii").splitlines()
     header, values = flow[0].split(), flow[1].split()
     for key, value in (("INV_VP_ITER", "0"), ("INV_VS_ITER", "0"),

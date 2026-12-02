@@ -48,7 +48,6 @@ def test_cpu_and_cuda_are_byte_identical_with_free_surface(
         tmp_path, repository_root, denise_binary, cuda_denise_binary, mpiexec, monkeypatch):
     config = g.Config()
     model = g._reference_model(config)
-    monkeypatch.setenv("DENISE_PSV_EXACT_FREE_SURFACE", "1")
     seismograms = {}
     for backend, binary in (("cpu", denise_binary), ("cuda", cuda_denise_binary)):
         directory = tmp_path / f"forward_{backend}"

@@ -12,13 +12,26 @@ record is introduced.  The historical (non-exact) paths keep Koehn's
 surface routines `surface_elastic_PML_PSV` / `surface_visc_PML_PSV`
 unchanged and byte-identical.
 
-Selection: the exact surface is used by the forward of the exact FWI
-(`MODE`=1, lower-case modes 0 and 2, CPU and CUDA) and by its checkpoint
-replay.  Forward modelling (`MODE`=0) keeps the historical surface unless
-`DENISE_PSV_EXACT_FREE_SURFACE=1` is set (L=1, FD4, `INVMAT1`=1, CPML
-required), so that synthetic data can be computed with the operator of the
-exact FWI; CUDA forward modelling with `FREE_SURF`=1 requires this
-selection because CUDA has no historical surface.
+Selection (owner decision 2026-12-02, option C): the exact surface is
+always used by the forward of the exact FWI (`MODE`=1, lower-case modes 0
+and 2, CPU and CUDA) and by its checkpoint replay.  Forward modelling
+(`MODE`=0) is selected by the optional input record 170:
+
+| Record 170 `FREE_SURF_EXACT` | `MODE`=0 with `FREE_SURF`=1 |
+|---|---|
+| 0 (default, also when absent) | historical routines `surface_visc_PML_PSV` / `surface_elastic_PML_PSV`, byte-identical to before |
+| 1 | exact surface; requires `PHYSICS`=1, `MODE` 0 or 1, `FREE_SURF`=1, L=1, FD4, `INVMAT1`=1, `BOUNDARY`=0, CPML (`FW`>0), otherwise rejected at start |
+
+Records 138-169 belong to other packages; a deck that sets record 170 needs
+placeholder lines up to 169 (the parameter reader skips unknown lines).
+Every run with `FREE_SURF`=1 on the P/SV path writes one stdout line naming
+the surface in use.  Synthetic data for an inversion with a free surface
+must be generated with record 170 = 1, otherwise data and inversion use
+different surface operators.  The viscoelastic historical routine has the
+TS/FL normalisation limit described below.  CUDA has no historical surface:
+CUDA forward modelling with `FREE_SURF`=1 requires record 170 = 1.  Changing
+the default to the exact surface (option B) is possible later and needs its
+own owner decision.
 
 ## Geometry and closure (M9d3 extended by a3)
 

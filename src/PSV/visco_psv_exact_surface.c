@@ -28,17 +28,24 @@ int visco_psv_exact_supported(void);
 static const float surface_w[4] = {35.0f / 16.0f, -35.0f / 16.0f,
                                    21.0f / 16.0f, -5.0f / 16.0f};
 
-/* Forward modelling (MODE=0) keeps the historical surface unless
- * DENISE_PSV_EXACT_FREE_SURFACE=1 selects the exact-path surface, so that
- * synthetic data can be computed with the operator of the exact FWI. */
+/* Forward modelling (MODE=0) keeps the historical surface unless record
+ * 170 FREE_SURF_EXACT=1 selects the exact-path surface (owner decision
+ * 2026-12-02, option C), so that synthetic data can be computed with the
+ * operator of the exact FWI.  check_mode_phys() validates the envelope. */
 static int exact_surface_forward_requested(void) {
-    extern int MODE, L, FDORDER, INVMAT1, BOUNDARY, FW;
-    const char *flag = getenv("DENISE_PSV_EXACT_FREE_SURFACE");
-    int requested = flag && flag[0] == '1' && flag[1] == '\0';
-    if (!requested || MODE != 0) return 0;
-    if (!(L == 1 && FDORDER == 4 && INVMAT1 == 1 && !BOUNDARY && FW > 0))
-        err(" DENISE_PSV_EXACT_FREE_SURFACE=1 needs L=1, FDORDER=4, INVMAT1=1, BOUNDARY=0 and CPML. ");
-    return 1;
+    extern int MODE, FREE_SURF_EXACT;
+    return MODE == 0 && FREE_SURF_EXACT == 1;
+}
+
+/* One stdout line per process and run naming the surface in use. */
+void visco_psv_surface_log(int exact) {
+    extern int FREE_SURF, MYID;
+    static int logged = 0;
+    if (!FREE_SURF || logged || MYID != 0) return;
+    logged = 1;
+    printf(" Free surface (FREE_SURF=1): %s\n", exact
+           ? "exact visco-PSV surface (PSV-P-3, M9d3 closure + a3)"
+           : "historical routine surface_visc_PML_PSV / surface_elastic_PML_PSV");
 }
 
 int visco_psv_exact_free_surface(void) {

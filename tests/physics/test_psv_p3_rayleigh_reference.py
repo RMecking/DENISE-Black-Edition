@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 from array import array
 from pathlib import Path
 
@@ -34,6 +33,7 @@ import pytest
 from tests.cases.homogeneous_psv import HomogeneousPSVConfig, _parameter_lines
 from tests.utilities.fwi_gradient import read_su_float_samples
 from tests.utilities import psv_p3_rayleigh_reference as ref
+from tests.utilities.psv_p3_records import records_text
 from tests.utilities.runner import result_summary, run_denise
 
 pytestmark = pytest.mark.integration
@@ -97,10 +97,10 @@ def _write(directory: Path, *, q: float, free_surface: bool) -> None:
     records[24] = " L =1"
     text = "# PSV-P3-REF-RAYLEIGH\n" + "".join(
         f"# positional parameter {k:03d}\n{r}\n" for k, r in enumerate(records, start=1))
-    text += ("# positional parameter 116\nQ_PARAMETERIZATION_MODE =1\n"
-             f"# positional parameter 117\nQ_APPROX_FMIN ={BAND[0]}\n"
-             f"# positional parameter 118\nQ_APPROX_FMAX ={BAND[1]}\n"
-             f"# positional parameter 119\nQ_APPROX_DF ={BAND[2]}\n")
+    # record 170 selects the exact surface for this forward-only case
+    text += records_text(116, Q_PARAMETERIZATION_MODE=1, Q_APPROX_FMIN=BAND[0],
+                         Q_APPROX_FMAX=BAND[1], Q_APPROX_DF=BAND[2],
+                         FREE_SURF_EXACT=int(free_surface))
     (directory / "denise.inp").write_text(text, encoding="ascii")
     (directory / "workflow.inp").write_text(
         "PRO TIME_FILT FC_low FC_high ORDER TIME_WIN GAMMA TWIN- TWIN+ "
@@ -137,22 +137,14 @@ def _measure(vx, vy):
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory, repository_root, denise_binary, mpiexec):
     root = tmp_path_factory.mktemp("psv_p3_rayleigh")
-    previous = os.environ.get("DENISE_PSV_EXACT_FREE_SURFACE")
-    os.environ["DENISE_PSV_EXACT_FREE_SURFACE"] = "1"
-    try:
-        out = {}
-        for arm, q in ARMS.items():
-            directory = root / arm
-            _write(directory, q=q, free_surface=True)
-            out[arm] = _run(directory, repository_root, denise_binary, mpiexec)
-        directory = root / "control"
-        _write(directory, q=ARMS["E"], free_surface=False)
-        out["control"] = _run(directory, repository_root, denise_binary, mpiexec)
-    finally:
-        if previous is None:
-            os.environ.pop("DENISE_PSV_EXACT_FREE_SURFACE", None)
-        else:
-            os.environ["DENISE_PSV_EXACT_FREE_SURFACE"] = previous
+    out = {}
+    for arm, q in ARMS.items():
+        directory = root / arm
+        _write(directory, q=q, free_surface=True)
+        out[arm] = _run(directory, repository_root, denise_binary, mpiexec)
+    directory = root / "control"
+    _write(directory, q=ARMS["E"], free_surface=False)
+    out["control"] = _run(directory, repository_root, denise_binary, mpiexec)
     return root, out
 
 
