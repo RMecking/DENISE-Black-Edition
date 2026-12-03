@@ -446,7 +446,7 @@ void FWI_PSV()
        * the diagonal data operator of the exact objective (W^2 r). */
       if((TIME_FILT || nsrc>1 || visco_psv_exact_data_selection_active()) &&
          (SEISMO!=1 || N_ORDER!=0 || NORMALIZE!=0 || TIMELAPSE!=0 || QUELLTYPB!=1))
-        err(" New exact visco PSV data operator requires SEISMO=1, N_ORDER=NORMALIZE=TIMELAPSE=0 and QUELLTYPB=1; transformed residuals are not qualified (data selection: TIMEWIN 0/1, OFFSET_MUTE, TRKILL, record 171). ");
+        err(" New exact visco PSV data operator requires SEISMO=1, N_ORDER=NORMALIZE=TIMELAPSE=0 and QUELLTYPB=1; transformed/weighted residuals are not qualified (data selection: TIMEWIN 0/1, OFFSET_MUTE, TRKILL, record 171). ");
       visco_psv_exact_data_selection_stage(nstage, acq.recpos, ntr_glob, acq.srcpos, nsrc, READREC);
       if(TIME_FILT && (ORDER<1 || !isfinite(FC_END) || !isfinite(FC_START) ||
          FC_END<=0.0f || FC_END>=0.5f/DT || FC_START<0.0f || FC_START>=FC_END))

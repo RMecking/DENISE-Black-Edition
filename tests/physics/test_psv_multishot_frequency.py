@@ -226,9 +226,9 @@ def test_filtered_residual_modifiers_fail_closed(
             timeout_seconds=120)
     assert result.returncode!=0,result_summary(result)
     output=result.stdout_path.read_text()+result.stderr_path.read_text()
-    # PSV-P-3b: the operator guard names transformed residuals; invalid
-    # data-selection values are rejected by the P-3b range check.
-    guard=('transformed residuals are not qualified' in output or
+    # PSV-P-3b: invalid data-selection values are rejected by the P-3b
+    # range check instead of the operator guard.
+    guard=('transformed/weighted residuals are not qualified' in output or
            (setting in ('TIMEWIN','OFFSET_MUTE','TRKILL') and
             f'Exact visco PSV FWI: {setting} must be' in output))
     earlier_cuda_envelope=(backend=='cuda' and setting=='SEISMO' and
