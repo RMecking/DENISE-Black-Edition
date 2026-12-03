@@ -155,7 +155,7 @@ int visco_sh_distributed_material_gradient_vjp(
 
     status = 0;
 reconcile_material_halo:
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "material halo inputs", status);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "material halo inputs", status);
     if (status != 0) goto cleanup;
     /* Reverse the actual V-then-H matcopy graph as H^T then V^T. */
     status = matcopy_SH_adjoint(

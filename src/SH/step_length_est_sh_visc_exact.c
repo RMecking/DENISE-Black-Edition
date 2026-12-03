@@ -27,13 +27,13 @@ static int exact_line_search_scalars_match(
     double_values[1] = (double)request->initial_alpha;
     double_values[2] = (double)request->scale_factor;
     if (MPI_Allreduce(double_values, double_min, 3, MPI_DOUBLE, MPI_MIN,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (MPI_Allreduce(double_values, double_max, 3, MPI_DOUBLE, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (MPI_Allreduce(&request->max_retries, &retries_min, 1, MPI_INT,
-                      MPI_MIN, MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      MPI_MIN, denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (MPI_Allreduce(&request->max_retries, &retries_max, 1, MPI_INT,
-                      MPI_MAX, MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      MPI_MAX, denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if ((double_min[0] != double_max[0]) ||
             (double_min[1] != double_max[1]) ||
             (double_min[2] != double_max[2]) ||
@@ -54,13 +54,13 @@ static int exact_line_search_evaluate(
     status = visco_sh_exact_trial_objective(&trial, &trial_result);
     local_failure = (status != 0) || !isfinite(trial_result.objective);
     if (MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (any_failure) return (status == -2) ? -2 : -1;
 
     if (MPI_Allreduce(&trial_result.objective, &objective_min, 1, MPI_DOUBLE,
-                      MPI_MIN, MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      MPI_MIN, denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (MPI_Allreduce(&trial_result.objective, &objective_max, 1, MPI_DOUBLE,
-                      MPI_MAX, MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      MPI_MAX, denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (objective_min != objective_max) return -1;
     *objective = objective_min;
     return 0;
@@ -81,7 +81,7 @@ int step_length_est_sh_visc_exact(
 
     local_failure = exact_line_search_preflight(request, result) != 0;
     if (MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (any_failure) return -1;
     status = exact_line_search_scalars_match(request);
     if (status != 0) return status;
@@ -130,12 +130,12 @@ int step_length_est_sh_visc_exact(
     selected = calc_opt_step(objectives, alphas, 1);
     local_failure = !isfinite(selected) || (selected < 0.0f);
     if (MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (any_failure) return -1;
     if (MPI_Allreduce(&selected, &selected_min, 1, MPI_FLOAT, MPI_MIN,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (MPI_Allreduce(&selected, &selected_max, 1, MPI_FLOAT, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (selected_min != selected_max) return -1;
     selected = selected_min;
     if (exact_line_search_same_alpha(selected, alphas[1])) {

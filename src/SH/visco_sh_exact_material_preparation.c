@@ -118,7 +118,7 @@ int visco_sh_exact_prepare_visco_material(
     int i, j, l, invalid, any_invalid;
     invalid = preparation_validate(request, &mapping) != 0;
     if (MPI_Allreduce(&invalid, &any_invalid, 1, MPI_INT, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (any_invalid) return -1;
 
     t = request->target;

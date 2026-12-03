@@ -3,11 +3,13 @@
  *
  * Per shot: impulse source e_1 (sample 1), stage filter B on it and on the
  * observed traces (SH-S2), impulse forward (mode 2: receiver traces only, no
- * trajectory, no energy), gather of the basis traces and weights to MYID 0,
- * estimation there (src/SH/visco_sh_exact_stf.c), broadcast of the signal v,
+ * trajectory, no energy), gather of the basis traces and weights to the root
+ * of the shot group (MYID_SHOT 0), estimation there
+ * (src/SH/visco_sh_exact_stf.c), broadcast of the signal v in the group,
  * and the forward source B v.  The shot objective is D(v) + eps/2 |v|^2.
  * Per stage: eps of every shot (frozen at its first evaluation) and, for
- * INV_STF = 3, the fixed signal of every shot.
+ * INV_STF = 3, the fixed signal of every shot; with shot groups (SH-K8) the
+ * state of a shot lives on the root of the group that computes the shot.
  * Contract: docs/sh_s3_stf_contract.md. */
 
 #include <math.h>
@@ -115,23 +117,80 @@ int visco_sh_exact_stf_stage_begin(int stage, int nshots) {
     return 0;
 }
 
+/* SH-K8: per-shot rows of the stage state, copied from the group that
+ * computed the shot (group (s-1) % G).  doubles: eps, D, E, relres, nw
+ * signal values; ints: last_set, it_last. */
+#define STF_ROW_D(nw) (4 + (nw))
+#define STF_ROW_I 2
+
+static void stf_pack_row(int s, double *d, int *k) {
+    d[0] = stfs.eps[s]; d[1] = stfs.d_last[s]; d[2] = stfs.e_last[s];
+    d[3] = stfs.res_last[s];
+    memcpy(d + 4, stfs.v_last + (size_t)s * stfs.nw, (size_t)stfs.nw * sizeof(double));
+    k[0] = stfs.last_set[s]; k[1] = stfs.it_last[s];
+}
+
 /* MYID 0 writes <prefix>_stage_<s>_it_<k>.stf (nshots rows of nw binary32).
- * Local status (call on every rank; only MYID 0 writes). */
+ * Call on every rank.  With shot groups the roots of the groups (DOMAIN_COMM
+ * of MYID_SHOT 0, rank = group) send their rows to MYID 0 first; each row is
+ * taken as a copy from the group that computed the shot.  Local status. */
 int visco_sh_exact_stf_write(const char *prefix, int stage, int iteration) {
-    extern int MYID;
+    extern int MYID, MYID_SHOT;
+    extern MPI_Comm DOMAIN_COMM;
     char name[STRING_SIZE2];
-    FILE *fp;
-    float *row;
-    int s, j, status = 0;
-    if (stfs.mode == 0 || MYID != 0) return 0;
+    FILE *fp = NULL;
+    float *row = NULL;
+    double *d_rows = NULL, *d_all = NULL;
+    int *i_rows = NULL, *i_all = NULL;
+    int s, j, status = 0, groups = visco_sh_exact_group_count();
+    int nd = STF_ROW_D(stfs.nw), nshots = stfs.nshots;
+    if (stfs.mode == 0 || MYID_SHOT != 0) return 0;
+    d_rows = (double *)malloc((size_t)nshots * nd * sizeof(double));
+    i_rows = (int *)malloc((size_t)nshots * STF_ROW_I * sizeof(int));
+    if ((d_rows == NULL) || (i_rows == NULL)) status = -2;
+    for (s = 1; (status == 0) && (s <= nshots); ++s)
+        stf_pack_row(s, d_rows + (size_t)(s - 1) * nd, i_rows + (size_t)(s - 1) * STF_ROW_I);
+    if (groups > 1) {
+        int failed = status != 0, any_failed = 0;
+        if (MPI_Allreduce(&failed, &any_failed, 1, MPI_INT, MPI_MAX, DOMAIN_COMM) != MPI_SUCCESS)
+            return exact_sh_abort_phase(DOMAIN_COMM, "SH-S3 output gather", -2);
+        if (any_failed) { free(d_rows); free(i_rows); return -2; }
+        if (MYID == 0) {
+            d_all = (double *)malloc((size_t)groups * nshots * nd * sizeof(double));
+            i_all = (int *)malloc((size_t)groups * nshots * STF_ROW_I * sizeof(int));
+            if ((d_all == NULL) || (i_all == NULL))
+                return exact_sh_abort_phase(DOMAIN_COMM, "SH-S3 output buffers", -2);
+        }
+        if ((MPI_Gather(d_rows, nshots * nd, MPI_DOUBLE, d_all, nshots * nd, MPI_DOUBLE,
+                        0, DOMAIN_COMM) != MPI_SUCCESS) ||
+                (MPI_Gather(i_rows, nshots * STF_ROW_I, MPI_INT, i_all,
+                            nshots * STF_ROW_I, MPI_INT, 0, DOMAIN_COMM) != MPI_SUCCESS))
+            return exact_sh_abort_phase(DOMAIN_COMM, "SH-S3 output gather", -2);
+        if (MYID == 0)
+            for (s = 1; s <= nshots; ++s) {
+                int owner = (s - 1) % groups;
+                memcpy(d_rows + (size_t)(s - 1) * nd,
+                       d_all + ((size_t)owner * nshots + (s - 1)) * nd,
+                       (size_t)nd * sizeof(double));
+                memcpy(i_rows + (size_t)(s - 1) * STF_ROW_I,
+                       i_all + ((size_t)owner * nshots + (s - 1)) * STF_ROW_I,
+                       (size_t)STF_ROW_I * sizeof(int));
+            }
+        free(d_all); free(i_all);
+    }
+    if (MYID != 0) { free(d_rows); free(i_rows); return 0; }
     snprintf(name, sizeof(name), "%s_stage_%d_it_%d.stf", prefix, stage, iteration);
-    row = (float *)malloc((size_t)stfs.nw * sizeof(float));
-    fp = fopen(name, "wb");
-    if ((row == NULL) || (fp == NULL)) status = -3;
-    for (s = 1; (status == 0) && (s <= stfs.nshots); ++s) {
+    if (status == 0) {
+        row = (float *)malloc((size_t)stfs.nw * sizeof(float));
+        fp = fopen(name, "wb");
+        if ((row == NULL) || (fp == NULL)) status = -3;
+    }
+    for (s = 1; (status == 0) && (s <= nshots); ++s) {
+        const double *d = d_rows + (size_t)(s - 1) * nd;
+        const int *k = i_rows + (size_t)(s - 1) * STF_ROW_I;
         double vmax = 0.0, vnorm = 0.0;
         for (j = 0; j < stfs.nw; ++j) {
-            double x = stfs.last_set[s] ? stfs.v_last[(size_t)s * stfs.nw + j] : 0.0;
+            double x = k[0] ? d[4 + j] : 0.0;
             row[j] = (float)x;
             if (fabs(x) > vmax) vmax = fabs(x);
             vnorm += x * x;
@@ -140,11 +199,12 @@ int visco_sh_exact_stf_write(const char *prefix, int stage, int iteration) {
         /* data misfit and regularisation term separately, signal amplitude */
         printf("Exact SH STF: stage %d it %d shot %d D %e E %e eps %e max|v| %e |v| %e "
                "pcg_it %d relres %e\n",
-               stage, iteration, s, stfs.d_last[s], stfs.e_last[s], stfs.eps[s], vmax,
-               sqrt(vnorm), stfs.it_last[s], stfs.res_last[s]);
+               stage, iteration, s, d[1], d[2], d[0], vmax,
+               sqrt(vnorm), k[1], d[3]);
     }
     if (fp != NULL && fclose(fp) != 0) status = -3;
     free(row);
+    free(d_rows); free(i_rows);
     return status;
 }
 
@@ -166,7 +226,7 @@ int visco_sh_exact_stf_prepare_shot(
         const struct visco_sh_exact_multi_shot_request *request, int ishot,
         int nshots, int nsrc_local, int nrec_local, int nrec_global,
         double **data_weight, double *phi_shot) {
-    extern int MYID, TIME_FILT, ORDER;
+    extern int MYID_SHOT, TIME_FILT, ORDER;
     extern float FC_START, FC_END;
     struct acq *acq = request->acquisition;
     float **section = request->legacy_fwi_seismogram->sectionread;
@@ -181,7 +241,7 @@ int visco_sh_exact_stf_prepare_shot(
     *phi_shot = 0.0;
     if ((stfs.mode == 0) || (ishot < 1) || (ishot > stfs.nshots) || (nshots != stfs.nshots))
         status = -1;
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "SH-S3 stage state", status);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "SH-S3 stage state", status);
     if (status != 0) return status;
 
     /* impulse e_1, B on it and on the observed traces, weights.  The signal
@@ -196,7 +256,7 @@ int visco_sh_exact_stf_prepare_shot(
     status = exact_sh_s2_filter_shot(acq->signals, nsrc_local, section, nrec_global, ns);
     if (status == 0)
         status = exact_sh_s2_shot_weights(acq, ishot, nrec_local, nrec_global, ns, data_weight);
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "SH-S3 impulse source and data operators", status);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "SH-S3 impulse source and data operators", status);
     if (status != 0) return status;
 
     /* impulse forward: receiver traces only */
@@ -206,18 +266,18 @@ int visco_sh_exact_stf_prepare_shot(
             NULL, NULL, request->hin, request->dtinv_help, 2,
             request->request_send, request->request_receive);
 
-    /* gather basis traces and weights to MYID 0 (one owner per receiver) */
+    /* gather basis traces and weights to the group root (one owner per receiver) */
     g_loc = (float *)calloc(size, sizeof(float));
     if (weighted) w_loc = (double *)calloc(size, sizeof(double));
     v = (double *)calloc((size_t)nw, sizeof(double));
     if ((g_loc == NULL) || (weighted && (w_loc == NULL)) || (v == NULL)) status = -2;
-    if ((status == 0) && (MYID == 0)) {
+    if ((status == 0) && (MYID_SHOT == 0)) {
         g_glob = (float *)calloc(size, sizeof(float));
         d_glob = (float *)malloc(size * sizeof(float));
         if (weighted) w_glob = (double *)calloc(size, sizeof(double));
         if ((g_glob == NULL) || (d_glob == NULL) || (weighted && (w_glob == NULL))) status = -2;
     }
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "SH-S3 gather buffers", status);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "SH-S3 gather buffers", status);
     if (status != 0) goto done;
     for (i = 1; i <= nrec_local; ++i) {
         int gi = acq->recpos_loc[3][i];
@@ -227,14 +287,14 @@ int visco_sh_exact_stf_prepare_shot(
                 w_loc[(size_t)(gi - 1) * ns + (n - 1)] = (*data_weight)[(size_t)(i - 1) * ns + (n - 1)];
         }
     }
-    if (MPI_Reduce(g_loc, g_glob, (int)size, MPI_FLOAT, MPI_SUM, 0, MPI_COMM_WORLD) != MPI_SUCCESS ||
+    if (MPI_Reduce(g_loc, g_glob, (int)size, MPI_FLOAT, MPI_SUM, 0, denise_sh_group_comm()) != MPI_SUCCESS ||
             (weighted && MPI_Reduce(w_loc, w_glob, (int)size, MPI_DOUBLE, MPI_SUM, 0,
-                                    MPI_COMM_WORLD) != MPI_SUCCESS)) {
-        status = exact_sh_abort_phase(MPI_COMM_WORLD, "SH-S3 gather", -2);
+                                    denise_sh_group_comm()) != MPI_SUCCESS)) {
+        status = exact_sh_abort_phase(denise_sh_group_comm(), "SH-S3 gather", -2);
         goto done;
     }
 
-    if (MYID == 0) {
+    if (MYID_SHOT == 0) {
         struct visco_sh_exact_stf_problem p, pe;
         double dterm = 0.0, eterm = 0.0, relres = 0.0, *w_est = NULL;
         int iterations = 0, local = 0, kept;
@@ -304,9 +364,9 @@ int visco_sh_exact_stf_prepare_shot(
         head[0] = (double)local; head[1] = dterm; head[2] = eterm; head[3] = (double)iterations;
         free(w_est);
     }
-    if ((MPI_Bcast(head, 4, MPI_DOUBLE, 0, MPI_COMM_WORLD) != MPI_SUCCESS) ||
-            (MPI_Bcast(v, nw, MPI_DOUBLE, 0, MPI_COMM_WORLD) != MPI_SUCCESS)) {
-        status = exact_sh_abort_phase(MPI_COMM_WORLD, "SH-S3 broadcast", -2);
+    if ((MPI_Bcast(head, 4, MPI_DOUBLE, 0, denise_sh_group_comm()) != MPI_SUCCESS) ||
+            (MPI_Bcast(v, nw, MPI_DOUBLE, 0, denise_sh_group_comm()) != MPI_SUCCESS)) {
+        status = exact_sh_abort_phase(denise_sh_group_comm(), "SH-S3 broadcast", -2);
         goto done;
     }
     status = (int)head[0];

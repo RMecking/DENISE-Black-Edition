@@ -1362,6 +1362,45 @@ int visco_sh_exact_objective(
         const struct visco_sh_exact_multi_shot_request *request,
         struct visco_sh_exact_multi_shot_result *result);
 
+/* SH-K8 shot groups (docs/sh_k8_shot_parallel_contract.md).  The exact SH
+ * path computes every model-space quantity redundantly in each group on the
+ * group communicator (Koehn's SHOT_COMM, congruent to MPI_COMM_WORLD with one
+ * group).  Shot ishot is computed by group (ishot-1) % G in round
+ * (ishot-1) / G; the contributions of a round are gathered over DOMAIN_COMM
+ * and added in shot order (src/SH/visco_sh_exact_shot_groups.c).
+ * The *_impl definitions are declared weak: standalone unit harnesses that
+ * link single SH files without the DENISE driver have no shot groups and fall
+ * back to one group on MPI_COMM_WORLD.  The program links the definitions
+ * (src/Makefile) and FWI_SH_visc.c rejects NCOLORS > 1 without them. */
+MPI_Comm visco_sh_exact_shot_comm_impl(void) __attribute__((weak));
+int visco_sh_exact_group_count_impl(void) __attribute__((weak));
+int visco_sh_exact_group_index_impl(void) __attribute__((weak));
+int visco_sh_exact_round_gather_impl(const double *head, int nhead, double *heads,
+        const float *fields, int nfield, float *all_fields) __attribute__((weak));
+static inline MPI_Comm denise_sh_group_comm(void) {
+   return visco_sh_exact_shot_comm_impl ? visco_sh_exact_shot_comm_impl() : MPI_COMM_WORLD;
+}
+static inline int visco_sh_exact_group_count(void) {
+   return visco_sh_exact_group_count_impl ? visco_sh_exact_group_count_impl() : 1;
+}
+static inline int visco_sh_exact_group_index(void) {
+   return visco_sh_exact_group_index_impl ? visco_sh_exact_group_index_impl() : 0;
+}
+/* Collective over DOMAIN_COMM with G > 1; a copy with one group.
+ * heads[g*nhead + k] and all_fields[g*nfield + n] receive group g's
+ * contribution.  Returns 0, -1 (arguments) or -2 (communication). */
+static inline int visco_sh_exact_round_gather(const double *head, int nhead, double *heads,
+        const float *fields, int nfield, float *all_fields) {
+   if (visco_sh_exact_round_gather_impl)
+      return visco_sh_exact_round_gather_impl(head, nhead, heads, fields, nfield, all_fields);
+   if ((nhead < 1) || (nfield < 0) || (head == NULL) || (heads == NULL) ||
+         ((nfield > 0) && ((fields == NULL) || (all_fields == NULL))))
+      return -1;
+   memcpy(heads, head, (size_t)nhead * sizeof(double));
+   if (nfield > 0) memcpy(all_fields, fields, (size_t)nfield * sizeof(float));
+   return 0;
+}
+
 /* SH-S2 data-space operators (src/SH/visco_sh_exact_data_operators.c),
  * local, no MPI; contract docs/sh_s2_data_operators_contract.md. */
 int visco_sh_exact_read_picks(const char *prefix, int ishot, int ntr_glob,
