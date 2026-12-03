@@ -598,16 +598,20 @@ int  c=0, lineno=0, l;
 	 /* PSV-P-3b: optional amplitude weight of the exact visco-PSV
 	  * objective; defaults DATA_WEIGHT=0, EPS=0.01, POWER=0, REF=0. */
 	 case 171 :
-	   fscanf(fp_in,"%s =%i",s,&DATA_WEIGHT);
+	   if(fscanf(fp_in,"%s =%i",s,&DATA_WEIGHT)!=2)
+	      err(" PSV-P-3b record 171 DATA_WEIGHT is not a number. ");
 	    break;
 	 case 172 :
-	   fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_EPS);
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_EPS)!=2)
+	      err(" PSV-P-3b record 172 DATA_WEIGHT_EPS is not a number. ");
 	    break;
 	 case 173 :
-	   fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_POWER);
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_POWER)!=2)
+	      err(" PSV-P-3b record 173 DATA_WEIGHT_POWER is not a number. ");
 	    break;
 	 case 174 :
-	   fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_REF);
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_REF)!=2)
+	      err(" PSV-P-3b record 174 DATA_WEIGHT_REF is not a number. ");
 	    break;
 	 default:
 	    break;

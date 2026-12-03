@@ -53,8 +53,10 @@ W(trace, k) = a(trace) * w_T(trace, k) * m(trace) * m_k(k)
     x_ref from record 174.
 
 a depends only on the observed data and the geometry, never on the model.
-Within a stage it is the same for every iteration and line-search trial.
-G1 is recomputed with the filter and window of each stage.  The data
+It is computed once per stage and shot, at the first evaluation of the
+shot in the stage, and reused for every later iteration and line-search
+trial of that stage (also the mask and the picks).  Each stage start
+discards them, so G1 follows the filter and window of each stage.  The data
 operator is linear and diagonal, so the adjoint source is W^2 r with
 r = s - B d, and the gradient stays exact.  Forward, adjoint, raw gradient,
 free surface, line search, projection and L-BFGS are unchanged.
@@ -74,7 +76,12 @@ the domain decomposition, and no communication is needed.
 | `NORMALIZE` | model-dependent normalisation | rejected; use record 171 = 1 |
 
 A single unfiltered exact shot with `TIMEWIN`, `OFFSET_MUTE` or `TRKILL`
-used the historical residual before.  It now uses this objective.
+used the historical residual before.  It now uses this objective, and, as
+with a filter or several shots, it is always part of J: `TESTSHOTS` does
+not remove it, so J and the adjoint source always cover the same shots.
+
+The selection exists only for `PHYSICS`=1.  The acoustic FWI shares
+`calc_res_PSV` and keeps its historical residual.
 
 ## Interface
 
@@ -98,15 +105,20 @@ There is no per-stage pick record (option W1).
   outside {0, 1};
 - with `TIMEWIN`=1: negative or non-finite `GAMMA`, `TWIN-` or `TWIN+`;
 - with an offset mute: `OFFSETC` <= 0;
-- records 171-174 out of range;
+- records 171-174 out of range, or not numeric (read at start);
 - with `TIMEWIN`=1 and `READREC` != 2: a missing pick file, or one with
   fewer finite values than receivers;
 - `TRKILL_FILE` missing or short, or holding values other than 0/1;
-- a stage whose masks remove every trace of every shot.
+- a stage whose masks remove every trace of every shot;
+- with `READREC`=2 (receivers per shot): `OFFSET_MUTE` != 0 or `TRKILL`=1.
+  The kill file has no format for varying receiver counts, and the stage
+  could not count the kept traces before the evaluation.
 
-With `READREC`=2 the pick and kill files are checked when a shot is first
+With `READREC`=2 the pick files are checked when a shot is first
 evaluated.  A shot without kept traces contributes nothing.  With G1 a shot
-whose selected observed data are all zero is rejected.
+whose selected observed data are all zero is rejected.  A weight whose
+adjoint source W^2 r (or J) is not finite in binary32, for example G2 with
+p = 4 and a tiny x_ref, stops the run when the residual is formed.
 
 **Log:** each stage with a selection prints one stdout line
 `Exact PSV data selection: stage <n> ...` with all effective values and the
@@ -139,8 +151,13 @@ with two shots and seven receivers in rows 1 and 2:
   interior directions.  The P-3 tolerance applies: 2 % relative, same sign.
 - **Decomposition:** the combination is byte-identical on 1x1 and 2x2
   ranks.
-- **Validation:** nine invalid configurations fail closed, and the stage
-  line names the effective values.
+- **Validation:** twelve invalid configurations fail closed with their
+  named message, and the stage line names the effective values.
+- **Shot set:** an unfiltered single shot gives the same J and raw gradient
+  whether `TESTSHOTS` includes it or not.
+- **Acoustic FWI:** with `TIMEWIN`=1 it runs with its historical residual and
+  never prints the selection line (on the development machine its outputs
+  were also byte-identical to the base).
 
 `tests/physics/test_psv_p3b_data_selection_cuda.py` (optional
 prerequisite) shows CPU against CUDA, byte-identical with the combination.
@@ -158,4 +175,10 @@ boundary or material changes.
   vx and vy are not supported.
 - `TRKILL` acts per trace for both components and for all stages.
 - G1 with a very small eps amplifies weak, noisy traces.
-- `TIMEWIN`=1 with `READREC`=2 is checked only at evaluation.
+- `TIMEWIN`=1 with `READREC`=2 is checked only at evaluation;
+  `OFFSET_MUTE` and `TRKILL` are not available with `READREC`=2.
+- `NORMALIZE` != 0 is rejected only when the new data operator is in use
+  (a selection, a filter or several shots).  An unfiltered single exact
+  shot without selection keeps its historical behaviour, as in the base.
+- The new path does not call the historical `calc_energy` (the PSV path
+  never reads its result; with `TRKILL` it leaks memory).

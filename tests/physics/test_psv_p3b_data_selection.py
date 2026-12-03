@@ -282,19 +282,27 @@ def test_combined_selection_is_byte_identical_on_2x2(experiment):
     assert math.isclose(distributed["objective"], serial["objective"], rel_tol=1e-12)
 
 
-@pytest.mark.parametrize("label,workflow,parameters,records", [
-    ("timewin2", dict(TIME_WIN=2), {}, {}),
-    ("normalize", dict(NORMALIZE=1), {}, {}),
-    ("offsetc0", dict(OFFSET_MUTE=1, OFFSETC=0.0), {}, {}),
-    ("weight3", {}, {}, dict(DATA_WEIGHT=3)),
-    ("eps0", {}, {}, dict(DATA_WEIGHT=1, DATA_WEIGHT_EPS=0.0)),
-    ("ref0", {}, {}, dict(DATA_WEIGHT=2, DATA_WEIGHT_POWER=1.0, DATA_WEIGHT_REF=0.0)),
-    ("all_muted", dict(OFFSET_MUTE=1, OFFSETC=1.0), {}, {}),
-    ("missing_picks", dict(TIME_WIN=1), dict(PICKS_FILE="picked_times/absent_"), {}),
-    ("short_kill", {}, dict(TRKILL=1, TRKILL_FILE="trace_kill/short.dat"), {}),
+@pytest.mark.parametrize("label,workflow,parameters,records,message", [
+    ("timewin2", dict(TIME_WIN=2), {}, {}, "TIMEWIN must be 0 or 1"),
+    ("normalize", dict(NORMALIZE=1), {}, {}, "transformed/weighted residuals are not qualified"),
+    ("offsetc0", dict(OFFSET_MUTE=1, OFFSETC=0.0), {}, {}, "OFFSET_MUTE requires OFFSETC > 0"),
+    ("weight3", {}, {}, dict(DATA_WEIGHT=3), "record 171 DATA_WEIGHT must be 0, 1 or 2"),
+    ("eps0", {}, {}, dict(DATA_WEIGHT=1, DATA_WEIGHT_EPS=0.0), "DATA_WEIGHT=1 requires 0 < DATA_WEIGHT_EPS"),
+    ("ref0", {}, {}, dict(DATA_WEIGHT=2, DATA_WEIGHT_POWER=1.0, DATA_WEIGHT_REF=0.0),
+     "DATA_WEIGHT=2 requires DATA_WEIGHT_REF"),
+    ("g2_overflow", {}, {}, dict(DATA_WEIGHT=2, DATA_WEIGHT_POWER=4.0, DATA_WEIGHT_REF=1e-10),
+     "weighted residual W^2 r is not finite"),
+    ("weight_text", {}, {}, dict(DATA_WEIGHT="G1"), "record 171 DATA_WEIGHT is not a number"),
+    ("all_muted", dict(OFFSET_MUTE=1, OFFSETC=1.0), {}, {}, "removes every trace of the stage"),
+    ("readrec2_mute", dict(OFFSET_MUTE=1, OFFSETC=150.0), dict(READREC=2), {},
+     "OFFSET_MUTE and TRKILL are not qualified with READREC=2"),
+    ("missing_picks", dict(TIME_WIN=1), dict(PICKS_FILE="picked_times/absent_"), {},
+     "pick file PICKS_FILE<shot>.dat could not be opened"),
+    ("short_kill", {}, dict(TRKILL=1, TRKILL_FILE="trace_kill/short.dat"), {},
+     "TRKILL_FILE needs NSRC x NTR values 0 or 1"),
 ])
 def test_invalid_selection_fails_closed(experiment, repository_root, denise_binary, mpiexec,
-                                        label, workflow, parameters, records):
+                                        label, workflow, parameters, records, message):
     e = experiment
     d = e["root"] / f"reject_{label}"
     _prepare(d, e["model"], case=None, observed=e["truth"])
@@ -312,3 +320,49 @@ def test_invalid_selection_fails_closed(experiment, repository_root, denise_bina
         _set_workflow(d, **workflow)
     result = _run(d, repository_root, denise_binary, mpiexec)
     assert result.returncode != 0, result_summary(result)
+    output = (Path(result.stdout_path).read_text(encoding="utf-8", errors="replace") +
+              Path(result.stderr_path).read_text(encoding="utf-8", errors="replace"))
+    assert message in output, (label, result_summary(result))
+
+
+def test_single_unfiltered_shot_ignores_the_testshot_selection(experiment, repository_root,
+                                                               denise_binary, mpiexec):
+    """Review finding 1: with a data selection, an unfiltered single shot is
+    always in J, as in the line search, so J and the adjoint source agree
+    whatever TESTSHOTS says."""
+    e = experiment
+    runs = {}
+    for name, testshots in (("included", "1,1,1"), ("excluded", "2,2,1")):
+        d = e["root"] / f"single_shot_{name}"
+        _prepare(d, e["model"], case="timewin", observed=e["truth"])
+        (d / "source.dat").write_text(f"1\n{SHOTS[0][0]} 0.0 {SHOTS[0][1]} 0.0 13.0 1.0 20.0 1\n",
+                                      encoding="ascii")
+        _set_parameters(d, TESTSHOTS=testshots)
+        runs[name] = _gradient_run(d, repository_root, denise_binary, mpiexec)
+    assert runs["included"]["objective"] > 0.0
+    assert runs["excluded"]["objective"] == runs["included"]["objective"]
+    for f in g.PHYSICAL_FIELDS:
+        assert runs["excluded"]["raw"][f] == runs["included"]["raw"][f], f
+
+
+def test_acoustic_fwi_keeps_its_own_residual(experiment, repository_root, denise_binary, mpiexec):
+    """Review finding 2: FWI_AC shares calc_res_PSV; with TIMEWIN=1 it must
+    keep the historical residual and never enter the P-3b selection."""
+    e = experiment
+    truth, fwi = e["root"] / "acoustic_truth", e["root"] / "acoustic_fwi"
+    _prepare(truth, g._target_model(e["model"], _config()), case=None, mode=0)
+    _prepare(fwi, e["model"], case="timewin")
+    for d, extra in ((truth, {}), (fwi, dict(QUELLTYPB=4))):
+        text = (d / "denise.inp").read_text(encoding="ascii")
+        (d / "denise.inp").write_text(text.replace("FREE_SURF_EXACT =1", "FREE_SURF_EXACT =0"),
+                                      encoding="ascii")
+        _set_parameters(d, PHYSICS=2, SEISMO=2, SEIS_FILE_P="su/synthetic_p.su", **extra)
+    result = _run(truth, repository_root, denise_binary, mpiexec, gradient=False)
+    assert result.returncode == 0, result_summary(result)
+    for n in range(1, len(SHOTS) + 1):
+        (fwi / f"observed_p.su.shot{n}").write_bytes(
+            (truth / "su" / f"synthetic_p.su.shot{n}").read_bytes())
+    result = _run(fwi, repository_root, denise_binary, mpiexec, gradient=False)
+    assert result.returncode == 0, result_summary(result)
+    assert "Exact PSV data selection" not in Path(result.stdout_path).read_text(
+        encoding="utf-8", errors="replace")

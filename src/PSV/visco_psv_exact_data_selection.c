@@ -137,7 +137,7 @@ static void absorb_component(struct seisPSVfwi *fwi, float **data, int ntr,
                              int ntr_glob, int ns, int **recpos_loc,
                              const int *kept, const double *picks, double *norm2) {
     int i, k;
-    if (DATA_WEIGHT == 1)
+    if (DATA_WEIGHT == 1 && norm2 != NULL)
         for (i = 1; i <= ntr_glob; i++) {
             if (!kept[i]) continue;
             for (k = 1; k <= ns; k++) {
@@ -151,103 +151,152 @@ static void absorb_component(struct seisPSVfwi *fwi, float **data, int ntr,
 }
 
 /* Weighted residual of one component: sectiondiff holds W^2 r reversed in
- * time (index ns-k+1 is physical sample k, as calc_res), L2 += 1/2 (W r)^2. */
+ * time (index ns-k+1 is physical sample k, as calc_res), L2 += 1/2 (W r)^2.
+ * A weight that overflows the binary32 adjoint source (or J) is rejected. */
 static double weighted_residual(float **data, float **synthetic, float **diff,
                                 int ntr, int ns, int **recpos_loc,
                                 const double *trace_weight, const double *picks,
                                 int swstestshot, double L2) {
-    int i, k;
+    int i, k, finite = 1;
     for (i = 1; i <= ntr; i++) {
         int g = recpos_loc[3][i];
         for (k = 1; k <= ns; k++) {
             float r = synthetic[i][k] - data[i][k];
             double w = trace_weight[g] * sample_weight(k, ns, picks[g]);
             double wr = w * (double)r;
-            diff[i][ns - k + 1] = (float)(w * wr);
+            float source = (float)(w * wr);
+            finite &= isfinite(source) && isfinite(wr * wr);
+            diff[i][ns - k + 1] = source;
             if (swstestshot == 1) L2 += 0.5 * wr * wr;
         }
     }
+    if (!finite || !isfinite(L2))
+        err(" Exact visco PSV FWI: the weighted residual W^2 r is not finite in binary32 (record 171-174 weight too large). ");
     return L2;
+}
+
+/* Weights of one stage (proposal section 4: computed once per stage).  The
+ * entry of a shot is filled at its first evaluation in the stage from the
+ * observed data and geometry and reused by every later evaluation (base
+ * and line-search trials) of that stage; visco_psv_exact_data_selection_stage
+ * discards all entries at each stage start. */
+struct selection_entry {
+    int ntr_glob;
+    int *kept;
+    double *picks, *trace_weight;
+};
+static struct selection_entry *selection_cache = NULL;
+static int selection_cache_nsrc = 0;
+
+static void selection_cache_clear(void) {
+    int n;
+    for (n = 0; n < selection_cache_nsrc; n++) {
+        struct selection_entry *e = &selection_cache[n];
+        if (e->ntr_glob > 0) {
+            free_ivector(e->kept, 1, e->ntr_glob);
+            free_dvector(e->picks, 1, e->ntr_glob);
+            free_dvector(e->trace_weight, 1, e->ntr_glob);
+        }
+    }
+    free(selection_cache);
+    selection_cache = NULL;
+    selection_cache_nsrc = 0;
 }
 
 void visco_psv_exact_selected_residual(struct seisPSV *seis,
         struct seisPSVfwi *fwi, int **recpos, int **recpos_loc, int ntr_glob,
         int ntr, int nsrc_glob, float **srcpos, int ishot, int ns, int iter,
         int swstestshot) {
-    int *kept = ivector(1, ntr_glob), *kill = NULL;
-    double *picks = dvector(1, ntr_glob), *norm2 = dvector(1, ntr_glob);
-    double *trace_weight = dvector(1, ntr_glob);
-    int i, nkept = 0;
+    struct selection_entry *e;
+    double *norm2 = NULL;
+    int i, nkept = 0, fill;
     double nmax = 0.0;
 
-    if (TRKILL) {
-        kill = ivector(1, ntr_glob);
-        read_kill_row(ishot, nsrc_glob, ntr_glob, kill);
+    if (selection_cache == NULL) {
+        selection_cache = calloc((size_t)nsrc_glob, sizeof(*selection_cache));
+        if (selection_cache == NULL) err(" Exact visco PSV FWI: out of memory (data selection). ");
+        selection_cache_nsrc = nsrc_glob;
     }
-    if (TIMEWIN == 1) read_picks(ishot, ntr_glob, picks);
-    else for (i = 1; i <= ntr_glob; i++) picks[i] = 0.0;
-    for (i = 1; i <= ntr_glob; i++) {
-        float offset = trace_offset(recpos, i, srcpos, ishot);
-        kept[i] = !(OFFSET_MUTE && offset_muted(offset)) && !(TRKILL && kill[i] == 1);
-        nkept += kept[i];
-        norm2[i] = 0.0;
-        trace_weight[i] = 0.0;
-        if (kept[i] && DATA_WEIGHT == 2) {
-            double x = fmax((double)offset, (double)DATA_WEIGHT_REF);
-            trace_weight[i] = pow(x / (double)DATA_WEIGHT_REF, (double)DATA_WEIGHT_POWER);
-        } else if (kept[i]) trace_weight[i] = 1.0;
+    if (ishot < 1 || ishot > selection_cache_nsrc)
+        err(" Exact visco PSV FWI: shot outside the data-selection cache. ");
+    e = &selection_cache[ishot - 1];
+    fill = (e->ntr_glob == 0);
+    if (!fill && e->ntr_glob != ntr_glob)
+        err(" Exact visco PSV FWI: receiver count of a shot changed within a stage. ");
+
+    if (fill) {
+        int *kill = NULL;
+        e->ntr_glob = ntr_glob;
+        e->kept = ivector(1, ntr_glob);
+        e->picks = dvector(1, ntr_glob);
+        e->trace_weight = dvector(1, ntr_glob);
+        norm2 = dvector(1, ntr_glob);
+        if (TRKILL) {
+            kill = ivector(1, ntr_glob);
+            read_kill_row(ishot, nsrc_glob, ntr_glob, kill);
+        }
+        if (TIMEWIN == 1) read_picks(ishot, ntr_glob, e->picks);
+        else for (i = 1; i <= ntr_glob; i++) e->picks[i] = 0.0;
+        for (i = 1; i <= ntr_glob; i++) {
+            float offset = trace_offset(recpos, i, srcpos, ishot);
+            e->kept[i] = !(OFFSET_MUTE && offset_muted(offset)) && !(TRKILL && kill[i] == 1);
+            nkept += e->kept[i];
+            norm2[i] = 0.0;
+            e->trace_weight[i] = 0.0;
+            if (e->kept[i] && DATA_WEIGHT == 2) {
+                double x = fmax((double)offset, (double)DATA_WEIGHT_REF);
+                e->trace_weight[i] = pow(x / (double)DATA_WEIGHT_REF, (double)DATA_WEIGHT_POWER);
+            } else if (e->kept[i]) e->trace_weight[i] = 1.0;
+        }
+        if (kill) free_ivector(kill, 1, ntr_glob);
     }
     /* A shot without kept traces contributes nothing (the stage check
      * rejects a stage without any kept trace). */
 
     read_component(fwi, ishot, ntr_glob, ns, 1, iter);
     absorb_component(fwi, fwi->sectionvxdata, ntr, ntr_glob, ns, recpos_loc,
-                     kept, picks, norm2);
+                     e->kept, e->picks, fill ? norm2 : NULL);
     read_component(fwi, ishot, ntr_glob, ns, 2, iter);
     absorb_component(fwi, fwi->sectionvydata, ntr, ntr_glob, ns, recpos_loc,
-                     kept, picks, norm2);
+                     e->kept, e->picks, fill ? norm2 : NULL);
 
-    if (DATA_WEIGHT == 1 && nkept > 0) {
+    if (fill && DATA_WEIGHT == 1 && nkept > 0) {
         for (i = 1; i <= ntr_glob; i++)
-            if (kept[i]) nmax = fmax(nmax, sqrt(norm2[i]));
+            if (e->kept[i]) nmax = fmax(nmax, sqrt(norm2[i]));
         if (!(nmax > 0.0))
             err(" Exact visco PSV FWI: DATA_WEIGHT=1 finds no selected observed energy in a shot. ");
         for (i = 1; i <= ntr_glob; i++)
-            if (kept[i])
-                trace_weight[i] = 1.0 / fmax(sqrt(norm2[i]), (double)DATA_WEIGHT_EPS * nmax);
+            if (e->kept[i])
+                e->trace_weight[i] = 1.0 / fmax(sqrt(norm2[i]), (double)DATA_WEIGHT_EPS * nmax);
     }
+    if (norm2) free_dvector(norm2, 1, ntr_glob);
 
+    /* The legacy calc_energy is not called: the PSV path never reads
+     * seisPSVfwi.energy, and with TRKILL calc_energy leaks memory. */
     zero(&fwi->sectionvxdiff[1][1], ntr * ns);
     zero(&fwi->sectionvydiff[1][1], ntr * ns);
     fwi->L2 = weighted_residual(fwi->sectionvxdata, seis->sectionvx, fwi->sectionvxdiff,
-                                ntr, ns, recpos_loc, trace_weight, picks,
+                                ntr, ns, recpos_loc, e->trace_weight, e->picks,
                                 swstestshot, fwi->L2);
-    if (swstestshot == 1)
-        fwi->energy = calc_energy(fwi->sectionvxdata, ntr, ns, fwi->energy,
-                                  ntr_glob, recpos_loc, nsrc_glob, ishot);
     fwi->L2 = weighted_residual(fwi->sectionvydata, seis->sectionvy, fwi->sectionvydiff,
-                                ntr, ns, recpos_loc, trace_weight, picks,
+                                ntr, ns, recpos_loc, e->trace_weight, e->picks,
                                 swstestshot, fwi->L2);
-    if (swstestshot == 1)
-        fwi->energy = calc_energy(fwi->sectionvydata, ntr, ns, fwi->energy,
-                                  ntr_glob, recpos_loc, nsrc_glob, ishot);
-
-    if (kill) free_ivector(kill, 1, ntr_glob);
-    free_ivector(kept, 1, ntr_glob);
-    free_dvector(picks, 1, ntr_glob);
-    free_dvector(norm2, 1, ntr_glob);
-    free_dvector(trace_weight, 1, ntr_glob);
 }
 
-/* Stage start: counts the kept traces of all shots from geometry and the
- * TRKILL file, rejects a stage without any, and prints one stdout line on
- * MYID 0 with the effective settings.  With READREC = 2 the receivers are
- * known only per shot; the count is then reported as unavailable. */
+/* Stage start: discards the weights of the previous stage, counts the kept
+ * traces of all shots from geometry and the TRKILL file, rejects a stage
+ * without any, and prints one stdout line on MYID 0 with the effective
+ * settings.  With READREC = 2 the receivers are known only per shot: trace
+ * masks (OFFSET_MUTE, TRKILL) are rejected there, so no trace is removed and
+ * the count is reported as unavailable. */
 void visco_psv_exact_data_selection_stage(int stage, int **recpos, int ntr_glob,
                                           float **srcpos, int nsrc_glob, int readrec) {
     long total = -1;
+    selection_cache_clear();
     if (!visco_psv_exact_data_selection_active()) return;
     visco_psv_exact_data_selection_check();
+    if (readrec == 2 && (OFFSET_MUTE != 0 || TRKILL != 0))
+        err(" Exact visco PSV FWI: OFFSET_MUTE and TRKILL are not qualified with READREC=2 (per-shot receivers). ");
     if (TIMEWIN == 1 && readrec != 2) {
         double *picks = dvector(1, ntr_glob);
         int ishot;
