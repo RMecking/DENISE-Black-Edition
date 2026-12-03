@@ -103,6 +103,8 @@ extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
 extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
 extern float RTM_ILLUM_EPS;
 extern int FREE_SURF_EXACT;
+extern int DATA_WEIGHT;
+extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
 
 /* definition of local variables */
 char s[120];
@@ -592,6 +594,20 @@ int  c=0, lineno=0, l;
 	  * skipped here (other packages), so a file needs lines up to 169. */
 	 case 170 :
 	   fscanf(fp_in,"%s =%i",s,&FREE_SURF_EXACT);
+	    break;
+	 /* PSV-P-3b: optional amplitude weight of the exact visco-PSV
+	  * objective; defaults DATA_WEIGHT=0, EPS=0.01, POWER=0, REF=0. */
+	 case 171 :
+	   fscanf(fp_in,"%s =%i",s,&DATA_WEIGHT);
+	    break;
+	 case 172 :
+	   fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_EPS);
+	    break;
+	 case 173 :
+	   fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_POWER);
+	    break;
+	 case 174 :
+	   fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_REF);
 	    break;
 	 default:
 	    break;

@@ -204,8 +204,10 @@ def test_filtered_multishot_two_stage_reload(
     'cpu',pytest.param('cuda',marks=pytest.mark.optional_prerequisite)])
 @pytest.mark.parametrize('filtered',[True,False])
 @pytest.mark.parametrize('setting,parameter,value',[
-    ('N_ORDER',False,1),('TIMEWIN',False,1),('NORMALIZE',False,1),
-    ('OFFSET_MUTE',False,1),('TRKILL',True,1),('TIMELAPSE',True,1),
+    # PSV-P-3b accepts TIMEWIN 1, OFFSET_MUTE 1/2 and TRKILL 1 (data selection);
+    # their remaining invalid values must still fail closed.
+    ('N_ORDER',False,1),('TIMEWIN',False,2),('NORMALIZE',False,1),
+    ('OFFSET_MUTE',False,3),('TRKILL',True,2),('TIMELAPSE',True,1),
     ('QUELLTYPB',True,5),('SEISMO',True,2),('SEISMO',True,3),
 ])
 def test_filtered_residual_modifiers_fail_closed(
@@ -224,7 +226,11 @@ def test_filtered_residual_modifiers_fail_closed(
             timeout_seconds=120)
     assert result.returncode!=0,result_summary(result)
     output=result.stdout_path.read_text()+result.stderr_path.read_text()
-    guard='transformed/weighted residuals are not qualified' in output
+    # PSV-P-3b: the operator guard names transformed residuals; invalid
+    # data-selection values are rejected by the P-3b range check.
+    guard=('transformed residuals are not qualified' in output or
+           (setting in ('TIMEWIN','OFFSET_MUTE','TRKILL') and
+            f'Exact visco PSV FWI: {setting} must be' in output))
     earlier_cuda_envelope=(backend=='cuda' and setting=='SEISMO' and
         'violates frozen envelope' in output and f'SEISMO={value}' in output)
     assert guard or earlier_cuda_envelope,result_summary(result)
