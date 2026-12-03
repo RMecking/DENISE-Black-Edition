@@ -90,8 +90,9 @@ bandwidth.
 ## Records and reader
 
 Records are positional, like every earlier package. `read_par.c` reads
-`case 150` to `case 153`; records 138-149 belong to other packages and fall
-through the `default` branch on this branch. A file with fewer than 150
+`case 150` to `case 153`; records 138-145 belong to SH-PRECOND-TOPO-01 and are
+read by that package, records 146-149 are free and fall through the `default`
+branch. A file with fewer than 150
 records leaves every A-1 switch at 0. Decks that use A-1 carry placeholder
 lines up to 149.
 
