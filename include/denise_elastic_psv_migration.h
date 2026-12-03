@@ -110,6 +110,11 @@ int denise_elastic_psv_migrate_illuminated(
     struct denise_elastic_psv_migration_result *result,
     double *illumination);
 
+/* A-2: the request validation of denise_elastic_psv_migrate() alone. */
+int denise_elastic_psv_migration_validate(
+    const struct denise_elastic_psv_migration_request *request,
+    size_t *cells, size_t *trajectory_bytes);
+
 void denise_elastic_psv_migration_result_destroy(
     struct denise_elastic_psv_migration_result *result);
 
