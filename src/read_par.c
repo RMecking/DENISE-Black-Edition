@@ -108,7 +108,7 @@ extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
 
 /* definition of local variables */
 char s[120];
-int  c=0, lineno=0, l;
+int  c=0, lineno=0, l, nread;
  
    while ((c=getc(fp_in)) != EOF){
       if ((c=='\n') && (getc(fp_in)!='#')){     
@@ -596,21 +596,29 @@ int  c=0, lineno=0, l;
 	   fscanf(fp_in,"%s =%i",s,&FREE_SURF_EXACT);
 	    break;
 	 /* PSV-P-3b: optional amplitude weight of the exact visco-PSV
-	  * objective; defaults DATA_WEIGHT=0, EPS=0.01, POWER=0, REF=0. */
+	  * objective; defaults DATA_WEIGHT=0, EPS=0.01, POWER=0, REF=0.
+	  * The loop above also counts the end of a file that ends with a
+	  * newline as the start of a record; fscanf then returns EOF and the
+	  * record is absent (default kept).  A present record whose value is
+	  * not a number is rejected. */
 	 case 171 :
-	   if(fscanf(fp_in,"%s =%i",s,&DATA_WEIGHT)!=2)
+	   nread=fscanf(fp_in,"%s =%i",s,&DATA_WEIGHT);
+	   if((nread!=2) && (nread!=EOF))
 	      err(" PSV-P-3b record 171 DATA_WEIGHT is not a number. ");
 	    break;
 	 case 172 :
-	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_EPS)!=2)
+	   nread=fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_EPS);
+	   if((nread!=2) && (nread!=EOF))
 	      err(" PSV-P-3b record 172 DATA_WEIGHT_EPS is not a number. ");
 	    break;
 	 case 173 :
-	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_POWER)!=2)
+	   nread=fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_POWER);
+	   if((nread!=2) && (nread!=EOF))
 	      err(" PSV-P-3b record 173 DATA_WEIGHT_POWER is not a number. ");
 	    break;
 	 case 174 :
-	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_REF)!=2)
+	   nread=fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_REF);
+	   if((nread!=2) && (nread!=EOF))
 	      err(" PSV-P-3b record 174 DATA_WEIGHT_REF is not a number. ");
 	    break;
 	 default:

@@ -325,6 +325,61 @@ def test_invalid_selection_fails_closed(experiment, repository_root, denise_bina
     assert message in output, (label, result_summary(result))
 
 
+RECORD_NAMES = {170: "FREE_SURF_EXACT", 171: "DATA_WEIGHT", 172: "DATA_WEIGHT_EPS",
+                173: "DATA_WEIGHT_POWER"}
+
+
+def _deck_ending_after(directory: Path, record: int, newline: str, *, final_newline: bool = True,
+                       last_line: str | None = None) -> None:
+    """Cut denise.inp after ``record`` (optionally replacing that line) and
+    write it with ``newline`` line ends, with or without a final one."""
+    lines = (directory / "denise.inp").read_text(encoding="ascii").splitlines()
+    prefix = f"{RECORD_NAMES[record]} ="
+    index = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+    assert len(index) == 1, record
+    lines = lines[:index[0] + 1]
+    if last_line is not None:
+        lines[-1] = last_line
+    text = newline.join(lines) + (newline if final_newline else "")
+    (directory / "denise.inp").write_bytes(text.encode("ascii"))
+
+
+@pytest.mark.parametrize("record,newline,final_newline", [
+    *[(r, n, True) for r in (170, 171, 172, 173) for n in ("\n", "\r\n")],
+    (170, "\n", False), (173, "\r\n", False),
+])
+def test_deck_ending_before_record_174_keeps_the_defaults(experiment, repository_root, denise_binary,
+                                                          mpiexec, record, newline, final_newline):
+    """Delta-review finding: records 171-174 are optional.  A deck that ends
+    after record 170-173 (LF, CRLF, or no final newline) starts and gives the
+    forward seismograms of the full deck."""
+    e = experiment
+    label = {"\n": "lf", "\r\n": "crlf"}[newline] + ("" if final_newline else "_nonl")
+    d = e["root"] / f"deck_end_{record}_{label}"
+    _prepare(d, e["model"], case=None, mode=0)
+    _deck_ending_after(d, record, newline, final_newline=final_newline)
+    result = _run(d, repository_root, denise_binary, mpiexec, gradient=False)
+    assert result.returncode == 0, result_summary(result)
+    names = sorted(p.name for p in (e["start"] / "su").iterdir())
+    assert names
+    for name in names:
+        assert (d / "su" / name).read_bytes() == (e["start"] / "su" / name).read_bytes(), name
+
+
+@pytest.mark.parametrize("final_newline", [True, False])
+def test_present_non_numeric_last_record_is_rejected(experiment, repository_root, denise_binary,
+                                                     mpiexec, final_newline):
+    e = experiment
+    d = e["root"] / f"deck_end_text_{int(final_newline)}"
+    _prepare(d, e["model"], case=None, mode=0)
+    _deck_ending_after(d, 171, "\n", final_newline=final_newline, last_line="DATA_WEIGHT =G1")
+    result = _run(d, repository_root, denise_binary, mpiexec, gradient=False)
+    assert result.returncode != 0, result_summary(result)
+    output = (Path(result.stdout_path).read_text(encoding="utf-8", errors="replace") +
+              Path(result.stderr_path).read_text(encoding="utf-8", errors="replace"))
+    assert "record 171 DATA_WEIGHT is not a number" in output, result_summary(result)
+
+
 def test_single_unfiltered_shot_ignores_the_testshot_selection(experiment, repository_root,
                                                                denise_binary, mpiexec):
     """Review finding 1: with a data selection, an unfiltered single shot is

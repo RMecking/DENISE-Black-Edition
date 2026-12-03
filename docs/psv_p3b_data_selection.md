@@ -105,7 +105,9 @@ There is no per-stage pick record (option W1).
   outside {0, 1};
 - with `TIMEWIN`=1: negative or non-finite `GAMMA`, `TWIN-` or `TWIN+`;
 - with an offset mute: `OFFSETC` <= 0;
-- records 171-174 out of range, or not numeric (read at start);
+- records 171-174 out of range, or present but not numeric (read at
+  start; a deck that ends before a record, with or without a final
+  newline, keeps that record's default);
 - with `TIMEWIN`=1 and `READREC` != 2: a missing pick file, or one with
   fewer finite values than receivers;
 - `TRKILL_FILE` missing or short, or holding values other than 0/1;
@@ -117,8 +119,10 @@ There is no per-stage pick record (option W1).
 With `READREC`=2 the pick files are checked when a shot is first
 evaluated.  A shot without kept traces contributes nothing.  With G1 a shot
 whose selected observed data are all zero is rejected.  A weight whose
-adjoint source W^2 r (or J) is not finite in binary32, for example G2 with
-p = 4 and a tiny x_ref, stops the run when the residual is formed.
+binary32 adjoint source W^2 r is not finite, or whose binary64 objective
+contribution is not finite, for example G2 with p = 4 and a tiny x_ref,
+stops the run when the residual is formed.  J, its partial sums and the
+reduction stay binary64.
 
 **Log:** each stage with a selection prints one stdout line
 `Exact PSV data selection: stage <n> ...` with all effective values and the
@@ -158,6 +162,10 @@ with two shots and seven receivers in rows 1 and 2:
 - **Acoustic FWI:** with `TIMEWIN`=1 it runs with its historical residual and
   never prints the selection line (on the development machine its outputs
   were also byte-identical to the base).
+- **Optional records:** a deck that ends after record 170, 171, 172 or 173
+  (LF, CRLF, or without a final newline) starts and gives the forward
+  seismograms of the full deck; a present `DATA_WEIGHT =G1` as the last
+  line is rejected.
 
 `tests/physics/test_psv_p3b_data_selection_cuda.py` (optional
 prerequisite) shows CPU against CUDA, byte-identical with the combination.
