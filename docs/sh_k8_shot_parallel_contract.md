@@ -26,6 +26,10 @@ The exact viscoelastic SH FWI (`FWI_SH_visc.c`, MODE 1, PHYSICS 5) runs with **G
   - the reductions of these steps.
 
   Only the shots are distributed. Every group therefore holds bitwise the same model, gradient, step and optimizer state at all times.
+- **Scope of the bitwise claim (review note H1).** The model-space reductions run on each group's own communicator (`MPI_Allreduce` with `MPI_SUM` when NPROCX · NPROCY > 1). The groups stay bitwise identical only when the MPI library uses the same reduction algorithm in every group communicator.
+  - **Shown:** this holds on one compute node, where Open MPI chooses the algorithm from communicator size and message length.
+  - **Not shown:** several nodes with topology-aware collectives (for example HCOLL or `han`), where a group spanning two nodes may sum differently.
+  - **No runtime check:** nothing detects such a divergence; a guard is a follow-up package before any multi-node use.
 - **Shot assignment.** Shot `ishot` (1-based, source-file order) is computed by group `(ishot − 1) mod G` in round `(ishot − 1) div G`. In the last round, groups without a shot stay idle.
 - **Round exchange.** After each round, the processes of one subdomain gather over `DOMAIN_COMM` (`MPI_Allgather`):
   - each group's header: status, shot objective, S-3 D-values;
@@ -43,6 +47,12 @@ The exact viscoelastic SH FWI (`FWI_SH_visc.c`, MODE 1, PHYSICS 5) runs with **G
   - `matcopy_SH.c` and `matcopy_SH_adjoint.c`.
 
   The configuration checks, the stage controls and the node memory check stay on `MPI_COMM_WORLD`.
+- **Legacy SH paths with G > 1 (review note H2): not supported.** The group communicator in the shared halo exchanges and `matcopy_SH.c` lets the legacy SH forward (MODE 0) and the other legacy SH paths run with G > 1, where the base hung. They run redundantly:
+  - every group computes all shots;
+  - there is no speed-up;
+  - several groups write the same files at the same time, with the same content.
+
+  Their results equal G = 1, but this is not shot parallelism, and these paths remain unsupported with G > 1. The legacy elastic SH FWI (`L = 0`, `FWI_SH.c`) still hangs with G > 1, unchanged: `matcopy_elastic_SH.c` stays on `MPI_COMM_WORLD`.
 - **Unit harnesses.** The group functions are linked weakly. Standalone unit harnesses that link single SH files without the driver have no groups and fall back to one group on `MPI_COMM_WORLD`. The program links them (`src/Makefile`). The driver rejects G > 1 if the functions are missing.
 
 ## 3. Scientific contract
@@ -52,8 +62,14 @@ The exact viscoelastic SH FWI (`FWI_SH_visc.c`, MODE 1, PHYSICS 5) runs with **G
 - **G = 1 against the base.**
   - **`OPT_PRECOND = 0`:** bitwise equal.
   - **`OPT_PRECOND ≠ 0`, one shot:** bitwise equal.
-  - **`OPT_PRECOND ≠ 0`, several shots (Owner decision 1):** the base accumulated the source energy E of all shots in one running sum over shots and time steps. K-8 forms E per shot and adds the shots in shot order. E therefore differs from the base once, at rounding level. The objective and the raw gradient of the first iteration stay bitwise equal. The preconditioned step, and through it the following iterates, differ at rounding level.
-  - The differences are measured and reported (evidence K6). This is not an acceptance tolerance.
+  - **`OPT_PRECOND ≠ 0`, several shots (Owner decision 1):** the base accumulated the source energy E of all shots in one running sum over shots and time steps. K-8 forms E per shot and adds the shots in shot order. E therefore differs from the base once, in the last bits. The objective and the raw gradient of the first iteration stay bitwise equal. The preconditioned step, and through it the following iterates, differ, and the difference grows over the iterations.
+  - Measured in K6 (NPROCX 1, 2 stages × 2 iterations, against the base binary):
+    - E in iteration 1: at most 1.25 · 10⁻⁶ relative;
+    - models after 4 iterations: at most 2.52 · 10⁻⁶ relative (ρ);
+    - later raw gradients: up to 6.4 · 10⁻⁴ relative to max|g| (grad ρ, stage 2 iteration 2);
+    - steps: up to 1.0 · 10⁻⁴;
+    - last J: 2.859684 · 10⁻³ against 2.859644 · 10⁻³ (1.4 · 10⁻⁵ relative).
+  - These are measured and reported values (evidence K6), not an acceptance tolerance.
 - **Restart.** The exact path has no restart from a run checkpoint. Its two restart forms keep the bitwise G-independence:
   - the K-5 checkpoint/replay of the forward history (`SH_EXACT_SEGMENTS > 0`);
   - a reload of a stage from a written model.
