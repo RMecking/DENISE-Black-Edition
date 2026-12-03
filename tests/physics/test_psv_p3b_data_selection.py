@@ -330,34 +330,35 @@ RECORD_NAMES = {170: "FREE_SURF_EXACT", 171: "DATA_WEIGHT", 172: "DATA_WEIGHT_EP
 
 
 def _deck_ending_after(directory: Path, record: int, newline: str, *, final_newline: bool = True,
-                       last_line: str | None = None) -> None:
-    """Cut denise.inp after ``record`` (optionally replacing that line) and
-    write it with ``newline`` line ends, with or without a final one."""
+                       extra: tuple[str, ...] = ()) -> None:
+    """Cut denise.inp after ``record``, append the ``extra`` lines, and write
+    it with ``newline`` line ends, with or without a final one."""
     lines = (directory / "denise.inp").read_text(encoding="ascii").splitlines()
     prefix = f"{RECORD_NAMES[record]} ="
     index = [i for i, line in enumerate(lines) if line.startswith(prefix)]
     assert len(index) == 1, record
-    lines = lines[:index[0] + 1]
-    if last_line is not None:
-        lines[-1] = last_line
+    lines = lines[:index[0] + 1] + list(extra)
     text = newline.join(lines) + (newline if final_newline else "")
     (directory / "denise.inp").write_bytes(text.encode("ascii"))
 
 
-@pytest.mark.parametrize("record,newline,final_newline", [
-    *[(r, n, True) for r in (170, 171, 172, 173) for n in ("\n", "\r\n")],
-    (170, "\n", False), (173, "\r\n", False),
+@pytest.mark.parametrize("record,newline,final_newline,extra", [
+    *[(r, n, True, ()) for r in (170, 171, 172, 173) for n in ("\n", "\r\n")],
+    (170, "\n", False, ()), (173, "\r\n", False, ()),
+    (170, "\n", True, ("",)),                 # trailing empty line
+    (171, "\r\n", True, (" \t", "")),         # trailing white-space lines
 ])
 def test_deck_ending_before_record_174_keeps_the_defaults(experiment, repository_root, denise_binary,
-                                                          mpiexec, record, newline, final_newline):
+                                                          mpiexec, record, newline, final_newline, extra):
     """Delta-review finding: records 171-174 are optional.  A deck that ends
-    after record 170-173 (LF, CRLF, or no final newline) starts and gives the
-    forward seismograms of the full deck."""
+    after record 170-173 (LF, CRLF, no final newline, or trailing white
+    space) starts and gives the forward seismograms of the full deck."""
     e = experiment
-    label = {"\n": "lf", "\r\n": "crlf"}[newline] + ("" if final_newline else "_nonl")
+    label = ({"\n": "lf", "\r\n": "crlf"}[newline] + ("" if final_newline else "_nonl")
+             + (f"_ws{len(extra)}" if extra else ""))
     d = e["root"] / f"deck_end_{record}_{label}"
     _prepare(d, e["model"], case=None, mode=0)
-    _deck_ending_after(d, record, newline, final_newline=final_newline)
+    _deck_ending_after(d, record, newline, final_newline=final_newline, extra=extra)
     result = _run(d, repository_root, denise_binary, mpiexec, gradient=False)
     assert result.returncode == 0, result_summary(result)
     names = sorted(p.name for p in (e["start"] / "su").iterdir())
@@ -366,18 +367,25 @@ def test_deck_ending_before_record_174_keeps_the_defaults(experiment, repository
         assert (d / "su" / name).read_bytes() == (e["start"] / "su" / name).read_bytes(), name
 
 
-@pytest.mark.parametrize("final_newline", [True, False])
+@pytest.mark.parametrize("record,line,final_newline,message", [
+    *[(170, text, nl, "record 171 DATA_WEIGHT is not a number")
+      for text in ("DATA_WEIGHT =G1", "=", "1") for nl in (True, False)],
+    (173, "1", True, "record 174 DATA_WEIGHT_REF is not a number"),
+    (173, "=", False, "record 174 DATA_WEIGHT_REF is not a number"),
+])
 def test_present_non_numeric_last_record_is_rejected(experiment, repository_root, denise_binary,
-                                                     mpiexec, final_newline):
+                                                     mpiexec, record, line, final_newline, message):
+    """A present last line that is not ``NAME =number`` is rejected, also a
+    single character (delta review 2)."""
     e = experiment
-    d = e["root"] / f"deck_end_text_{int(final_newline)}"
+    d = e["root"] / f"deck_end_bad_{record}_{len(line)}{line[0] == '='}_{int(final_newline)}"
     _prepare(d, e["model"], case=None, mode=0)
-    _deck_ending_after(d, 171, "\n", final_newline=final_newline, last_line="DATA_WEIGHT =G1")
+    _deck_ending_after(d, record, "\n", final_newline=final_newline, extra=(line,))
     result = _run(d, repository_root, denise_binary, mpiexec, gradient=False)
     assert result.returncode != 0, result_summary(result)
     output = (Path(result.stdout_path).read_text(encoding="utf-8", errors="replace") +
               Path(result.stderr_path).read_text(encoding="utf-8", errors="replace"))
-    assert "record 171 DATA_WEIGHT is not a number" in output, result_summary(result)
+    assert message in output, result_summary(result)
 
 
 def test_single_unfiltered_shot_ignores_the_testshot_selection(experiment, repository_root,

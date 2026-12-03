@@ -10,6 +10,20 @@
 viscoelastic finite-differnce modelling with fdveps */
 
 #include "fd.h"
+#include <ctype.h>
+
+/* PSV-P-3b: 1 if only white space follows the current file position,
+ * else 0; the position is restored.  A stream without a position counts
+ * as "more follows" (historical behaviour). */
+static int only_white_space_remains(FILE *fp){
+   long pos=ftell(fp);
+   int ch;
+   if (pos<0) return 0;
+   do ch=getc(fp); while ((ch!=EOF) && isspace(ch));
+   if (fseek(fp,pos,SEEK_SET)!=0)
+      err(" read_par: could not restore the input file position. ");
+   return (ch==EOF);
+}
 
 void read_par(FILE *fp_in){
 
@@ -108,9 +122,15 @@ extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
 
 /* definition of local variables */
 char s[120];
-int  c=0, lineno=0, l, nread;
+int  c=0, lineno=0, l;
  
    while ((c=getc(fp_in)) != EOF){
+      /* PSV-P-3b: after record 170, a newline followed only by white space
+       * ends the file and starts no record 171-174 (absent records keep
+       * their defaults).  The check below consumes the first character of
+       * every line, so without this a final newline would count as a
+       * record.  Lines before record 170 are read as before. */
+      if ((c=='\n') && (lineno>=170) && only_white_space_remains(fp_in)) break;
       if ((c=='\n') && (getc(fp_in)!='#')){     
 	 lineno++;
 	 /* printf(" reading line %d \n",lineno);*/
@@ -596,29 +616,21 @@ int  c=0, lineno=0, l, nread;
 	   fscanf(fp_in,"%s =%i",s,&FREE_SURF_EXACT);
 	    break;
 	 /* PSV-P-3b: optional amplitude weight of the exact visco-PSV
-	  * objective; defaults DATA_WEIGHT=0, EPS=0.01, POWER=0, REF=0.
-	  * The loop above also counts the end of a file that ends with a
-	  * newline as the start of a record; fscanf then returns EOF and the
-	  * record is absent (default kept).  A present record whose value is
-	  * not a number is rejected. */
+	  * objective; defaults DATA_WEIGHT=0, EPS=0.01, POWER=0, REF=0. */
 	 case 171 :
-	   nread=fscanf(fp_in,"%s =%i",s,&DATA_WEIGHT);
-	   if((nread!=2) && (nread!=EOF))
+	   if(fscanf(fp_in,"%s =%i",s,&DATA_WEIGHT)!=2)
 	      err(" PSV-P-3b record 171 DATA_WEIGHT is not a number. ");
 	    break;
 	 case 172 :
-	   nread=fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_EPS);
-	   if((nread!=2) && (nread!=EOF))
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_EPS)!=2)
 	      err(" PSV-P-3b record 172 DATA_WEIGHT_EPS is not a number. ");
 	    break;
 	 case 173 :
-	   nread=fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_POWER);
-	   if((nread!=2) && (nread!=EOF))
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_POWER)!=2)
 	      err(" PSV-P-3b record 173 DATA_WEIGHT_POWER is not a number. ");
 	    break;
 	 case 174 :
-	   nread=fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_REF);
-	   if((nread!=2) && (nread!=EOF))
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_REF)!=2)
 	      err(" PSV-P-3b record 174 DATA_WEIGHT_REF is not a number. ");
 	    break;
 	 default:

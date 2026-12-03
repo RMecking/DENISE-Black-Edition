@@ -105,9 +105,10 @@ There is no per-stage pick record (option W1).
   outside {0, 1};
 - with `TIMEWIN`=1: negative or non-finite `GAMMA`, `TWIN-` or `TWIN+`;
 - with an offset mute: `OFFSETC` <= 0;
-- records 171-174 out of range, or present but not numeric (read at
-  start; a deck that ends before a record, with or without a final
-  newline, keeps that record's default);
+- records 171-174 out of range, or present but not of the form
+  `NAME =number` (read at start; any non-blank line in a record position
+  is present, even a single character).  A deck that ends before a record,
+  that is only white space follows, keeps that record's default;
 - with `TIMEWIN`=1 and `READREC` != 2: a missing pick file, or one with
   fewer finite values than receivers;
 - `TRKILL_FILE` missing or short, or holding values other than 0/1;
@@ -163,9 +164,9 @@ with two shots and seven receivers in rows 1 and 2:
   never prints the selection line (on the development machine its outputs
   were also byte-identical to the base).
 - **Optional records:** a deck that ends after record 170, 171, 172 or 173
-  (LF, CRLF, or without a final newline) starts and gives the forward
-  seismograms of the full deck; a present `DATA_WEIGHT =G1` as the last
-  line is rejected.
+  (LF, CRLF, without a final newline, or with trailing white space) starts
+  and gives the forward seismograms of the full deck; a present last line
+  `DATA_WEIGHT =G1`, `=` or `1` is rejected.
 
 `tests/physics/test_psv_p3b_data_selection_cuda.py` (optional
 prerequisite) shows CPU against CUDA, byte-identical with the combination.
