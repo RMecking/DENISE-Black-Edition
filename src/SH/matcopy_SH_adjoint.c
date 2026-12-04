@@ -49,7 +49,7 @@ int matcopy_SH_adjoint(float **bar_rho, float **bar_u, float **bar_taus) {
     }
     if (bar_rho == NULL || bar_u == NULL || bar_taus == NULL)
         status_code = MPI_ERR_ARG;
-    status_code = exact_sh_collective_status(MPI_COMM_WORLD,
+    status_code = exact_sh_collective_status(denise_sh_group_comm(),
             "material halo workspace", status_code);
     if (status_code != MPI_SUCCESS) goto cleanup;
 
@@ -60,15 +60,15 @@ int matcopy_SH_adjoint(float **bar_rho, float **bar_u, float **bar_taus) {
     }
     status_code = MPI_Sendrecv(send_right, horizontal_count, MPI_FLOAT,
             INDEX[2], 6311, recv_left, horizontal_count, MPI_FLOAT,
-            INDEX[1], 6311, MPI_COMM_WORLD, &status);
+            INDEX[1], 6311, denise_sh_group_comm(), &status);
     if (status_code != MPI_SUCCESS)
-        status_code = exact_sh_abort_phase(MPI_COMM_WORLD, "material halo exchange", status_code);
+        status_code = exact_sh_abort_phase(denise_sh_group_comm(), "material halo exchange", status_code);
     if (status_code != MPI_SUCCESS) goto cleanup;
     status_code = MPI_Sendrecv(send_left, horizontal_count, MPI_FLOAT,
             INDEX[1], 6312, recv_right, horizontal_count, MPI_FLOAT,
-            INDEX[2], 6312, MPI_COMM_WORLD, &status);
+            INDEX[2], 6312, denise_sh_group_comm(), &status);
     if (status_code != MPI_SUCCESS)
-        status_code = exact_sh_abort_phase(MPI_COMM_WORLD, "material halo exchange", status_code);
+        status_code = exact_sh_abort_phase(denise_sh_group_comm(), "material halo exchange", status_code);
     if (status_code != MPI_SUCCESS) goto cleanup;
     for (j = 0; j <= NY + 1; ++j) {
         clear_cell(bar_rho, bar_u, bar_taus, j, 0);
@@ -84,15 +84,15 @@ int matcopy_SH_adjoint(float **bar_rho, float **bar_u, float **bar_taus) {
     }
     status_code = MPI_Sendrecv(send_bottom, vertical_count, MPI_FLOAT,
             INDEX[4], 6313, recv_top, vertical_count, MPI_FLOAT,
-            INDEX[3], 6313, MPI_COMM_WORLD, &status);
+            INDEX[3], 6313, denise_sh_group_comm(), &status);
     if (status_code != MPI_SUCCESS)
-        status_code = exact_sh_abort_phase(MPI_COMM_WORLD, "material halo exchange", status_code);
+        status_code = exact_sh_abort_phase(denise_sh_group_comm(), "material halo exchange", status_code);
     if (status_code != MPI_SUCCESS) goto cleanup;
     status_code = MPI_Sendrecv(send_top, vertical_count, MPI_FLOAT,
             INDEX[3], 6314, recv_bottom, vertical_count, MPI_FLOAT,
-            INDEX[4], 6314, MPI_COMM_WORLD, &status);
+            INDEX[4], 6314, denise_sh_group_comm(), &status);
     if (status_code != MPI_SUCCESS)
-        status_code = exact_sh_abort_phase(MPI_COMM_WORLD, "material halo exchange", status_code);
+        status_code = exact_sh_abort_phase(denise_sh_group_comm(), "material halo exchange", status_code);
     if (status_code != MPI_SUCCESS) goto cleanup;
     for (i = 1; i <= NX; ++i) {
         clear_cell(bar_rho, bar_u, bar_taus, 0, i);

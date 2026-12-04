@@ -226,8 +226,10 @@ double grad_obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, st
 	        =============================================== */
 
 		/* New exact operators use the complete set, without evaluating the
-		 * legacy modulo. Unfiltered single-shot selection remains BASE-compatible. */
-		if (exact_visco_path && (TIME_FILT || nsrc > 1)) {
+		 * legacy modulo. Unfiltered single-shot selection remains BASE-compatible;
+		 * with a P-3b data selection the single shot is always in J as well,
+		 * as in the line search (obj_psv), so J and the adjoint source agree. */
+		if (exact_visco_path && (TIME_FILT || nsrc > 1 || visco_psv_exact_data_selection_active())) {
 			swstestshot = 1;
 			(*seisPSVfwi).L2 = 0.0;
 		} else if ((ishot >= TESTSHOT_START) && (ishot <= TESTSHOT_END) &&

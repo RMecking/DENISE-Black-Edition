@@ -60,12 +60,12 @@ static inline int exact_sh_check_schedule(int nshots, int readrec, int ns) {
     int local[6] = {nshots, -nshots, readrec, -readrec, ns, -ns};
     int minimum[6];
     if (MPI_Allreduce(local, minimum, 6, MPI_INT, MPI_MIN,
-                      MPI_COMM_WORLD) != MPI_SUCCESS)
-        return exact_sh_abort_phase(MPI_COMM_WORLD, "shot schedule exchange", -2);
+                      denise_sh_group_comm()) != MPI_SUCCESS)
+        return exact_sh_abort_phase(denise_sh_group_comm(), "shot schedule exchange", -2);
     if (minimum[0] != -minimum[1] || minimum[2] != -minimum[3] ||
             minimum[4] != -minimum[5]) {
         int rank;
-        MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+        MPI_Comm_rank(denise_sh_group_comm(), &rank);
         fprintf(stderr, "Exact SH: inconsistent shot schedule on rank %d "
                 "(shots %d, READREC %d, samples %d)\n", rank, nshots, readrec, ns);
         return -1;

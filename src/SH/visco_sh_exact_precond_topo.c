@@ -11,7 +11,7 @@
  * The optional depth gain G of C multiplies the combined taper.
  *
  * The unit uses no parameter globals and does not call err(); only
- * visco_sh_exact_build_topo_taper is collective (MPI_COMM_WORLD).
+ * visco_sh_exact_build_topo_taper is collective on the shot-group communicator.
  */
 
 #include <limits.h>
@@ -115,7 +115,7 @@ static double topo_depth_value(int gain, double z, double length,
 /* Shared body of C (gain 0) and its depth gain (gain 1).  J_top(I) =
  * smallest global row J with mask 1 in column I (the mask after the CPML and
  * file masks); z = dh * max(0, J - J_top(I)); 1 in a column without a free
- * cell.  Collective (column tops over MPI_COMM_WORLD).  Returns 0, -1
+ * cell.  Collective (column tops over the shot group).  Returns 0, -1
  * (arguments, nothing written) or -2 (MPI or allocation, nothing written). */
 static int topo_depth_field(int gain, float **field, float **mask, int nx,
         int ny, int pos_x, int pos_y, int nxg, float dh, float length,
@@ -137,7 +137,7 @@ static int topo_depth_field(int gain, float **field, float **mask, int nx,
         if ((top_local == NULL) || (top == NULL)) local_bad = 2;
     }
     if (MPI_Allreduce(&local_bad, &any_bad, 1, MPI_INT, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) any_bad = 2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) any_bad = 2;
     if (any_bad) {
         status = (any_bad == 1) ? -1 : -2;
         goto done;
@@ -153,7 +153,7 @@ static int topo_depth_field(int gain, float **field, float **mask, int nx,
         }
     }
     if (MPI_Allreduce(top_local, top, nxg, MPI_INT, MPI_MIN,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) {
+                      denise_sh_group_comm()) != MPI_SUCCESS) {
         status = -2;
         goto done;
     }

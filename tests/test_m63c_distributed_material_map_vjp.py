@@ -281,7 +281,9 @@ def test_scope_and_reverse_order_contract(repository_root: Path):
     makefile = (repository_root / "src/Makefile").read_text()
     assert source.index("/* H^T") < source.index("/* V^T")
     assert "INDEX[2]" in source and "INDEX[4]" in source
-    assert "MPI_COMM_WORLD" in source and "+=" in source and "clear_cell" in source
+    # SH-K8: shot-group communicator, MPI_COMM_WORLD with one group.
+    assert "denise_sh_group_comm()" in source and "+=" in source and "clear_cell" in source
+    assert "MPI_COMM_WORLD" not in source
     assert "matcopy_SH_adjoint.c" in makefile
     for path in ("src/SH/matcopy_SH.c", "src/SH/sh_visc.c", "src/SH/FWI_SH.c", "src/SH/FWI_SH_visc.c", "src/SH/grad_obj_sh.c", "src/SH/grad_obj_sh_visc.c"):
         assert "matcopy_SH_adjoint" not in (repository_root / path).read_text()

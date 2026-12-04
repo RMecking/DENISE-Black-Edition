@@ -10,6 +10,7 @@
 viscoelastic finite-differnce modelling with fdveps */
 
 #include "fd.h"
+#include <ctype.h>
 
 /* A-3 records 164-168: check one scan of "%s =<number>".  The values are
  * read exactly as before; only a present record without a number is
@@ -126,12 +127,27 @@ extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
 extern int RFWI_ITER, RFWI_PARAM, RFWI_CGLS;
 extern float RFWI_SMOOTH, RFWI_STEP;
 extern int FREE_SURF_EXACT;
+extern int DATA_WEIGHT;
+extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
 
 /* definition of local variables */
 char s[120];
-int  c=0, lineno=0, l, nread;
- 
+int  c=0, lineno=0, l, nread, next;
+
    while ((c=getc(fp_in)) != EOF){
+      /* PSV-P-3b: after record 170, white space after a newline is skipped;
+       * if only white space follows, the file ends and no record 171-174
+       * starts (absent records keep their defaults).  Otherwise the first
+       * visible character is pushed back (one character of ungetc is
+       * guaranteed) and read by the comment check below.  The check
+       * consumes the first character of every line, so without this a
+       * final newline would count as a record.  No stream positioning is
+       * used (text streams).  Lines before record 170 are read as before. */
+      if ((c=='\n') && (lineno>=170)){
+         do next=getc(fp_in); while ((next!=EOF) && isspace(next));
+         if (next==EOF) break;
+         ungetc(next,fp_in);
+      }
       if ((c=='\n') && (getc(fp_in)!='#')){     
 	 lineno++;
 	 /* printf(" reading line %d \n",lineno);*/
@@ -668,6 +684,24 @@ int  c=0, lineno=0, l, nread;
 	  * skipped here (default branch), so a file needs lines up to 169. */
 	 case 170 :
 	   fscanf(fp_in,"%s =%i",s,&FREE_SURF_EXACT);
+	    break;
+	 /* PSV-P-3b: optional amplitude weight of the exact visco-PSV
+	  * objective; defaults DATA_WEIGHT=0, EPS=0.01, POWER=0, REF=0. */
+	 case 171 :
+	   if(fscanf(fp_in,"%s =%i",s,&DATA_WEIGHT)!=2)
+	      err(" PSV-P-3b record 171 DATA_WEIGHT is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 172 :
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_EPS)!=2)
+	      err(" PSV-P-3b record 172 DATA_WEIGHT_EPS is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 173 :
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_POWER)!=2)
+	      err(" PSV-P-3b record 173 DATA_WEIGHT_POWER is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 174 :
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_REF)!=2)
+	      err(" PSV-P-3b record 174 DATA_WEIGHT_REF is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
 	 default:
 	    break;

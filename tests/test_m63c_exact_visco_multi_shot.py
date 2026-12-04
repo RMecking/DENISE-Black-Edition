@@ -55,7 +55,10 @@ def test_multi_shot_raw_contract_excludes_legacy_postprocessing(
         "MPI_Allreduce(request->grad",
     ):
         assert forbidden not in source
-    assert "objective+=shot_result.objective" in source
+    # SH-K8: the shot objective travels in the round header and is added in
+    # shot order (docs/sh_k8_shot_parallel_contract.md).
+    assert "head[1]=shot_result.objective" in source
+    assert "objective+=h[1]" in source
     assert "request->grad_primary" in source
     assert "request->grad_rho" in source
     assert "request->grad_q" in source

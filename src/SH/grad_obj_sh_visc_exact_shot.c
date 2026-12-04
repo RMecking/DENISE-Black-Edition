@@ -129,13 +129,13 @@ int visco_sh_exact_objective_gradient_shot(
     memset(&terminal, 0, sizeof(terminal));
     memset(&initial, 0, sizeof(initial));
     memset(&scratch, 0, sizeof(scratch));
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "gradient shot preflight",
+    status = exact_sh_collective_status(denise_sh_group_comm(), "gradient shot preflight",
             result == NULL ? -1 : exact_shot_preflight(request));
     if (status != 0) return status;
     status = visco_sh_material_observable_trajectory_init(
             &trajectory, NX, NY, NT, 1, FW, FREE_SURF, BOUNDARY, NPROCX, NPROCY);
     trajectory_ready = status == 0;
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "trajectory allocation", status);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "trajectory allocation", status);
     if (status != 0) goto cleanup;
 
     sh_visc_with_material_trajectory(
@@ -146,7 +146,7 @@ int visco_sh_exact_objective_gradient_shot(
             request->nrec_local, request->source_energy,
             request->receiver_energy, request->hin, request->dtinv_help, 0,
             request->request_send, request->request_receive, &trajectory);
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "trajectory capture",
+    status = exact_sh_collective_status(denise_sh_group_comm(), "trajectory capture",
             visco_sh_material_observable_is_active() ? -1 : 0);
     if (status != 0) goto cleanup;
 
@@ -210,11 +210,11 @@ int visco_sh_exact_objective_gradient_shot(
     }
 
 reconcile_reverse_inputs:
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "receiver/source cotangents", status);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "receiver/source cotangents", status);
     if (status != 0) goto cleanup;
     if (MPI_Allreduce(&local_objective, &global_objective, 1, MPI_DOUBLE,
-                      MPI_SUM, MPI_COMM_WORLD) != MPI_SUCCESS) {
-        status = exact_sh_abort_phase(MPI_COMM_WORLD, "gradient objective reduction", -2);
+                      MPI_SUM, denise_sh_group_comm()) != MPI_SUCCESS) {
+        status = exact_sh_abort_phase(denise_sh_group_comm(), "gradient objective reduction", -2);
         goto cleanup;
     }
 
@@ -244,7 +244,7 @@ reconcile_reverse_inputs:
     config.nrec = request->nrec_local; config.rec_x = rec_x;
     config.rec_y = rec_y; config.nsrc = request->nsrc_local;
     config.src_x = src_x; config.src_y = src_y;
-    config.source_type = source_type; config.comm = MPI_COMM_WORLD;
+    config.source_type = source_type; config.comm = denise_sh_group_comm();
 
     init_q_tau_mapping(&mapping, Q_PARAMETERIZATION_MODE, L, FL,
                        Q_APPROX_FMIN, Q_APPROX_FMAX, Q_APPROX_DF);
@@ -271,7 +271,7 @@ reconcile_reverse_inputs:
                  &initial, NX, NY, FDORDER, L, FW) != 0) ||
             (exact_shot_allocate_workspace(
                  &scratch, NX, NY, FDORDER, L, FW) != 0)) status = -1;
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "reverse workspace", status);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "reverse workspace", status);
     if (status != 0) goto cleanup;
     status = visco_sh_reverse_time_adjoint_material(
             &config, NT, bar_receiver, &terminal.state, &initial.state,

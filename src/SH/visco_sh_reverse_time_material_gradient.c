@@ -144,7 +144,7 @@ int visco_sh_reverse_time_adjoint_material(
                 bar_initial, scratch, base_config->fw)) status = -1;
     else if (unsupported_cpml_overlap_material(base_config)) status = -2;
     else status = c7cb2_material_preflight(base_config, nsteps, material);
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "material reverse preflight", status);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "material reverse preflight", status);
     if (status != 0) return status;
 
     /* K-7: the step adds its native output directly into the zeroed shot
@@ -165,7 +165,7 @@ int visco_sh_reverse_time_adjoint_material(
                 (size_t)points, sizeof(*weighted));
         if ((unweighted == NULL) || (weighted == NULL)) status = MPI_ERR_NO_MEM;
     }
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "material reverse allocation", status);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "material reverse allocation", status);
     if (status != 0) goto cleanup;
     sum_native.g_rhoi = sum_fields[0].row;
     sum_native.g_mu_x = sum_fields[1].row;
@@ -184,7 +184,7 @@ int visco_sh_reverse_time_adjoint_material(
     step_material.eta_y = material->eta_y;
     status = visco_sh_reverse_material_plan_create(
             base_config, &step_material, &plan);
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "material reverse plan", status);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "material reverse plan", status);
     if (status != 0) goto cleanup;
 
     for (n = 0; n < nsteps; ++n)
@@ -235,7 +235,7 @@ int visco_sh_reverse_time_adjoint_material(
     status = visco_sh_temporal_native_gradient_accumulate(
             1, points, material->trajectory->dtinv,
             unweighted, weighted);
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "temporal gradient accumulation", status);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "temporal gradient accumulation", status);
     if (status != 0) goto cleanup;
     for (j = 1; j <= base_config->ny; ++j)
         for (i = 1; i <= base_config->nx; ++i) {

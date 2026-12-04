@@ -12,7 +12,8 @@ static inline int exact_sh_abort_phase(MPI_Comm comm, const char *phase,
     return status;
 }
 
-/* The exact SH driver and the material transpose use MPI_COMM_WORLD.
+/* The exact SH driver and the material transpose use the shot-group
+ * communicator (denise_sh_group_comm(), SH-K8).
  * Report the failing rank before peers are released from this phase. */
 static inline int exact_sh_collective_status(MPI_Comm comm, const char *phase,
                                             int local_status) {

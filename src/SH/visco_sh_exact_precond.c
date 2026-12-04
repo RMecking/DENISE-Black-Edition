@@ -105,7 +105,7 @@ int visco_sh_exact_build_illumination_precond(
 
     local_priority = precond_local_priority(request, &local_count, &local_max);
     if (MPI_Allreduce(&local_priority, &global_priority, 1, MPI_INT, MPI_MIN,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -19;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -19;
     if (global_priority != 99) {
         /* No statistics are meaningful; still keep every rank in step. */
         return -global_priority;
@@ -113,9 +113,9 @@ int visco_sh_exact_build_illumination_precond(
     local_red[0] = (double)local_count;
     local_red[1] = local_max;
     if (MPI_Allreduce(&local_red[0], &global_red[0], 1, MPI_DOUBLE, MPI_SUM,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -19;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -19;
     if (MPI_Allreduce(&local_red[1], &global_max, 1, MPI_DOUBLE, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -19;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -19;
     global_red[1] = global_max;
     if (!(global_red[0] > 0.0) || !(global_red[1] > 0.0)) return -14;
 
@@ -180,7 +180,7 @@ int visco_sh_exact_build_preconditioned_step(
     local_priority = preconditioned_local_priority(
             boundary, scaling, precond, work_primary, work_rho, work_q);
     if (MPI_Allreduce(&local_priority, &global_priority, 1, MPI_INT, MPI_MIN,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -19;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -19;
     if (global_priority != 99) return -global_priority;
 
     for (j = 1; j <= boundary->ny; ++j) {

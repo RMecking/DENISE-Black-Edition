@@ -56,12 +56,12 @@ void matcopy_SH(float ** rho, float ** u, float ** taus){
 
  	/*=========sending and receiving of the boundaries==========*/
 
-	MPI_Bsend(&buffertop_to_bot[1][1],NX*3,MPI_FLOAT,INDEX[3],TAG5,MPI_COMM_WORLD);
-	MPI_Barrier(MPI_COMM_WORLD);
-	MPI_Recv(&buffertop_to_bot[1][1],NX*3,MPI_FLOAT,INDEX[4],TAG5,MPI_COMM_WORLD,&status);
-	MPI_Bsend(&bufferbot_to_top[1][1],NX*3,MPI_FLOAT,INDEX[4],TAG6,MPI_COMM_WORLD);
-	MPI_Barrier(MPI_COMM_WORLD);
-	MPI_Recv(&bufferbot_to_top[1][1],NX*3,MPI_FLOAT,INDEX[3],TAG6,MPI_COMM_WORLD,&status);   
+	MPI_Bsend(&buffertop_to_bot[1][1],NX*3,MPI_FLOAT,INDEX[3],TAG5,denise_sh_group_comm());
+	MPI_Barrier(denise_sh_group_comm());
+	MPI_Recv(&buffertop_to_bot[1][1],NX*3,MPI_FLOAT,INDEX[4],TAG5,denise_sh_group_comm(),&status);
+	MPI_Bsend(&bufferbot_to_top[1][1],NX*3,MPI_FLOAT,INDEX[4],TAG6,denise_sh_group_comm());
+	MPI_Barrier(denise_sh_group_comm());
+	MPI_Recv(&bufferbot_to_top[1][1],NX*3,MPI_FLOAT,INDEX[3],TAG6,denise_sh_group_comm(),&status);   
 
 
 //	if (POS[2]!=NPROCY-1)	/* no boundary exchange at bottom of global grid */
@@ -101,12 +101,12 @@ void matcopy_SH(float ** rho, float ** u, float ** taus){
 
 
 
- 	MPI_Bsend(&bufferlef_to_rig[0][1],(NY+2)*3,MPI_FLOAT,INDEX[1],TAG1,MPI_COMM_WORLD);
-	MPI_Barrier(MPI_COMM_WORLD);
-	MPI_Recv(&bufferlef_to_rig[0][1],(NY+2)*3,MPI_FLOAT,INDEX[2],TAG1,MPI_COMM_WORLD,&status);
-	MPI_Bsend(&bufferrig_to_lef[0][1],(NY+2)*3,MPI_FLOAT,INDEX[2],TAG2,MPI_COMM_WORLD);
-	MPI_Barrier(MPI_COMM_WORLD);
-	MPI_Recv(&bufferrig_to_lef[0][1],(NY+2)*3,MPI_FLOAT,INDEX[1],TAG2,MPI_COMM_WORLD,&status);
+ 	MPI_Bsend(&bufferlef_to_rig[0][1],(NY+2)*3,MPI_FLOAT,INDEX[1],TAG1,denise_sh_group_comm());
+	MPI_Barrier(denise_sh_group_comm());
+	MPI_Recv(&bufferlef_to_rig[0][1],(NY+2)*3,MPI_FLOAT,INDEX[2],TAG1,denise_sh_group_comm(),&status);
+	MPI_Bsend(&bufferrig_to_lef[0][1],(NY+2)*3,MPI_FLOAT,INDEX[2],TAG2,denise_sh_group_comm());
+	MPI_Barrier(denise_sh_group_comm());
+	MPI_Recv(&bufferrig_to_lef[0][1],(NY+2)*3,MPI_FLOAT,INDEX[1],TAG2,denise_sh_group_comm(),&status);
 
 
 //	if (POS[1]!=NPROCX-1)	/* no boundary exchange at right edge of global grid */

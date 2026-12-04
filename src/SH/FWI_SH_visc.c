@@ -78,10 +78,12 @@ static void exact_sh_write_diag_field(float **field, const char *suffix,
     char modfile[STRING_SIZE2];
     snprintf(modfile,sizeof(modfile),"%s_stage_%d_it_%d.%s",
              INV_MODELFILE,stage,iteration,suffix);
+    /* SH-K8: every shot group holds the same fields; group 0 writes them. */
+    if (visco_sh_exact_group_index()!=0) return;
     writemod(modfile,field,3);
-    MPI_Barrier(MPI_COMM_WORLD);
+    MPI_Barrier(denise_sh_group_comm());
     if (MYID==0) mergemod(modfile,3);
-    MPI_Barrier(MPI_COMM_WORLD);
+    MPI_Barrier(denise_sh_group_comm());
     snprintf(modfile,sizeof(modfile),"%s_stage_%d_it_%d.%s.%i.%i",
              INV_MODELFILE,stage,iteration,suffix,POS[1],POS[2]);
     remove(modfile);
@@ -259,7 +261,30 @@ FILE *FPL2, *FP_stage, *LAMBDA;
 
 /* Validate global exact controls before allocation, model loading, or the
    historical GRAD_FORM assignment could hide an unsupported input value. */
-exact_sh_require_config_int("NCOLORS",NCOLORS,1,1,0);
+/* SH-K8: G = NCOLORS shot groups (np = G * NPROCX * NPROCY), at most one
+   group per shot; a simultaneous-source run (RUN_MULTIPLE_SHOTS = 0) is one
+   shot and therefore one group. */
+{
+    extern int COLOR;
+    extern MPI_Comm DOMAIN_COMM;
+    int k8_rank=-1, k8_size=0, k8_max=RUN_MULTIPLE_SHOTS ? NSHOTS : 1;
+    char k8_message[STRING_SIZE2];
+    snprintf(k8_message,sizeof(k8_message),
+             "Exact viscoelastic SH FWI: %d shot groups (NCOLORS = np / (NPROCX*NPROCY)) "
+             "for %d shot(s); at most one group per shot (RUN_MULTIPLE_SHOTS=%d).",
+             NCOLORS,k8_max,RUN_MULTIPLE_SHOTS);
+    exact_sh_require_collective_success(NCOLORS<1 || NCOLORS>k8_max,k8_message);
+    if(MPI_Comm_rank(DOMAIN_COMM,&k8_rank)!=MPI_SUCCESS ||
+       MPI_Comm_size(DOMAIN_COMM,&k8_size)!=MPI_SUCCESS) k8_rank=-1;
+    exact_sh_require_collective_success(k8_rank!=COLOR || k8_size!=NCOLORS,
+            "Exact viscoelastic SH FWI: inconsistent shot-group communicators "
+            "(DOMAIN_COMM rank must equal the group index).");
+    exact_sh_require_collective_success(visco_sh_exact_group_count_impl==NULL ||
+            visco_sh_exact_round_gather_impl==NULL || visco_sh_exact_shot_comm_impl==NULL ||
+            visco_sh_exact_group_count()!=NCOLORS,
+            "Exact viscoelastic SH FWI: shot-group support is not linked "
+            "(src/SH/visco_sh_exact_shot_groups.c).");
+}
 exact_sh_require_config_int("GRAD_METHOD",GRAD_METHOD,0,0,0);
 exact_sh_require_config_int("GRAD_FORM",GRAD_FORM,2,2,0);
 exact_sh_require_config_int("DTINV",DTINV,1,1,0);
@@ -627,7 +652,7 @@ alloc_matSH(&exact_trial_material);
 {
     extern int SH_EXACT_SEGMENTS;
     int k5_segments, k5_local_ranks = 1, k5_fail;
-    double k5_need, k5_full, k5_node_need = 0.0, k5_phys;
+    double k5_need, k5_full, k5_node_need = 0.0, k5_phys, k5_process;
     MPI_Comm k5_node;
     char k5_message[STRING_SIZE2];
     exact_sh_require_collective_success(SH_EXACT_SEGMENTS < -1,
@@ -636,10 +661,23 @@ alloc_matSH(&exact_trial_material);
     k5_segments = sh_visc_exact_segments(SH_EXACT_SEGMENTS);
     k5_need = sh_visc_exact_history_bytes(k5_segments);
     k5_full = sh_visc_exact_history_bytes(0);
+    k5_process = k5_need;
     k5_phys = (double)sysconf(_SC_PHYS_PAGES) * (double)sysconf(_SC_PAGESIZE);
+    if(NCOLORS>1){
+        /* SH-K8: every process of every group keeps its own history; the
+           node sum below covers all groups.  The round exchange adds G + 1
+           packed copies of at most four owned fields per process. */
+        double k8_round = (double)(NCOLORS+1)*4.0*(double)NX*(double)NY*sizeof(float);
+        if(MYID==0){
+            printf("Exact SH shot groups: groups %d processes_per_group %d shots %d "
+                   "rounds %d round_buffer_GiB_per_process %.3f\n",NCOLORS,NPROCX*NPROCY,
+                   NSHOTS,(NSHOTS+NCOLORS-1)/NCOLORS,k8_round/1073741824.0);
+        }
+        k5_process += k8_round;
+    }
     if(MPI_Comm_split_type(MPI_COMM_WORLD,MPI_COMM_TYPE_SHARED,0,MPI_INFO_NULL,&k5_node)!=MPI_SUCCESS)
         err("Exact SH history check: node communicator failed.");
-    MPI_Allreduce(&k5_need,&k5_node_need,1,MPI_DOUBLE,MPI_SUM,k5_node);
+    MPI_Allreduce(&k5_process,&k5_node_need,1,MPI_DOUBLE,MPI_SUM,k5_node);
     MPI_Comm_size(k5_node,&k5_local_ranks);
     MPI_Comm_free(&k5_node);
     k5_fail = (k5_phys > 0.0) && (k5_node_need > k5_phys);
@@ -749,7 +787,7 @@ if(SWS_TAPER_FILE==1){
     exact_mask_status=visco_sh_exact_apply_mask_file(exact_update_mask,NX,NY,
             POS[1],POS[2],NXG,NYG,TFILE);
     if(MPI_Allreduce(&exact_mask_status,&exact_mask_status_all,1,MPI_INT,MPI_MIN,
-                     MPI_COMM_WORLD)!=MPI_SUCCESS)
+                     denise_sh_group_comm())!=MPI_SUCCESS)
         err("Exact SH mask-file reconciliation failed.");
     switch(exact_mask_status_all){
         case -2: exact_mask_reason="a file is missing or cannot be read"; break;
@@ -841,7 +879,7 @@ if(exact_mask_active){
     }
     exact_sh_require_collective_success(
             MPI_Allreduce(&exact_free_local,&exact_free_global,1,MPI_DOUBLE,
-                    MPI_SUM,MPI_COMM_WORLD)!=MPI_SUCCESS,
+                    MPI_SUM,denise_sh_group_comm())!=MPI_SUCCESS,
             "Exact SH update-mask reduction failed.");
     exact_sh_require_collective_success(exact_free_global<1.0,
             "Exact viscoelastic SH FWI: the update mask leaves no free cell.");
@@ -1141,15 +1179,15 @@ if(iter_true==1){
 	/* calculate minimum Vs, rho and taus of all CPUs*/
 	
 	Vs_sum = 0.0;
-        MPI_Allreduce(&Vs_min,&Vs_sum,1,MPI_FLOAT,MPI_MAX,MPI_COMM_WORLD);
+        MPI_Allreduce(&Vs_min,&Vs_sum,1,MPI_FLOAT,MPI_MAX,denise_sh_group_comm());
         C_vs_min=Vs_sum;
 	
 	rho_sum = 0.0;
-        MPI_Allreduce(&rho_min,&rho_sum,1,MPI_FLOAT,MPI_MAX,MPI_COMM_WORLD);
+        MPI_Allreduce(&rho_min,&rho_sum,1,MPI_FLOAT,MPI_MAX,denise_sh_group_comm());
         C_rho_min=rho_sum;
 
 	taus_sum = 0.0;
-        MPI_Allreduce(&taus_min,&taus_sum,1,MPI_FLOAT,MPI_MAX,MPI_COMM_WORLD);
+        MPI_Allreduce(&taus_min,&taus_sum,1,MPI_FLOAT,MPI_MAX,denise_sh_group_comm());
         C_taus_min=taus_sum;
 		
 	/*if(MYID==0){
@@ -1159,25 +1197,25 @@ if(iter_true==1){
         /* calculate maximum Vs, rho and taus of all CPUs*/
 	
 	Vs_sum = 0.0;
-        MPI_Allreduce(&Vs_max,&Vs_sum,1,MPI_FLOAT,MPI_MAX,MPI_COMM_WORLD);
+        MPI_Allreduce(&Vs_max,&Vs_sum,1,MPI_FLOAT,MPI_MAX,denise_sh_group_comm());
         Vs_max=Vs_sum;
 	
 	rho_sum = 0.0;
-        MPI_Allreduce(&rho_max,&rho_sum,1,MPI_FLOAT,MPI_MAX,MPI_COMM_WORLD);
+        MPI_Allreduce(&rho_max,&rho_sum,1,MPI_FLOAT,MPI_MAX,denise_sh_group_comm());
         rho_max=rho_sum;
 
 	taus_sum = 0.0;
-        MPI_Allreduce(&taus_max,&taus_sum,1,MPI_FLOAT,MPI_MAX,MPI_COMM_WORLD);
+        MPI_Allreduce(&taus_max,&taus_sum,1,MPI_FLOAT,MPI_MAX,denise_sh_group_comm());
         taus_max=taus_sum;
 	
 	/* calculate average Vs, rho and taus of all CPUs*/
 	
 	Vs_sum = 0.0;
-        MPI_Allreduce(&Vs_avg,&Vs_sum,1,MPI_FLOAT,MPI_SUM,MPI_COMM_WORLD);
+        MPI_Allreduce(&Vs_avg,&Vs_sum,1,MPI_FLOAT,MPI_SUM,denise_sh_group_comm());
         Vs_avg=Vs_sum / (NXG*NYG);
 	
 	rho_sum = 0.0;
-        MPI_Allreduce(&rho_avg,&rho_sum,1,MPI_FLOAT,MPI_SUM,MPI_COMM_WORLD);
+        MPI_Allreduce(&rho_avg,&rho_sum,1,MPI_FLOAT,MPI_SUM,denise_sh_group_comm());
         rho_avg=rho_sum / (NXG*NYG);
 
 		
