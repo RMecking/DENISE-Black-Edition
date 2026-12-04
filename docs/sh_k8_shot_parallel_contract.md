@@ -5,8 +5,11 @@ Status: interface and behaviour contract of roadmap package K-8.
   1. **Summation:** fixed shot order. The source energy E is formed per shot and then added in shot order.
   2. **Rejections:** as proposed. Rejected: more groups than shots; G > 1 with `RUN_MULTIPLE_SHOTS = 0`; insufficient node memory. Still allowed: uneven shot counts per group and `READREC = 2`.
   3. **Ladder case:** B2 with 12 shots, G = 1 against G = 3.
-- Base: `modernization` at `1299ee5e`.
+- Base: `modernization` at `1299ee5e`, merged with `modernization` at `fab9fa69` before the lock.
 - No new parameter records.
+- **Integrated with a limited claim (Owner decision 2026-12-04, after the ladder result in section 7b):**
+  - **Claimed:** shot groups are selectable, and every G is bitwise equal to G = 1 on one compute node. Ladder criterion L1 passed.
+  - **Not claimed:** a speed-up on the 8-core test workstation. L2 was missed with 1.125 and stays missed; it is reported as measured, not reworked.
 
 ## 1. Capability
 
@@ -44,7 +47,7 @@ The exact viscoelastic SH FWI (`FWI_SH_visc.c`, MODE 1, PHYSICS 5) runs with **G
 - **Communicators.** The exact path uses `denise_sh_group_comm()` (`include/fd.h`): `SHOT_COMM`, which is congruent to `MPI_COMM_WORLD` with one group. This covers:
   - all collectives of the exact path;
   - the halo exchanges `exchange_v_SH.c` and `exchange_s_SH.c`, whose neighbour ranks `INDEX[]` are group ranks (`initproc.c`) as in the PSV exchanges;
-  - `matcopy_SH.c` and `matcopy_SH_adjoint.c`.
+  - `matcopy_SH.c` and `matcopy_SH_adjoint.c`. `matcopy_SH_adjoint.c` is a guarded file of an earlier lock (review note H4); its only change is the communicator.
 
   The configuration checks, the stage controls and the node memory check stay on `MPI_COMM_WORLD`.
 - **Legacy SH paths with G > 1 (review note H2): not supported.** The group communicator in the shared halo exchanges and `matcopy_SH.c` lets the legacy SH forward (MODE 0) and the other legacy SH paths run with G > 1, where the base hung. They run redundantly:
@@ -141,5 +144,14 @@ K6 in detail:
 - **L1:** all outputs bitwise equal.
 - **L2:** speed-up per iteration ≥ 2.0.
 - **Cap:** 13 h wall, 90 CPU-h, 2.5 GiB per process.
+
+**Ladder result (8-core workstation with 2 hardware threads per core, 30 GiB, one node):**
+- **First block:** G = 3 reached its frozen 18 000 s timeout in iteration 2, so the block stopped and G = 1 did not run. Iteration 1 of G = 3 was complete.
+- **Second block (Owner decision):** G = 1 alone, with the unchanged parameter file and the same binary, inputs and observed data (all hash-checked). It was stopped after iteration 1 and compared with iteration 1 of the G = 3 run.
+- **L1: passed.** 15 files (the 14 iteration-1 model, gradient, step, energy, preconditioner, taper and mask files, and the misfit log) are bytewise equal, with equal file lists.
+- **L2: missed, 1.125.** Iteration 1 took 13 466 s with G = 1 (4 processes) and 11 970 s with G = 3 (12 processes on 8 cores). By part: gradient 1.06, line search and update 1.20. The likely cause, not examined, is that the workstation's memory bandwidth is nearly saturated by 4 processes.
+- **Memory:** at most 2.05 GiB per process; 24.4 GiB on the node with G = 3.
+- **Consequence:** no speed-up claim for this workstation. The speed-up on a compute node with more cores and memory channels is not measured.
+- **Runtime guard:** a check of the group-wise bitwise equality (note H1) is needed only before multi-node use.
 
 K-8 is a workflow package (shot loop and I/O). It changes no operator, boundary or material treatment, so there is no physical reference case.
