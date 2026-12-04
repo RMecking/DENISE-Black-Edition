@@ -674,6 +674,30 @@ def test_mode2_rfwi_non_numeric_records_rejected(tmp_path, lib, denise_binary, a
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize('a3,tail', [
+    (None, '\n# end of A-2 parameters\n'),        # review case: blank line, then a comment
+    (None, '   # end of A-2 parameters\n'),       # indented comment right after record 163
+    (None, '\n#x =5\n'),                          # a counted comment must not set RFWI_ITER
+    ((0, 0), '\n# end\n'),                        # deck ending at record 165
+    (None, '# a\n\n# b\n   # c\n\n'),             # several comment lines at the end
+])
+def test_mode2_rfwi_trailing_comments_keep_a2(tmp_path, lib, denise_binary, a3, tail):
+    plain, tailed = tmp_path / 'plain', tmp_path / 'tailed'
+    for d in (plain, tailed):
+        d.mkdir(); lens_program_case(lib, d); a3_deck(d, a3=a3)
+    path = tailed / 'denise.inp'
+    path.write_text(path.read_text() + tail)
+    for d in (plain, tailed):
+        p = run_mode2(d, denise_binary)
+        assert p.returncode == 0, p.stdout
+    names = sorted(q.name for q in (plain / 'image').iterdir())
+    assert names == sorted(q.name for q in (tailed / 'image').iterdir())
+    assert any('lsrtm' in n for n in names) and not any('rfwi' in n for n in names)
+    for n in names:
+        assert (plain / 'image' / n).read_bytes() == (tailed / 'image' / n).read_bytes(), n
+
+
+@pytest.mark.integration
 def test_mode2_rfwi_rejects_a1_free_surface_and_mpi(tmp_path, lib, denise_binary):
     for name, kwargs, top, fragment in (
             ('a1', dict(edits=None), (1, 1), 'A-1 records 150-153'),

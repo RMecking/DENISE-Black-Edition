@@ -11,6 +11,24 @@ viscoelastic finite-differnce modelling with fdveps */
 
 #include "fd.h"
 
+/* A-3 records 164-168: decide what one scan of "%s =<number>" means.
+ * EOF: only white space follows the last line (the read loop counts the
+ * final newline as a record), so the record is absent.  A token that
+ * starts with '#': a comment line that the loop counted as a record
+ * (a blank line or indentation before it), so the record is absent too.
+ * Otherwise the record is present and must hold a number.  Returns 1 if
+ * the value read is valid, 0 if the record is absent (the caller then
+ * keeps the default 0).  The stream is read exactly as before. */
+static int a3_record_read(int nread, const char *token, const char *record){
+   char msg[STRING_SIZE];
+   if ((nread==EOF) || (token[0]=='#')) return 0;
+   if (nread!=2){
+      sprintf(msg," A-3 record %s is not a number (check the value). ",record);
+      err(msg);
+   }
+   return 1;
+}
+
 void read_par(FILE *fp_in){
 
 /* declaration of extern variables */
@@ -626,34 +644,26 @@ int  c=0, lineno=0, l, nread;
 	 case 163 :
 	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_TAPER);
 	    break;
-	 /* A-3 RFWI: optional, read in order; 0 if absent.  A value that is
-	  * not a number is rejected.  EOF means only white space follows the
-	  * last line (the loop counts the final newline as a record): the
-	  * record is absent and keeps its default. */
+	 /* A-3 RFWI: optional, read in order; 0 if absent (see a3_record_read). */
 	 case 164 :
 	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_ITER);
-	   if((nread!=2) && (nread!=EOF))
-      err(" A-3 record 164 RFWI_ITER is not a number (check the value). ");
+	   if(!a3_record_read(nread,s,"164 RFWI_ITER")) RFWI_ITER=0;
 	    break;
 	 case 165 :
 	   nread=fscanf(fp_in,"%s =%f",s,&RFWI_SMOOTH);
-	   if((nread!=2) && (nread!=EOF))
-      err(" A-3 record 165 RFWI_SMOOTH is not a number (check the value). ");
+	   if(!a3_record_read(nread,s,"165 RFWI_SMOOTH")) RFWI_SMOOTH=0.0f;
 	    break;
 	 case 166 :
 	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_PARAM);
-	   if((nread!=2) && (nread!=EOF))
-      err(" A-3 record 166 RFWI_PARAM is not a number (check the value). ");
+	   if(!a3_record_read(nread,s,"166 RFWI_PARAM")) RFWI_PARAM=0;
 	    break;
 	 case 167 :
 	   nread=fscanf(fp_in,"%s =%f",s,&RFWI_STEP);
-	   if((nread!=2) && (nread!=EOF))
-      err(" A-3 record 167 RFWI_STEP is not a number (check the value). ");
+	   if(!a3_record_read(nread,s,"167 RFWI_STEP")) RFWI_STEP=0.0f;
 	    break;
 	 case 168 :
 	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_CGLS);
-	   if((nread!=2) && (nread!=EOF))
-      err(" A-3 record 168 RFWI_CGLS is not a number (check the value). ");
+	   if(!a3_record_read(nread,s,"168 RFWI_CGLS")) RFWI_CGLS=0;
 	    break;
 	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 169 are
 	  * skipped here (default branch), so a file needs lines up to 169. */

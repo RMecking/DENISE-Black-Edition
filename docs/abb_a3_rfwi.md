@@ -108,7 +108,15 @@ failed checks in a row. E therefore never rises over a run.
 
 Record 169 stays free (reserved in the imaging strand). A value in records
 164-168 that is not a number stops the program when the file is read, with
-the record number and name. Nonzero values outside
+the record number and name. The read loop is the one all records use: it
+counts a line as a record unless the line starts with `#` right after the
+newline, and it counts the final newline of the file as one more record. In
+164-168 the program therefore treats two cases as an absent record (default
+0): the end of the file, and a comment that the loop counted as a record (a
+blank line or indentation before `#`); such a comment never sets a value.
+Known limits, unchanged from the other records: a value is read up to the
+first character that is not part of a number (`2x` reads as 2), and a last
+line holding only `=` counts as an absent record. Nonzero values outside
 `PHYSICS=1, MODE=2` are rejected in `check_mode_phys()`. With any of 164-168
 set the program also rejects: 164 < 1, invalid 165-168, record 154 < 1,
 record 155 != 1, the A-1 records 150-153, FREE_SURF=1, more than one MPI rank
