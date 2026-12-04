@@ -105,10 +105,10 @@ There is no per-stage pick record (option W1).
   outside {0, 1};
 - with `TIMEWIN`=1: negative or non-finite `GAMMA`, `TWIN-` or `TWIN+`;
 - with an offset mute: `OFFSETC` <= 0;
-- records 171-174 out of range, or present but not of the form
-  `NAME =number` (read at start; any non-blank line in a record position
-  is present, even a single character).  A deck that ends before a record,
-  that is only white space follows, keeps that record's default;
+- records 171-174 out of range, or present without a token followed by
+  ` =` and a number (read at start; any non-blank line in a record
+  position is present, even a single character).  A deck that ends before
+  a record, that is only white space follows, keeps that record's default;
 - with `TIMEWIN`=1 and `READREC` != 2: a missing pick file, or one with
   fewer finite values than receivers;
 - `TRKILL_FILE` missing or short, or holding values other than 0/1;
@@ -191,3 +191,6 @@ boundary or material changes.
   shot without selection keeps its historical behaviour, as in the base.
 - The new path does not call the historical `calc_energy` (the PSV path
   never reads its result; with `TRKILL` it leaks memory).
+- Records 171-174 are read by position with the historical conversion: the
+  name is not compared with the expected key and only a numeric prefix is
+  required, so `MISNAMED =1.5` in position 171 gives `DATA_WEIGHT`=1.

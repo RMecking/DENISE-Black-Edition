@@ -12,19 +12,6 @@ viscoelastic finite-differnce modelling with fdveps */
 #include "fd.h"
 #include <ctype.h>
 
-/* PSV-P-3b: 1 if only white space follows the current file position,
- * else 0; the position is restored.  A stream without a position counts
- * as "more follows" (historical behaviour). */
-static int only_white_space_remains(FILE *fp){
-   long pos=ftell(fp);
-   int ch;
-   if (pos<0) return 0;
-   do ch=getc(fp); while ((ch!=EOF) && isspace(ch));
-   if (fseek(fp,pos,SEEK_SET)!=0)
-      err(" read_par: could not restore the input file position. ");
-   return (ch==EOF);
-}
-
 void read_par(FILE *fp_in){
 
 /* declaration of extern variables */
@@ -122,15 +109,22 @@ extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
 
 /* definition of local variables */
 char s[120];
-int  c=0, lineno=0, l;
- 
+int  c=0, lineno=0, l, next;
+
    while ((c=getc(fp_in)) != EOF){
-      /* PSV-P-3b: after record 170, a newline followed only by white space
-       * ends the file and starts no record 171-174 (absent records keep
-       * their defaults).  The check below consumes the first character of
-       * every line, so without this a final newline would count as a
-       * record.  Lines before record 170 are read as before. */
-      if ((c=='\n') && (lineno>=170) && only_white_space_remains(fp_in)) break;
+      /* PSV-P-3b: after record 170, white space after a newline is skipped;
+       * if only white space follows, the file ends and no record 171-174
+       * starts (absent records keep their defaults).  Otherwise the first
+       * visible character is pushed back (one character of ungetc is
+       * guaranteed) and read by the comment check below.  The check
+       * consumes the first character of every line, so without this a
+       * final newline would count as a record.  No stream positioning is
+       * used (text streams).  Lines before record 170 are read as before. */
+      if ((c=='\n') && (lineno>=170)){
+         do next=getc(fp_in); while ((next!=EOF) && isspace(next));
+         if (next==EOF) break;
+         ungetc(next,fp_in);
+      }
       if ((c=='\n') && (getc(fp_in)!='#')){     
 	 lineno++;
 	 /* printf(" reading line %d \n",lineno);*/

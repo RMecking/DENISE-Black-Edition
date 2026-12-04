@@ -347,6 +347,7 @@ def _deck_ending_after(directory: Path, record: int, newline: str, *, final_newl
     (170, "\n", False, ()), (173, "\r\n", False, ()),
     (170, "\n", True, ("",)),                 # trailing empty line
     (171, "\r\n", True, (" \t", "")),         # trailing white-space lines
+    (170, "\n", True, ("# end",)),            # closing comment line (delta review 3)
 ])
 def test_deck_ending_before_record_174_keeps_the_defaults(experiment, repository_root, denise_binary,
                                                           mpiexec, record, newline, final_newline, extra):
@@ -355,7 +356,8 @@ def test_deck_ending_before_record_174_keeps_the_defaults(experiment, repository
     space) starts and gives the forward seismograms of the full deck."""
     e = experiment
     label = ({"\n": "lf", "\r\n": "crlf"}[newline] + ("" if final_newline else "_nonl")
-             + (f"_ws{len(extra)}" if extra else ""))
+             + (f"_ws{len(extra)}" if extra else "")
+             + "".join(ch if ch.isalnum() else "_" for ch in "|".join(extra)))
     d = e["root"] / f"deck_end_{record}_{label}"
     _prepare(d, e["model"], case=None, mode=0)
     _deck_ending_after(d, record, newline, final_newline=final_newline, extra=extra)
