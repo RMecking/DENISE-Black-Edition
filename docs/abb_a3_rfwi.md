@@ -7,6 +7,33 @@ interface Revision 2 on 03.12.2026 before implementation: form B with frozen
 weights, alternating cycles with a continued image, records 164-168, three
 parameter modes, and the gate list below. Version 1 runs on the CPU, serially.
 
+## Claim (limited)
+
+The Owner decided on 04.12.2026 to integrate stage 1 with a limited claim.
+
+**Claimed:**
+
+- RFWI form B (alternating image and background) is selectable in `MODE=2`
+  through records 164-168; CPU, serial.
+- The gradient with respect to the background at a fixed image is exact:
+  central differences and the dot-product test pass (see Verification).
+- The functional never rises over a run.
+- With records 164-168 off or absent the program is bit-identical to the
+  state before A-3.
+- The reference case (Fresnel-zone sensitivity of a single reflection) meets
+  all three criteria fixed before the outputs.
+
+**Not claimed:**
+
+- A sufficient correction of the background. In R-3 (lens -10 %, two
+  reflectors, 12 shots, mode 0, 8 cycles) the RMS traveltime error of the
+  reflector at 400 m fell from 5.36 ms to 4.48 ms (-17 %). Criterion R3-b
+  (at most 2.68 ms) is missed and stays missed. R3-c (improvement at least
+  three times the drift of the null control) passed narrowly; it holds for
+  this end point and this control only. The null-control drift bound passed.
+  The cause of the slow progress has not been investigated.
+- MPI, CUDA, the free surface, FD8 and the B4 workflow.
+
 ## Problem (form B)
 
 ```text
@@ -106,7 +133,9 @@ failed checks in a row. E therefore never rises over a run.
 | 167 | `RFWI_STEP` | first trial step as largest velocity change relative to V_start, (0, 0.2] |
 | 168 | `RFWI_CGLS` | CGLS steps per cycle for the image continuation, 1..1000 |
 
-Record 169 stays free (reserved in the imaging strand). A value in records
+Record 169 stays free (reserved in the imaging strand). The neighbouring
+records belong to other packages: 170 P-3 (`FREE_SURF_EXACT`), 171-174 P-3b
+(`DATA_WEIGHT`, `_EPS`, `_POWER`, `_REF`). A value in records
 164-168 that is not a number stops the program when the file is read, with
 the record number and name. The read loop is the one all records use: it
 counts a line as a record unless the line starts with `#` right after the
@@ -187,5 +216,6 @@ supports both.
   and 2; records 164-168 = 0 byte-identical to absent records; invalid
   records, A-1, FREE_SURF, MPI and other modes rejected.
 
-Gate (iv) (records off byte-identical to `7892174c`, regression A-1/A-2) and
-the reference case and R-3 are reported in the A-3 report.
+Gate (iv) (records off byte-identical to `7892174c`, and after the merge of
+P-3b and K-8 to `32d1f890`; regression A-1/A-2), the reference case and R-3
+are reported in the A-3 report.
