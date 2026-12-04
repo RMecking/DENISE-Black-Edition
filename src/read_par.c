@@ -10,6 +10,7 @@
 viscoelastic finite-differnce modelling with fdveps */
 
 #include "fd.h"
+#include <ctype.h>
 
 void read_par(FILE *fp_in){
 
@@ -102,13 +103,32 @@ extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
 extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
 extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
 extern float RTM_ILLUM_EPS;
+extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
+extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
+extern int RTM_TOPMUTE;
+extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
 extern int FREE_SURF_EXACT;
+extern int DATA_WEIGHT;
+extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
 
 /* definition of local variables */
 char s[120];
-int  c=0, lineno=0, l;
- 
+int  c=0, lineno=0, l, next;
+
    while ((c=getc(fp_in)) != EOF){
+      /* PSV-P-3b: after record 170, white space after a newline is skipped;
+       * if only white space follows, the file ends and no record 171-174
+       * starts (absent records keep their defaults).  Otherwise the first
+       * visible character is pushed back (one character of ungetc is
+       * guaranteed) and read by the comment check below.  The check
+       * consumes the first character of every line, so without this a
+       * final newline would count as a record.  No stream positioning is
+       * used (text streams).  Lines before record 170 are read as before. */
+      if ((c=='\n') && (lineno>=170)){
+         do next=getc(fp_in); while ((next!=EOF) && isspace(next));
+         if (next==EOF) break;
+         ungetc(next,fp_in);
+      }
       if ((c=='\n') && (getc(fp_in)!='#')){     
 	 lineno++;
 	 /* printf(" reading line %d \n",lineno);*/
@@ -588,10 +608,60 @@ int  c=0, lineno=0, l;
 	 case 153 :
 	   fscanf(fp_in,"%s =%i",s,&RTM_IMAGE_LAPLACE);
 	    break;
-	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 154-169 are
-	  * skipped here (other packages), so a file needs lines up to 169. */
+	 /* A-2: optional, read in order; 0 if absent */
+	 case 154 :
+	   fscanf(fp_in,"%s =%i",s,&LSRTM_ITER);
+	    break;
+	 case 155 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_DATA_RESIDUAL);
+	    break;
+	 case 156 :
+	   fscanf(fp_in,"%s =%i",s,&LSRTM_PRECOND);
+	    break;
+	 case 157 :
+	   fscanf(fp_in,"%s =%f",s,&LSRTM_RECTAPER_RADIUS);
+	    break;
+	 case 158 :
+	   fscanf(fp_in,"%s =%f",s,&LSRTM_RECTAPER_FLOOR);
+	    break;
+	 case 159 :
+	   fscanf(fp_in,"%s =%f",s,&LSRTM_PRECOND_EPS);
+	    break;
+	 /* A-2 top mute: optional, read in order; 0 if absent */
+	 case 160 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_TOPMUTE);
+	    break;
+	 case 161 :
+	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_THRESHOLD);
+	    break;
+	 case 162 :
+	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_SHIFT);
+	    break;
+	 case 163 :
+	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_TAPER);
+	    break;
+	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 164-169 are
+	  * skipped here (default branch), so a file needs lines up to 169. */
 	 case 170 :
 	   fscanf(fp_in,"%s =%i",s,&FREE_SURF_EXACT);
+	    break;
+	 /* PSV-P-3b: optional amplitude weight of the exact visco-PSV
+	  * objective; defaults DATA_WEIGHT=0, EPS=0.01, POWER=0, REF=0. */
+	 case 171 :
+	   if(fscanf(fp_in,"%s =%i",s,&DATA_WEIGHT)!=2)
+	      err(" PSV-P-3b record 171 DATA_WEIGHT is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 172 :
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_EPS)!=2)
+	      err(" PSV-P-3b record 172 DATA_WEIGHT_EPS is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 173 :
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_POWER)!=2)
+	      err(" PSV-P-3b record 173 DATA_WEIGHT_POWER is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 174 :
+	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_REF)!=2)
+	      err(" PSV-P-3b record 174 DATA_WEIGHT_REF is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
 	 default:
 	    break;

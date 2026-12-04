@@ -672,6 +672,14 @@ void visco_psv_exact_surface_ghosts(float **vx, float **vy, float ***q,
 void visco_psv_exact_surface_stress(float **syy, float **sxy);
 void visco_psv_exact_surface_check_sources(float **srcpos_loc, int nsrc_loc);
 void visco_psv_exact_surface_grid_check(float **vs);
+int visco_psv_exact_data_selection_active(void);
+void visco_psv_exact_selected_residual(struct seisPSV *seis,
+        struct seisPSVfwi *fwi, int **recpos, int **recpos_loc, int ntr_glob,
+        int ntr, int nsrc_glob, float **srcpos, int ishot, int ns, int iter,
+        int swstestshot);
+void visco_psv_exact_data_selection_check(void);
+void visco_psv_exact_data_selection_stage(int stage, int **recpos, int ntr_glob,
+                                          float **srcpos, int nsrc_glob, int readrec);
 void visco_psv_surface_log(int exact);
 int visco_psv_exact_enabled(void);
 void visco_psv_exact_begin(void);
