@@ -697,7 +697,7 @@ int denise_elastic_psv_rfwi_run(struct denise_elastic_psv_rfwi *p,
         }
         info.background_accepted = accepted;
         if (!accepted) {
-            info.e_d = info.e_c; info.check_passed = 0; info.image_accepted = 0;
+            info.e_d = info.e_c; info.check_passed = 0;  /* no check run; image of (a) kept */
             res->stop_reason = DENISE_RFWI_STOP_NO_STEP;
         } else {
             ++accepted_total;

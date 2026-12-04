@@ -859,7 +859,7 @@ static int a3_cycle(void *user, const struct denise_elastic_psv_rfwi_cycle *c) {
            " E %.6e, check %s E %.6e, rho %.4e\n",
            c->cycle, c->e_a0, c->e_a1, c->image_accepted ? "kept" : "not kept", c->alpha, c->max_dv,
            c->trials, c->background_accepted ? "accepted" : "none", c->e_c,
-           c->check_passed ? "passed" : "failed", c->e_d, c->rho);
+           !c->background_accepted ? "not run" : c->check_passed ? "passed" : "failed", c->e_d, c->rho);
     fflush(stdout);
     return 0;
 }

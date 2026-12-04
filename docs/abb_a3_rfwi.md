@@ -123,7 +123,9 @@ Prefix `MIGRATION_IMAGE_PREFIX` (FP64, row-major `[y][x]`):
   and after the image step, after the background step and after the check,
   image accepted, N_eff, rho, the norms of the three terms and of g_z, alpha,
   trials, largest relative change, step accepted, check passed, accepted
-  steps so far) and a closing line with E_initial and the stop reason. A
+  steps so far; in a cycle without an accepted step no check runs, the
+  check flag is 0 and E_d = E_c) and a closing line with E_initial and the
+  stop reason. A
   failed run leaves `rfwi_cycles.failed.txt` and the per-cycle files of the
   completed cycles.
 
