@@ -677,3 +677,16 @@ def test_rfwi_records_rejected_outside_m9_mode2(tmp_path, lib, denise_binary, mo
     a3_deck(tmp_path, a2=(0,) * 6, a3=(1, 30, 0, '0.02', 2), edits={'MODE =2': f'MODE ={mode}'})
     p = run_mode2(tmp_path, denise_binary)
     assert p.returncode != 0 and 'A-3 records 164-168' in p.stdout, p.stdout
+
+
+@pytest.mark.integration
+@pytest.mark.optional_prerequisite
+def test_mode2_rfwi_rejected_by_cuda_build(tmp_path, lib, denise_binary):
+    cuda = denise_binary.with_name('denise_cuda')
+    if not cuda.is_file():
+        pytest.skip(f'CUDA executable prerequisite unavailable: {cuda}')
+    lens_program_case(lib, tmp_path)
+    a3_deck(tmp_path, a3=(1, 30, 0, '0.02', 2))
+    p = run_mode2(tmp_path, cuda)
+    assert p.returncode != 0 and 'CPU only' in p.stdout, p.stdout
+    assert not any('rfwi' in q.name for q in (tmp_path / 'image').iterdir())
