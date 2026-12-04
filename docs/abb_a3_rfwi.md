@@ -157,7 +157,20 @@ Known limits, unchanged from the other records and from earlier versions:
   indentation) sets the value, as at every other position;
 - a line whose first character is dropped by the comment check and whose
   name then starts with `#` (`[#166] =2` reads as 2, `[#166] =abc` counts as
-  a comment and stays absent). Nonzero values outside
+  a comment and stays absent);
+- positions 164-169 need placeholder lines; a blank line there is not a
+  placeholder. Before A-3 the loop counted blank lines differently for LF
+  and CRLF files (in LF the comment check takes the newline of a blank line,
+  so the next line joins the blank line's position; in CRLF it takes the
+  carriage return, so the next line counts on its own). On 164-168 the A-3
+  scan skips blank lines and reads the next line, so LF and CRLF files now
+  give the same positions there. A deck with blank lines on 164-168 and
+  records from 169 on can therefore be read with those later records one or
+  more lines away from where the state before A-3 read them. Decks that fill
+  164-169 with placeholder lines or with comments starting in column 1 are
+  read as before.
+
+Nonzero values outside
 `PHYSICS=1, MODE=2` are rejected in `check_mode_phys()`. With any of 164-168
 set the program also rejects: 164 < 1, invalid 165-168, record 154 < 1,
 record 155 != 1, the A-1 records 150-153, FREE_SURF=1, more than one MPI rank
