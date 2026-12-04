@@ -1,8 +1,8 @@
-"""Optional input records 116..170 for PSV-P-3 test decks.
+"""Optional input records 116..174 for PSV-P-3/P-3b test decks.
 
 read_par.c reads optional records by line number (non-comment lines) and
 skips unknown numbers, so a deck that sets record 170 (FREE_SURF_EXACT)
-needs every line from 116 on.  Known records (including SH 138-145 and
+or 171-174 (P-3b DATA_WEIGHT*) needs every line from 116 on.  Known records (including SH 138-145 and
 A-1 150-153) get the program defaults; 146-149 and 154-169 get placeholders.
 """
 
@@ -26,12 +26,14 @@ KNOWN = {
     150: ("RTM_ILLUM", 0), 151: ("RTM_ILLUM_EPS", 0.0), 152: ("RTM_IMAGE_IMPEDANCE", 0),
     153: ("RTM_IMAGE_LAPLACE", 0),
     170: ("FREE_SURF_EXACT", 0),
+    171: ("DATA_WEIGHT", 0), 172: ("DATA_WEIGHT_EPS", 0.01),
+    173: ("DATA_WEIGHT_POWER", 0.0), 174: ("DATA_WEIGHT_REF", 0.0),
 }
-LAST = 170
+LAST = 174
 
 
 def records_text(start: int = 116, **overrides) -> str:
-    """Lines ``start``..170; ``overrides`` by record name."""
+    """Lines ``start``..174; ``overrides`` by record name."""
     names = {name for name, _ in KNOWN.values()}
     unknown = set(overrides) - names
     if unknown:

@@ -55,7 +55,7 @@ double obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct 
 		for (ishot = NSHOT1; ishot <= NSHOT2; ishot += 1){
 
 		/* New exact operators use all shots; unfiltered one-shot retains BASE selection. */
-		if ((visco_psv_exact_supported() && (TIME_FILT || nsrc > 1)) ||
+		if ((visco_psv_exact_supported() && (TIME_FILT || nsrc > 1 || visco_psv_exact_data_selection_active())) ||
                     ((ishot >= TESTSHOT_START) && (ishot <= TESTSHOT_END) &&
                      ((ishot - TESTSHOT_START) % TESTSHOT_INCR == 0))){
 

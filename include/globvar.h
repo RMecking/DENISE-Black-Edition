@@ -43,6 +43,10 @@ float RTM_TOPMUTE_THRESHOLD = 0.0f, RTM_TOPMUTE_SHIFT = 0.0f, RTM_TOPMUTE_TAPER 
 /* PSV-P-3 record 170: forward modelling (MODE=0) with FREE_SURF=1 uses the
  * exact-path free surface (1) or the historical routines (0, default). */
 int FREE_SURF_EXACT = 0;
+/* PSV-P-3b records 171-174: fixed amplitude weight of the exact visco-PSV
+ * objective (0 off, 1 trace norm of the observed data, 2 offset power). */
+int DATA_WEIGHT = 0;
+float DATA_WEIGHT_EPS = 0.01f, DATA_WEIGHT_POWER = 0.0f, DATA_WEIGHT_REF = 0.0f;
 float ANGLE;
 float REFREC[4] = {0.0, 0.0, 0.0, 0.0}, FPML;
 int SEISMO, NDT, NSRC = 1, SEIS_FORMAT, FREE_SURF, READMOD, READREC, SRCREC, FW = 0;

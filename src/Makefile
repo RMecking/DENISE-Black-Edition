@@ -135,6 +135,7 @@ DENISE += alloc_fwiPSV.c \
 	  visco_psv_checkpoint.c \
 	  visco_psv_exact_gradient.c \
 	  visco_psv_exact_surface.c \
+	  visco_psv_exact_data_selection.c \
 	  visco_psv_exact_fwi.c \
 	  visco_psv_exact_direction.c \
 	  visco_psv_exact_lbfgs.c \

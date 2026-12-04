@@ -19,6 +19,7 @@ void check_mode_phys(){
         extern int RTM_TOPMUTE;
         extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
         extern int FREE_SURF_EXACT, FREE_SURF, L, FDORDER, BOUNDARY, FW;
+        extern int DATA_WEIGHT;
 
         if (MYID==0){
 
@@ -29,6 +30,11 @@ void check_mode_phys(){
 		if(FREE_SURF_EXACT==1 && !((PHYSICS==1)&&(MODE==0||MODE==1)&&(FREE_SURF==1)&&
 		   (L==1)&&(FDORDER==4)&&(INVMAT1==1)&&(BOUNDARY==0)&&(FW>0)))
 			err(" PSV-P-3 record 170 FREE_SURF_EXACT=1 requires PHYSICS=1, MODE=0 or 1, FREE_SURF=1, L=1, FDORDER=4, INVMAT1=1, BOUNDARY=0 and CPML (FW>0). ");
+
+		/* PSV-P-3b record 171 acts only in the exact visco-PSV FWI; the
+		 * value ranges are checked per stage by the exact driver. */
+		if(DATA_WEIGHT!=0 && !((PHYSICS==1)&&(MODE==1)&&(L==1)&&(FDORDER==4)&&(INVMAT1==1)))
+			err(" PSV-P-3b record 171 DATA_WEIGHT must be 0 outside the exact visco-PSV FWI (PHYSICS=1, MODE=1, L=1, FDORDER=4, INVMAT1=1). ");
 
 		/* A-1 records 150-153 exist only on the M9 elastic P/SV MODE=2 path. */
 		if(!((PHYSICS==1)&&(MODE==2))&&
