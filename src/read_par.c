@@ -112,7 +112,7 @@ extern int FREE_SURF_EXACT;
 
 /* definition of local variables */
 char s[120];
-int  c=0, lineno=0, l;
+int  c=0, lineno=0, l, nread;
  
    while ((c=getc(fp_in)) != EOF){
       if ((c=='\n') && (getc(fp_in)!='#')){     
@@ -626,21 +626,34 @@ int  c=0, lineno=0, l;
 	 case 163 :
 	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_TAPER);
 	    break;
-	 /* A-3 RFWI: optional, read in order; 0 if absent */
+	 /* A-3 RFWI: optional, read in order; 0 if absent.  A value that is
+	  * not a number is rejected.  EOF means only white space follows the
+	  * last line (the loop counts the final newline as a record): the
+	  * record is absent and keeps its default. */
 	 case 164 :
-	   fscanf(fp_in,"%s =%i",s,&RFWI_ITER);
+	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_ITER);
+	   if((nread!=2) && (nread!=EOF))
+      err(" A-3 record 164 RFWI_ITER is not a number (check the value). ");
 	    break;
 	 case 165 :
-	   fscanf(fp_in,"%s =%f",s,&RFWI_SMOOTH);
+	   nread=fscanf(fp_in,"%s =%f",s,&RFWI_SMOOTH);
+	   if((nread!=2) && (nread!=EOF))
+      err(" A-3 record 165 RFWI_SMOOTH is not a number (check the value). ");
 	    break;
 	 case 166 :
-	   fscanf(fp_in,"%s =%i",s,&RFWI_PARAM);
+	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_PARAM);
+	   if((nread!=2) && (nread!=EOF))
+      err(" A-3 record 166 RFWI_PARAM is not a number (check the value). ");
 	    break;
 	 case 167 :
-	   fscanf(fp_in,"%s =%f",s,&RFWI_STEP);
+	   nread=fscanf(fp_in,"%s =%f",s,&RFWI_STEP);
+	   if((nread!=2) && (nread!=EOF))
+      err(" A-3 record 167 RFWI_STEP is not a number (check the value). ");
 	    break;
 	 case 168 :
-	   fscanf(fp_in,"%s =%i",s,&RFWI_CGLS);
+	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_CGLS);
+	   if((nread!=2) && (nread!=EOF))
+      err(" A-3 record 168 RFWI_CGLS is not a number (check the value). ");
 	    break;
 	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 169 are
 	  * skipped here (default branch), so a file needs lines up to 169. */

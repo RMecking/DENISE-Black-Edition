@@ -67,6 +67,9 @@ mixed corners are fixed at 0 and give no H. P s0 does not enter E, so the
 FWI term K(a, s0) is **not** part of the gradient. It equals `J^T W^T r` and
 is used only for the normal-equation residual
 `rho = ||M J^T W^T r|| / ||M J^T W^T W d_R||_(z=0)` (reported, never added).
+rho is computed in step 2 at the model and image of that step; after an
+accepted step it is not the residual of the model/image pair written for the
+same cycle.
 J and J^T are unchanged; `apply_j_retain` is a copy of `apply_j` that keeps
 the s1 strains.
 
@@ -80,7 +83,9 @@ is rejected. FD8 is rejected.
    Later cycles: the image of step 4 of the previous cycle.
 2. **Gradient** at fixed y as above; p = -g_z.
 3. **Step.** The first trial alpha gives the largest relative velocity change
-   of record 167; at most 4 halvings (5 trials). Armijo at fixed y:
+   `max |V(z + alpha p) - V(z)| / V_start` of record 167, relative to the
+   start model V_start (not to the current model); at most 4 halvings
+   (5 trials). Armijo at fixed y:
    `E(z + alpha p, y) <= E(z, y) + 1e-4 alpha g^T p`. A trial fails if a solid
    cell (`mu_start > 0`) has Vs <= 0, Vp^2 <= 4/3 Vs^2 or violates the CFL
    bound `DT vmax sqrt(2) (29/12) / DH < 2`; water is not checked.
@@ -98,10 +103,12 @@ failed checks in a row. E therefore never rises over a run.
 | 164 | `RFWI_ITER` | 0 off, N = 1..1000 cycles |
 | 165 | `RFWI_SMOOTH` | sigma of S in m, > 0 |
 | 166 | `RFWI_PARAM` | 0 Vp with fixed Vp/Vs, 1 Vp only, 2 Vp and Vs |
-| 167 | `RFWI_STEP` | first trial step as largest relative velocity change, (0, 0.2] |
+| 167 | `RFWI_STEP` | first trial step as largest velocity change relative to V_start, (0, 0.2] |
 | 168 | `RFWI_CGLS` | CGLS steps per cycle for the image continuation, 1..1000 |
 
-Record 169 stays free (reserved in the imaging strand). Nonzero values outside
+Record 169 stays free (reserved in the imaging strand). A value in records
+164-168 that is not a number stops the program when the file is read, with
+the record number and name. Nonzero values outside
 `PHYSICS=1, MODE=2` are rejected in `check_mode_phys()`. With any of 164-168
 set the program also rejects: 164 < 1, invalid 165-168, record 154 < 1,
 record 155 != 1, the A-1 records 150-153, FREE_SURF=1, more than one MPI rank
@@ -121,7 +128,7 @@ Prefix `MIGRATION_IMAGE_PREFIX` (FP64, row-major `[y][x]`):
   (written as temporaries per cycle and published after the run succeeded);
 - `rfwi_cycles.txt`: program revision, records, one line per cycle (E before
   and after the image step, after the background step and after the check,
-  image accepted, N_eff, rho, the norms of the three terms and of g_z, alpha,
+  image accepted, N_eff, rho (at step 2, see above), the norms of the three terms and of g_z, alpha,
   trials, largest relative change, step accepted, check passed, accepted
   steps so far; in a cycle without an accepted step no check runs, the
   check flag is 0 and E_d = E_c) and a closing line with E_initial and the
@@ -155,7 +162,8 @@ supports both.
   with a quadratic-convergence check and the gate at eps = 1e-3;
 - gate (iii): chain rule of the modes against exact differences of z -> (lambda, mu);
 - cycle 1 (a) equals the A-2 LSRTM; logged cycles never raise E;
-- option rejections; the program byte-identical to the library for modes 0
+- option rejections; non-numeric values in records 164-168 rejected when the
+  file is read; the program byte-identical to the library for modes 0
   and 2; records 164-168 = 0 byte-identical to absent records; invalid
   records, A-1, FREE_SURF, MPI and other modes rejected.
 

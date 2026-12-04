@@ -653,6 +653,27 @@ def test_mode2_rfwi_invalid_records_fail_closed(tmp_path, lib, denise_binary, a3
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize('a3,number', [
+    (('invalid', 30, 0, '0.02', 2), 164),
+    (('invalid', 0, 0, 0, 0), 164),          # review case: otherwise A-3 off, must not run A-2
+    (('invalid',), 164),                     # invalid value on the last line of the file
+    ((1, 'invalid', 0, '0.02', 2), 165),
+    ((1, 30, 'invalid', '0.02', 2), 166),    # review case: must not run mode 0
+    ((1, 30, 0, 'invalid', 2), 167),
+    ((1, 30, 0, '0.02', 'invalid'), 168),
+])
+def test_mode2_rfwi_non_numeric_records_rejected(tmp_path, lib, denise_binary, a3, number):
+    lens_program_case(lib, tmp_path)
+    a3_deck(tmp_path, a3=a3)
+    (tmp_path / 'image' / 'm9c.rfwi_vp.bin').write_bytes(b'stale')
+    p = run_mode2(tmp_path, denise_binary)
+    name = A3_NAMES[number - 164]
+    assert p.returncode != 0 and f'A-3 record {number} {name} is not a number' in p.stdout, p.stdout
+    assert sorted(q.name for q in (tmp_path / 'image').iterdir()) == ['m9c.rfwi_vp.bin']
+    assert (tmp_path / 'image' / 'm9c.rfwi_vp.bin').read_bytes() == b'stale'
+
+
+@pytest.mark.integration
 def test_mode2_rfwi_rejects_a1_free_surface_and_mpi(tmp_path, lib, denise_binary):
     for name, kwargs, top, fragment in (
             ('a1', dict(edits=None), (1, 1), 'A-1 records 150-153'),
