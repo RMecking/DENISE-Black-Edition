@@ -71,14 +71,14 @@ int visco_sh_exact_trial_objective(
 
     local_failure = trial_objective_preflight(request, result) != 0;
     if (MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (any_failure) return -1;
 
     status = visco_sh_exact_build_trial_parameter_state(
             &request->trial_state);
     local_failure = status != 0;
     if (MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (any_failure) return -1;
 
     material_request.primary = request->trial_state.trial_primary;

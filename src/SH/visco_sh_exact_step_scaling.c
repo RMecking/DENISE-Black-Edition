@@ -96,10 +96,10 @@ int visco_sh_exact_build_scaled_steepest_step(
     /* Collective validation before any output array is written. */
     local_priority = scaling_local_priority(boundary, scaling, &masked_cells);
     if (MPI_Allreduce(&local_priority, &global_priority, 1, MPI_INT, MPI_MIN,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -9;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -9;
     local_red[0] = (double)masked_cells;
     if (MPI_Allreduce(local_red, global_red, 1, MPI_DOUBLE, MPI_SUM,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -9;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -9;
     if ((global_priority >= 1) && (global_priority <= 6))
         return -global_priority;
     if (!(global_red[0] > 0.0)) return -7;
@@ -135,10 +135,10 @@ int visco_sh_exact_build_scaled_steepest_step(
         }
     }
     if (MPI_Allreduce(&local_red[0], &global_red[0], 1, MPI_DOUBLE, MPI_SUM,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -9;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -9;
     if (MPI_Allreduce(&local_red[1], &global_red[1], 6, MPI_DOUBLE,
                       (scaling->scaling_mode == 1) ? MPI_SUM : MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -9;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -9;
 
     for (k = 0; k < 3; ++k) {
         if (scaling->scaling_mode == 1) {

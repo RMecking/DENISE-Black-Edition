@@ -42,7 +42,7 @@ int visco_sh_exact_objective_shot(
     double local_objective = 0.0, global_objective = 0.0;
     int i, n, status;
 
-    status = exact_sh_collective_status(MPI_COMM_WORLD, "objective shot preflight",
+    status = exact_sh_collective_status(denise_sh_group_comm(), "objective shot preflight",
             exact_objective_shot_preflight(request, result));
     if (status != 0) return status;
 
@@ -81,8 +81,8 @@ int visco_sh_exact_objective_shot(
         }
     }
     if (MPI_Allreduce(&local_objective, &global_objective, 1, MPI_DOUBLE,
-                      MPI_SUM, MPI_COMM_WORLD) != MPI_SUCCESS)
-        return exact_sh_abort_phase(MPI_COMM_WORLD, "shot objective reduction", -2);
+                      MPI_SUM, denise_sh_group_comm()) != MPI_SUCCESS)
+        return exact_sh_abort_phase(denise_sh_group_comm(), "shot objective reduction", -2);
 
     result->objective = global_objective;
     return 0;

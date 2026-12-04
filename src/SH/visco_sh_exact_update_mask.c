@@ -163,7 +163,7 @@ int visco_sh_exact_apply_taper_metric(float **metric, float **taper, int nx,
     return 0;
 }
 
-/* Collective diagnostics of one accepted update (MPI_COMM_WORLD).
+/* Collective diagnostics of one accepted update (shot-group communicator).
  * fixed_change_max: max |trial - base| over cells with mask != 1 (all classes);
  * taper_share: sum over cells with taper < 1 of d^2 / sum of d^2 for the
  *   primary class (d = trial - base), -1 without taper, 0 for a zero update;
@@ -185,7 +185,7 @@ int visco_sh_exact_mask_change_report(float **base[3], float **trial[3],
                 !mask_rows_valid(base[c], ny) || !mask_rows_valid(trial[c], ny))
             local_bad = 1;
     if (MPI_Allreduce(&local_bad, &any_bad, 1, MPI_INT, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (any_bad) return -1;
 
     for (j = 1; j <= ny; ++j) {
@@ -208,11 +208,11 @@ int visco_sh_exact_mask_change_report(float **base[3], float **trial[3],
         }
     }
     if (MPI_Allreduce(&fixed, &report->fixed_change_max, 1, MPI_DOUBLE,
-                      MPI_MAX, MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      MPI_MAX, denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (MPI_Allreduce(sums, global_sums, 2, MPI_DOUBLE, MPI_SUM,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (MPI_Allreduce(&local_max, &global_max, 1, MPI_DOUBLE_INT, MPI_MAXLOC,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -2;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -2;
     if (taper == NULL) report->taper_share = -1.0;
     else report->taper_share = (global_sums[0] > 0.0) ? global_sums[1] / global_sums[0] : 0.0;
     report->max_change = global_max.value;

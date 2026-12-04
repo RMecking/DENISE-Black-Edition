@@ -58,7 +58,7 @@ static int lbfgs_sum(double *values, int count) {
 
     for (k = 0; k < count; ++k) local[k] = values[k];
     if (MPI_Allreduce(local, global, count, MPI_DOUBLE, MPI_SUM,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -39;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -39;
     for (k = 0; k < count; ++k) values[k] = global[k];
     return 0;
 }
@@ -96,7 +96,7 @@ int visco_sh_exact_lbfgs_init(struct visco_sh_exact_lbfgs *lbfgs, int nx, int ny
     if ((lbfgs == NULL) || (nx < 1) || (ny < 1) || (memory < 1) ||
             (memory > VISCO_SH_EXACT_LBFGS_MAX_MEMORY)) local_priority = 31;
     if (MPI_Allreduce(&local_priority, &global_priority, 1, MPI_INT, MPI_MIN,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -39;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -39;
     if (global_priority != LBFGS_OK_PRIORITY) return -global_priority;
 
     memset(lbfgs, 0, sizeof(*lbfgs));
@@ -111,7 +111,7 @@ int visco_sh_exact_lbfgs_init(struct visco_sh_exact_lbfgs *lbfgs, int nx, int ny
                     (lbfgs->work == NULL) || (lbfgs->rho == NULL) ||
                     (lbfgs->sy == NULL) || (lbfgs->alpha == NULL);
     if (MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) {
+                      denise_sh_group_comm()) != MPI_SUCCESS) {
         visco_sh_exact_lbfgs_free(lbfgs);
         return -39;
     }
@@ -164,7 +164,7 @@ int visco_sh_exact_lbfgs_begin_stage(struct visco_sh_exact_lbfgs *lbfgs,
     base[0] = base_primary; base[1] = base_rho; base[2] = base_q;
     local_priority = begin_local_priority(lbfgs, base, update_mask, sums);
     if (MPI_Allreduce(&local_priority, &global_priority, 1, MPI_INT, MPI_MIN,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -39;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -39;
     if (global_priority != LBFGS_OK_PRIORITY) return -global_priority;
     if (lbfgs_sum(sums, 4) != 0) return -39;
     if (!(sums[0] > 0.0)) return -35;
@@ -341,7 +341,7 @@ int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
     memset(&v, 0, sizeof(v));
     local_priority = step_local_priority(lbfgs, request, report, &v, &masked_cells);
     if (MPI_Allreduce(&local_priority, &global_priority, 1, MPI_INT, MPI_MIN,
-                      MPI_COMM_WORLD) != MPI_SUCCESS) return -39;
+                      denise_sh_group_comm()) != MPI_SUCCESS) return -39;
     if (global_priority != LBFGS_OK_PRIORITY) return -global_priority;
     if (lbfgs_sum(&masked_cells, 1) != 0) return -39;
     n_active = (double)(v.active[0] + v.active[1] + v.active[2]);

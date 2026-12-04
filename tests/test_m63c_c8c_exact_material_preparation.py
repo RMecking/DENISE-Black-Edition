@@ -24,9 +24,12 @@ def _compact(text: str) -> str:
 def test_material_communicators_are_world_compatible(repository_root: Path) -> None:
     helper = _compact(_read(repository_root, "src/SH/visco_sh_exact_material_preparation.c"))
     matcopy = _compact(_read(repository_root, "src/SH/matcopy_SH.c"))
-    assert "MPI_Allreduce(&invalid,&any_invalid,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD)" in helper
+    # SH-K8: the exact path runs on the shot-group communicator, which is
+    # MPI_COMM_WORLD with one group (docs/sh_k8_shot_parallel_contract.md).
+    assert ("MPI_Allreduce(&invalid,&any_invalid,1,MPI_INT,MPI_MAX,denise_sh_group_comm())"
+            in helper)
     assert "MPI_Bsend(" in matcopy and "MPI_Recv(" in matcopy
-    assert "MPI_COMM_WORLD" in matcopy
+    assert "denise_sh_group_comm()" in matcopy and "MPI_COMM_WORLD" not in matcopy
 
 
 @pytest.fixture(scope="module")
