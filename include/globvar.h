@@ -40,6 +40,9 @@ float LSRTM_RECTAPER_RADIUS = 0.0f, LSRTM_RECTAPER_FLOOR = 0.0f, LSRTM_PRECOND_E
 /* A-2 records 160-163: top mute of the imaging data, 0 = off */
 int RTM_TOPMUTE = 0;
 float RTM_TOPMUTE_THRESHOLD = 0.0f, RTM_TOPMUTE_SHIFT = 0.0f, RTM_TOPMUTE_TAPER = 0.0f;
+/* A-3 records 164-168: RFWI on the M9 Born operator, 0 = off */
+int RFWI_ITER = 0, RFWI_PARAM = 0, RFWI_CGLS = 0;
+float RFWI_SMOOTH = 0.0f, RFWI_STEP = 0.0f;
 /* PSV-P-3 record 170: forward modelling (MODE=0) with FREE_SURF=1 uses the
  * exact-path free surface (1) or the historical routines (0, default). */
 int FREE_SURF_EXACT = 0;

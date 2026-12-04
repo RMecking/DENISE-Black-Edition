@@ -106,6 +106,8 @@ extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
 extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
 extern int RTM_TOPMUTE;
 extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
+extern int RFWI_ITER, RFWI_PARAM, RFWI_CGLS;
+extern float RFWI_SMOOTH, RFWI_STEP;
 extern int FREE_SURF_EXACT;
 
 /* definition of local variables */
@@ -624,7 +626,23 @@ int  c=0, lineno=0, l;
 	 case 163 :
 	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_TAPER);
 	    break;
-	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 164-169 are
+	 /* A-3 RFWI: optional, read in order; 0 if absent */
+	 case 164 :
+	   fscanf(fp_in,"%s =%i",s,&RFWI_ITER);
+	    break;
+	 case 165 :
+	   fscanf(fp_in,"%s =%f",s,&RFWI_SMOOTH);
+	    break;
+	 case 166 :
+	   fscanf(fp_in,"%s =%i",s,&RFWI_PARAM);
+	    break;
+	 case 167 :
+	   fscanf(fp_in,"%s =%f",s,&RFWI_STEP);
+	    break;
+	 case 168 :
+	   fscanf(fp_in,"%s =%i",s,&RFWI_CGLS);
+	    break;
+	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 169 are
 	  * skipped here (default branch), so a file needs lines up to 169. */
 	 case 170 :
 	   fscanf(fp_in,"%s =%i",s,&FREE_SURF_EXACT);

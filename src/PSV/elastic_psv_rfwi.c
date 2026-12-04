@@ -497,7 +497,7 @@ int denise_elastic_psv_rfwi_create(const struct denise_elastic_psv_rfwi_backend 
     if (o->cycles < 1) return rfwi_fail("A-3 RFWI_ITER (record 164) must be >= 1");
     if (!(o->sigma > 0.0) || !isfinite(o->sigma)) return rfwi_fail("A-3 RFWI_SMOOTH (record 165) must be > 0");
     if (o->mode < 0 || o->mode > 2) return rfwi_fail("A-3 RFWI_PARAM (record 166) must be 0, 1 or 2");
-    if (!(o->step > 0.0) || o->step > 0.2) return rfwi_fail("A-3 RFWI_STEP (record 167) must lie in (0, 0.2]");
+    if (!(o->step > 0.0) || o->step > (double)0.2f) return rfwi_fail("A-3 RFWI_STEP (record 167) must lie in (0, 0.2]");
     if (o->cgls_steps < 1) return rfwi_fail("A-3 RFWI_CGLS (record 168) must be >= 1");
     if (a->iterations < 1) return rfwi_fail("A-3 needs LSRTM_ITER (record 154) >= 1");
     if (a->data_residual != 1) return rfwi_fail("A-3 needs RTM_DATA_RESIDUAL (record 155) = 1 (d_R = d - F(m_start))");

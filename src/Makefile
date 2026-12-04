@@ -132,6 +132,7 @@ DENISE += alloc_fwiPSV.c \
 	  elastic_psv_image_conditioning.c \
 	  elastic_psv_lsrtm.c \
 	  elastic_psv_lsrtm_mpi.c \
+	  elastic_psv_rfwi.c \
 	  visco_psv_checkpoint.c \
 	  visco_psv_exact_gradient.c \
 	  visco_psv_exact_surface.c \

@@ -297,15 +297,17 @@ def test_smoothing_transpose_and_definition(lib):
 # ---------------------------------------------------------------------------
 class Problem:
     def __init__(self, lib, exp, data, *, mode=0, sigma=30.0, mute=(1, 0.01, 0.0, 0.01),
-                 precondition=2, kappa=0.1, iterations=3, cgls=2, cycles=2, step=0.02, fluid_rows=0):
+                 precondition=2, kappa=0.1, iterations=3, cgls=2, cycles=2, step=0.02, fluid_rows=0,
+                 dt=None):
         self.lib, self.exp = lib, exp
         self.owner = canonical.RequestOwner(exp, data)
         self.lam = np.ascontiguousarray(exp.lam, np.float32)
         self.mu = np.ascontiguousarray(exp.mu, np.float32)
         self.rho = np.ascontiguousarray(exp.rho, np.float32)
+        dt = exp.dt if dt is None else dt
         opt = Options(iterations, 1, precondition, kappa, D(), p32(self.mu), 0,
-                      mute[0], mute[1], mute[2], mute[3], exp.nt, exp.dt)
-        self.options = RfwiOptions(opt, cycles, sigma, mode, step, cgls, exp.nx, exp.ny, exp.dh, exp.dt,
+                      mute[0], mute[1], mute[2], mute[3], exp.nt, dt)
+        self.options = RfwiOptions(opt, cycles, sigma, mode, step, cgls, exp.nx, exp.ny, exp.dh, dt,
                                    p32(self.lam), p32(self.mu), p32(self.rho))
         self.handle = C.c_void_p()
         status = lib.denise_elastic_psv_rfwi_serial_problem(C.byref(self.owner.request), C.byref(self.options),
@@ -340,12 +342,20 @@ class Problem:
         assert self.lib.denise_elastic_psv_rfwi_chain(self.handle, p64(z), p64(gl), p64(gm), p64(out)) == 0
         return out
 
-    def run(self):
+    def run(self, arrays=False):
         cycles = []
+        n, np_ = self.cells, self.params * self.cells
 
         def keep(user, info):
             c = info.contents
-            cycles.append({k: getattr(c, k) for k, t in Cycle._fields_ if t in (C.c_int, C.c_double)})
+            row = {k: getattr(c, k) for k, t in Cycle._fields_ if t in (C.c_int, C.c_double)}
+            if arrays:
+                for k, size in (('vp', n), ('vs', n), ('image_lambda', n), ('image_mu', n),
+                                ('grad_z', np_), ('term_as1', np_), ('term_ats0', np_), ('term_h', np_)):
+                    row[k] = np.ctypeslib.as_array(getattr(c, k), (size,)).copy()
+                for k, size in (('lambda_', n), ('mu', n)):
+                    row[k] = np.ctypeslib.as_array(getattr(c, k), (size,)).copy()
+            cycles.append(row)
             return 0
         cb = CALLBACK(keep)
         res = RunResult()
@@ -534,3 +544,136 @@ def test_option_rejections(lib, bad):
     h = C.c_void_p()
     assert lib.denise_elastic_psv_rfwi_serial_problem(C.byref(owner.request), C.byref(o), C.byref(h)) != 0
     del kwargs
+
+
+# ---------------------------------------------------------------------------
+# Executable MODE=2 (records 164-168)
+from tests.physics.test_abb_a2_lsrtm import deck as a2_deck, mode2 as run_mode2  # noqa: E402
+
+A3_NAMES = ('RFWI_ITER', 'RFWI_SMOOTH', 'RFWI_PARAM', 'RFWI_STEP', 'RFWI_CGLS')
+# A-2 records 154-163 for the program runs: LSRTM 3 steps, d_R, class-wise
+# preconditioner (eps 0.1) and top mute (threshold 0.01, taper 0.01 s).
+A2_RUN = (3, 1, 2, 0, 0, '0.100000001', 1, '0.0099999998', 0, '0.0099999998')
+F32 = lambda v: float(np.float32(v))  # noqa: E731  the program holds these records in FP32
+
+
+def a3_deck(directory, a3=None, a2=A2_RUN, edits=None):
+    if a3 is not None:  # records are positional: 160-163 must be present before 164
+        a2 = tuple(a2) + (0,) * (10 - len(a2))
+    a2_deck(directory, a2=a2, edits=edits)
+    if a3 is not None:
+        path = directory / 'denise.inp'
+        path.write_text(path.read_text() + ''.join(
+            f'# record {n}\n{k} ={v}\n' for n, (k, v) in enumerate(zip(A3_NAMES, a3), start=164)))
+
+
+def lens_program_case(lib, directory):
+    exp, data = _LENS.get('case') or _LENS.setdefault('case', lens_case(lib))
+    canonical._write_mode2_case(directory, exp, data)
+    return exp, data
+
+
+_LENS = {}
+
+
+def out(directory, name, dtype=np.float64):
+    return np.fromfile(directory / 'image' / f'm9c.{name}.bin', dtype)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('mode', (0, 2))
+def test_mode2_rfwi_matches_library(tmp_path, lib, denise_binary, mode):
+    exp, data = lens_program_case(lib, tmp_path)
+    a3_deck(tmp_path, a3=(2, 30, mode, '0.0199999996', 2))
+    p = run_mode2(tmp_path, denise_binary)
+    assert p.returncode == 0, p.stdout
+    pr = Problem(lib, exp, data, mode=mode, sigma=30.0, mute=(1, F32(0.01), 0.0, F32(0.01)), precondition=2,
+                 kappa=F32(0.1), iterations=3, cgls=2, cycles=2, step=F32(0.02), dt=F32(exp.dt))
+    try:
+        res, cycles = pr.run(arrays=True)
+    finally:
+        pr.close()
+    assert len(cycles) == res.cycles_done >= 1
+    for c in cycles:
+        k = c['cycle']
+        for name, key in (('vp', 'vp'), ('vs', 'vs'), ('lambda', 'image_lambda'), ('mu', 'image_mu'),
+                          ('grad_z', 'grad_z'), ('gterm_as1', 'term_as1'), ('gterm_ats0', 'term_ats0'),
+                          ('gterm_h', 'term_h')):
+            assert out(tmp_path, f'rfwi_{name}.iter_{k}').tobytes() == c[key].tobytes(), (name, k)
+    last = cycles[-1]
+    assert out(tmp_path, 'rfwi_vp').tobytes() == last['vp'].tobytes()
+    assert out(tmp_path, 'rfwi_vs').tobytes() == last['vs'].tobytes()
+    finals = sorted(q.name for q in (tmp_path / 'image').iterdir() if 'iter_' not in q.name)
+    assert finals == ['m9c.rfwi_cycles.txt', 'm9c.rfwi_vp.bin', 'm9c.rfwi_vs.bin'], finals
+    text = (tmp_path / 'image' / 'm9c.rfwi_cycles.txt').read_text()
+    rows = [l.split() for l in text.splitlines() if l and l[0].isdigit()]
+    assert [int(r[0]) for r in rows] == [c['cycle'] for c in cycles]
+    for r, c in zip(rows, cycles):
+        assert float(r[1]) == float(f"{c['e_a0']:.17g}") and float(r[2]) == float(f"{c['e_a1']:.17g}")
+        assert float(r[14]) == float(f"{c['e_c']:.17g}") and float(r[16]) == float(f"{c['e_d']:.17g}")
+        assert int(r[13]) == c['background_accepted'] and int(r[15]) == c['check_passed']
+    assert f'RFWI_PARAM {mode}' in text and f'E_initial {res.e_initial:.17g}' in text
+    assert not any(q.name.startswith('m9c.lsrtm') or 'image_lambda_raw' in q.name
+                   for q in (tmp_path / 'image').iterdir())
+
+
+@pytest.mark.integration
+def test_mode2_rfwi_records_off_leave_a2_unchanged(tmp_path, lib, denise_binary):
+    first, second = tmp_path / 'a', tmp_path / 'b'
+    for d in (first, second):
+        d.mkdir(); lens_program_case(lib, d)
+    a3_deck(first)                          # records 164-168 absent
+    a3_deck(second, a3=(0, 0, 0, 0, 0))     # records 164-168 explicitly 0
+    assert run_mode2(first, denise_binary).returncode == 0 and run_mode2(second, denise_binary).returncode == 0
+    names = sorted(q.name for q in (first / 'image').iterdir())
+    assert names == sorted(q.name for q in (second / 'image').iterdir())
+    assert any('lsrtm' in n for n in names) and not any('rfwi' in n for n in names)
+    for n in names:
+        assert (first / 'image' / n).read_bytes() == (second / 'image' / n).read_bytes()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('a3,a2,fragment', [
+    ((0, 30, 0, '0.02', 2), A2_RUN, 'RFWI_ITER (record 164)'),
+    ((1, 0, 0, '0.02', 2), A2_RUN, 'RFWI_SMOOTH (record 165)'),
+    ((1, 30, 3, '0.02', 2), A2_RUN, 'RFWI_PARAM (record 166)'),
+    ((1, 30, 0, '0.25', 2), A2_RUN, 'RFWI_STEP (record 167)'),
+    ((1, 30, 0, 0, 2), A2_RUN, 'RFWI_STEP (record 167)'),
+    ((1, 30, 0, '0.02', 0), A2_RUN, 'RFWI_CGLS (record 168)'),
+    ((1, 30, 0, '0.02', 2), (0, 1, 0, 0, 0, 0), 'LSRTM_ITER (record 154)'),
+    ((1, 30, 0, '0.02', 2), (3, 0, 0, 0, 0, 0), 'RTM_DATA_RESIDUAL (record 155) = 1'),
+])
+def test_mode2_rfwi_invalid_records_fail_closed(tmp_path, lib, denise_binary, a3, a2, fragment):
+    lens_program_case(lib, tmp_path)
+    a3_deck(tmp_path, a3=a3, a2=a2)
+    (tmp_path / 'image' / 'm9c.rfwi_vp.bin').write_bytes(b'stale')
+    p = run_mode2(tmp_path, denise_binary)
+    assert p.returncode != 0 and fragment in p.stdout, p.stdout
+    assert not (tmp_path / 'image' / 'm9c.rfwi_cycles.txt').exists()
+
+
+@pytest.mark.integration
+def test_mode2_rfwi_rejects_a1_free_surface_and_mpi(tmp_path, lib, denise_binary):
+    for name, kwargs, top, fragment in (
+            ('a1', dict(edits=None), (1, 1), 'A-1 records 150-153'),
+            ('fs', dict(edits={'FREE_SURF =0': 'FREE_SURF =1'}), (1, 1), 'FREE_SURF'),
+            ('mpi', dict(edits=None), (2, 1), 'v1 is serial')):
+        d = tmp_path / name; d.mkdir(); lens_program_case(lib, d)
+        if name == 'a1':
+            a2_deck(d, a1=(1, '0.100000001', 0, 0), a2=A2_RUN)
+            (d / 'denise.inp').write_text((d / 'denise.inp').read_text() + ''.join(
+                f'# record {n}\n{k} ={v}\n' for n, (k, v) in enumerate(zip(A3_NAMES, (1, 30, 0, '0.02', 2)), start=164)))
+        else:
+            a3_deck(d, a3=(1, 30, 0, '0.02', 2), **kwargs)
+        p = run_mode2(d, denise_binary, top)
+        assert p.returncode != 0 and fragment in p.stdout, (name, p.stdout)
+        assert not any('rfwi' in q.name for q in (d / 'image').iterdir()), name
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('mode', (0, 1))
+def test_rfwi_records_rejected_outside_m9_mode2(tmp_path, lib, denise_binary, mode):
+    lens_program_case(lib, tmp_path)
+    a3_deck(tmp_path, a2=(0,) * 6, a3=(1, 30, 0, '0.02', 2), edits={'MODE =2': f'MODE ={mode}'})
+    p = run_mode2(tmp_path, denise_binary)
+    assert p.returncode != 0 and 'A-3 records 164-168' in p.stdout, p.stdout
