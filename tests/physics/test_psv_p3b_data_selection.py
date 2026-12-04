@@ -374,6 +374,9 @@ def test_deck_ending_before_record_174_keeps_the_defaults(experiment, repository
       for text in ("DATA_WEIGHT =G1", "=", "1") for nl in (True, False)],
     (173, "1", True, "record 174 DATA_WEIGHT_REF is not a number"),
     (173, "=", False, "record 174 DATA_WEIGHT_REF is not a number"),
+    # documented limit (owner decision 2026-12-04): rejected with a hint
+    (170, " X =0", True, "record 171 DATA_WEIGHT is not a number (check the value; a line after "
+                         "record 170 must not be indented with a one-character name)"),
 ])
 def test_present_non_numeric_last_record_is_rejected(experiment, repository_root, denise_binary,
                                                      mpiexec, record, line, final_newline, message):

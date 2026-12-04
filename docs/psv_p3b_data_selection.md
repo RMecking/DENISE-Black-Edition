@@ -194,3 +194,10 @@ boundary or material changes.
 - Records 171-174 are read by position with the historical conversion: the
   name is not compared with the expected key and only a numeric prefix is
   required, so `MISNAMED =1.5` in position 171 gives `DATA_WEIGHT`=1.
+- After record 170 leading white space of a line is skipped and the first
+  visible character of the line is consumed by the comment check, so an
+  indented line whose name is a single character (for example ` X =0` in
+  position 171-174) is rejected with the message
+  `record 17x ... is not a number (check the value; a line after record 170
+  must not be indented with a one-character name)`; the names of records
+  171-174 are not affected.

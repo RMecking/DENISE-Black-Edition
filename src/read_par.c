@@ -613,19 +613,19 @@ int  c=0, lineno=0, l, next;
 	  * objective; defaults DATA_WEIGHT=0, EPS=0.01, POWER=0, REF=0. */
 	 case 171 :
 	   if(fscanf(fp_in,"%s =%i",s,&DATA_WEIGHT)!=2)
-	      err(" PSV-P-3b record 171 DATA_WEIGHT is not a number. ");
+	      err(" PSV-P-3b record 171 DATA_WEIGHT is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
 	 case 172 :
 	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_EPS)!=2)
-	      err(" PSV-P-3b record 172 DATA_WEIGHT_EPS is not a number. ");
+	      err(" PSV-P-3b record 172 DATA_WEIGHT_EPS is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
 	 case 173 :
 	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_POWER)!=2)
-	      err(" PSV-P-3b record 173 DATA_WEIGHT_POWER is not a number. ");
+	      err(" PSV-P-3b record 173 DATA_WEIGHT_POWER is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
 	 case 174 :
 	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_REF)!=2)
-	      err(" PSV-P-3b record 174 DATA_WEIGHT_REF is not a number. ");
+	      err(" PSV-P-3b record 174 DATA_WEIGHT_REF is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
 	 default:
 	    break;
