@@ -103,6 +103,10 @@ extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
 extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
 extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
 extern float RTM_ILLUM_EPS;
+extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
+extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
+extern int RTM_TOPMUTE;
+extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
 extern int FREE_SURF_EXACT;
 extern int DATA_WEIGHT;
 extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
@@ -604,8 +608,40 @@ int  c=0, lineno=0, l, next;
 	 case 153 :
 	   fscanf(fp_in,"%s =%i",s,&RTM_IMAGE_LAPLACE);
 	    break;
-	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 154-169 are
-	  * skipped here (other packages), so a file needs lines up to 169. */
+	 /* A-2: optional, read in order; 0 if absent */
+	 case 154 :
+	   fscanf(fp_in,"%s =%i",s,&LSRTM_ITER);
+	    break;
+	 case 155 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_DATA_RESIDUAL);
+	    break;
+	 case 156 :
+	   fscanf(fp_in,"%s =%i",s,&LSRTM_PRECOND);
+	    break;
+	 case 157 :
+	   fscanf(fp_in,"%s =%f",s,&LSRTM_RECTAPER_RADIUS);
+	    break;
+	 case 158 :
+	   fscanf(fp_in,"%s =%f",s,&LSRTM_RECTAPER_FLOOR);
+	    break;
+	 case 159 :
+	   fscanf(fp_in,"%s =%f",s,&LSRTM_PRECOND_EPS);
+	    break;
+	 /* A-2 top mute: optional, read in order; 0 if absent */
+	 case 160 :
+	   fscanf(fp_in,"%s =%i",s,&RTM_TOPMUTE);
+	    break;
+	 case 161 :
+	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_THRESHOLD);
+	    break;
+	 case 162 :
+	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_SHIFT);
+	    break;
+	 case 163 :
+	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_TAPER);
+	    break;
+	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 164-169 are
+	  * skipped here (default branch), so a file needs lines up to 169. */
 	 case 170 :
 	   fscanf(fp_in,"%s =%i",s,&FREE_SURF_EXACT);
 	    break;

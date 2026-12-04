@@ -37,4 +37,41 @@ static inline int denise_elastic_psv_illumination_visitor(
     return 0;
 }
 
+/* A-2 separate class maps (Q1b, docs/abb_a2_lsrtm.md): squared stress
+ * derivatives with respect to lambda and mu, cell-centred shear term.
+ *   W_lambda += 2 * (VXX + VYY)^2
+ *   W_mu     += ((4 VXX^2 + 4 VYY^2) + (VXY + VYX)^2)            */
+static inline void denise_elastic_psv_illumination_accumulate_classes(
+        double *wl, double *wm, const float *q, size_t cells) {
+    size_t p;
+    for (p = 0; p < cells; ++p) {
+        double vxx = (double)q[p], vyx = (double)q[cells + p];
+        double vxy = (double)q[2 * cells + p], vyy = (double)q[3 * cells + p];
+        double t = vxx + vyy, u = vxy + vyx, s;
+        wl[p] = wl[p] + 2.0 * (t * t);
+        s = 4.0 * (vxx * vxx);
+        s = s + 4.0 * (vyy * vyy);
+        s = s + u * u;
+        wm[p] = wm[p] + s;
+    }
+}
+
+/* Visitor for any combination of maps; NULL maps are skipped. */
+struct denise_elastic_psv_illumination_maps {
+    double *w, *wl, *wm;
+    size_t cells;
+};
+
+static inline int denise_elastic_psv_illumination_maps_visitor(
+        void *user, int timestep, const float *four_strains) {
+    struct denise_elastic_psv_illumination_maps *maps =
+        (struct denise_elastic_psv_illumination_maps *)user;
+    (void)timestep;
+    if (!maps || !four_strains || (!maps->w && !(maps->wl && maps->wm))) return -1;
+    if (maps->w) denise_elastic_psv_illumination_accumulate(maps->w, four_strains, maps->cells);
+    if (maps->wl && maps->wm)
+        denise_elastic_psv_illumination_accumulate_classes(maps->wl, maps->wm, four_strains, maps->cells);
+    return 0;
+}
+
 #endif
