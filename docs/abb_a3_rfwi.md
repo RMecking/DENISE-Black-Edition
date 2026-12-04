@@ -110,13 +110,25 @@ Record 169 stays free (reserved in the imaging strand). A value in records
 164-168 that is not a number stops the program when the file is read, with
 the record number and name. The read loop is the one all records use: it
 counts a line as a record unless the line starts with `#` right after the
-newline, and it counts the final newline of the file as one more record. In
-164-168 the program therefore treats two cases as an absent record (default
-0): the end of the file, and a comment that the loop counted as a record (a
-blank line or indentation before `#`); such a comment never sets a value.
-Known limits, unchanged from the other records: a value is read up to the
-first character that is not part of a number (`2x` reads as 2), and a last
-line holding only `=` counts as an absent record. Nonzero values outside
+newline, and it counts the final newline of the file as one more record. Values are read
+exactly as for the other records; only a present record without a number is
+rejected. In 164-168 the program treats two cases as an absent record
+(default 0): the end of the file, and a counted line whose first token starts
+with `#` or `=` and holds no number (a comment, or a line without a name,
+after a blank line or indentation).
+Known limits, unchanged from the other records and from earlier versions:
+
+- a value is read up to the first character that is not part of a number
+  (`2x` reads as 2);
+- a line holding only `=` counts as an absent record, in column 1 as well as
+  indented; so does an indented `=` followed by text that is not a number
+  (`  =abc`). In column 1 the comment check drops the `=`, and `=abc` reads
+  as the name `abc` without a number, which is rejected;
+- a counted comment with `=number` (`#x =5` after a blank line or
+  indentation) sets the value, as at every other position;
+- a line whose first character is dropped by the comment check and whose
+  name then starts with `#` (`[#166] =2` reads as 2, `[#166] =abc` counts as
+  a comment and stays absent). Nonzero values outside
 `PHYSICS=1, MODE=2` are rejected in `check_mode_phys()`. With any of 164-168
 set the program also rejects: 164 < 1, invalid 165-168, record 154 < 1,
 record 155 != 1, the A-1 records 150-153, FREE_SURF=1, more than one MPI rank

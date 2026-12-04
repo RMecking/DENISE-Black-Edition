@@ -677,7 +677,6 @@ def test_mode2_rfwi_non_numeric_records_rejected(tmp_path, lib, denise_binary, a
 @pytest.mark.parametrize('a3,tail', [
     (None, '\n# end of A-2 parameters\n'),        # review case: blank line, then a comment
     (None, '   # end of A-2 parameters\n'),       # indented comment right after record 163
-    (None, '\n#x =5\n'),                          # a counted comment must not set RFWI_ITER
     ((0, 0), '\n# end\n'),                        # deck ending at record 165
     (None, '# a\n\n# b\n   # c\n\n'),             # several comment lines at the end
 ])
@@ -695,6 +694,41 @@ def test_mode2_rfwi_trailing_comments_keep_a2(tmp_path, lib, denise_binary, a3, 
     assert any('lsrtm' in n for n in names) and not any('rfwi' in n for n in names)
     for n in names:
         assert (plain / 'image' / n).read_bytes() == (tailed / 'image' / n).read_bytes(), n
+
+
+@pytest.mark.integration
+def test_mode2_rfwi_counted_comment_with_number_sets_value(tmp_path, lib, denise_binary):
+    # As on 7061c4f and for every other record: a comment that the read loop
+    # counts as a record (blank line before it) and that holds "=number" sets
+    # the value.  Here it sets RFWI_ITER = 5 with 165-168 absent, so A-3 is on
+    # and the record check rejects RFWI_SMOOTH, as for "RFWI_ITER =5".
+    lens_program_case(lib, tmp_path)
+    a3_deck(tmp_path)
+    path = tmp_path / 'denise.inp'
+    path.write_text(path.read_text() + '\n#x =5\n')
+    p = run_mode2(tmp_path, denise_binary)
+    assert p.returncode != 0 and 'RFWI_SMOOTH (record 165)' in p.stdout, p.stdout
+    assert not any('rfwi' in q.name or 'lsrtm' in q.name for q in (tmp_path / 'image').iterdir())
+
+
+@pytest.mark.integration
+def test_mode2_rfwi_hash_inside_record_name_keeps_value(tmp_path, lib, denise_binary):
+    # Review case: "[#166] =2" in column 1.  The loop consumes "[", the scan
+    # reads the token "#166]" and the number 2; the value counts as read.
+    plain, hashed = tmp_path / 'plain', tmp_path / 'hashed'
+    for d in (plain, hashed):
+        d.mkdir(); lens_program_case(lib, d); a3_deck(d, a3=(1, 30, 2, '0.0199999996', 1))
+    path = hashed / 'denise.inp'
+    text = path.read_text()
+    assert text.count('RFWI_PARAM =2') == 1
+    path.write_text(text.replace('RFWI_PARAM =2', '[#166] =2'))
+    for d in (plain, hashed):
+        p = run_mode2(d, denise_binary)
+        assert p.returncode == 0, p.stdout
+    names = sorted(q.name for q in (plain / 'image').iterdir())
+    assert names == sorted(q.name for q in (hashed / 'image').iterdir()) and 'm9c.rfwi_vp.bin' in names
+    for n in names:
+        assert (plain / 'image' / n).read_bytes() == (hashed / 'image' / n).read_bytes(), n
 
 
 @pytest.mark.integration

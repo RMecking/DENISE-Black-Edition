@@ -11,22 +11,21 @@ viscoelastic finite-differnce modelling with fdveps */
 
 #include "fd.h"
 
-/* A-3 records 164-168: decide what one scan of "%s =<number>" means.
- * EOF: only white space follows the last line (the read loop counts the
- * final newline as a record), so the record is absent.  A token that
- * starts with '#': a comment line that the loop counted as a record
- * (a blank line or indentation before it), so the record is absent too.
- * Otherwise the record is present and must hold a number.  Returns 1 if
- * the value read is valid, 0 if the record is absent (the caller then
- * keeps the default 0).  The stream is read exactly as before. */
-static int a3_record_read(int nread, const char *token, const char *record){
+/* A-3 records 164-168: check one scan of "%s =<number>".  The values are
+ * read exactly as before; only a present record without a number is
+ * rejected.  The record counts as absent (nothing was assigned, the
+ * default 0 stays) in two cases: EOF, i.e. only white space follows the
+ * last line (the read loop counts the final newline as a record), and one
+ * assignment with a token that starts with '#' or '=', i.e. a comment
+ * line or a line without a name that the loop counted as a record (a
+ * blank line or indentation before it).
+ * With two assignments the value is taken as read, as for every other
+ * record, also when the token starts with '#' or '='. */
+static void a3_record_check(int nread, const char *token, const char *record){
    char msg[STRING_SIZE];
-   if ((nread==EOF) || (token[0]=='#')) return 0;
-   if (nread!=2){
-      sprintf(msg," A-3 record %s is not a number (check the value). ",record);
-      err(msg);
-   }
-   return 1;
+   if ((nread==2) || (nread==EOF) || ((nread==1) && ((token[0]=='#') || (token[0]=='=')))) return;
+   sprintf(msg," A-3 record %s is not a number (check the value). ",record);
+   err(msg);
 }
 
 void read_par(FILE *fp_in){
@@ -644,26 +643,26 @@ int  c=0, lineno=0, l, nread;
 	 case 163 :
 	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_TAPER);
 	    break;
-	 /* A-3 RFWI: optional, read in order; 0 if absent (see a3_record_read). */
+	 /* A-3 RFWI: optional, read in order; 0 if absent (see a3_record_check). */
 	 case 164 :
 	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_ITER);
-	   if(!a3_record_read(nread,s,"164 RFWI_ITER")) RFWI_ITER=0;
+	   a3_record_check(nread,s,"164 RFWI_ITER");
 	    break;
 	 case 165 :
 	   nread=fscanf(fp_in,"%s =%f",s,&RFWI_SMOOTH);
-	   if(!a3_record_read(nread,s,"165 RFWI_SMOOTH")) RFWI_SMOOTH=0.0f;
+	   a3_record_check(nread,s,"165 RFWI_SMOOTH");
 	    break;
 	 case 166 :
 	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_PARAM);
-	   if(!a3_record_read(nread,s,"166 RFWI_PARAM")) RFWI_PARAM=0;
+	   a3_record_check(nread,s,"166 RFWI_PARAM");
 	    break;
 	 case 167 :
 	   nread=fscanf(fp_in,"%s =%f",s,&RFWI_STEP);
-	   if(!a3_record_read(nread,s,"167 RFWI_STEP")) RFWI_STEP=0.0f;
+	   a3_record_check(nread,s,"167 RFWI_STEP");
 	    break;
 	 case 168 :
 	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_CGLS);
-	   if(!a3_record_read(nread,s,"168 RFWI_CGLS")) RFWI_CGLS=0;
+	   a3_record_check(nread,s,"168 RFWI_CGLS");
 	    break;
 	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 169 are
 	  * skipped here (default branch), so a file needs lines up to 169. */
