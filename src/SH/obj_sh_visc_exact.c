@@ -3,6 +3,7 @@
 #include "fd.h"
 #include "exact_sh_receivers.h"
 #include "exact_sh_data_ops.h"
+#include "exact_sh_misfit.h"
 
 static int exact_objective_multi_preflight(
         const struct visco_sh_exact_multi_shot_request *request) {
@@ -24,7 +25,7 @@ static int exact_objective_multi_preflight(
             (request->nsrc < 1) || (request->ns != NT) ||
             (NX < 1) || (NY < 1) || (L < 1) ||
             ((INVMAT1 != 1) && (INVMAT1 != 3)) ||
-            (DTINV != 1) || (LNORM != 2) || (GRAD_FORM != 2) ||
+            (DTINV != 1) || !exact_sh_s4_config_valid() || (GRAD_FORM != 2) ||
             (N_ORDER != 0) || !exact_sh_s2_config_valid() ||
             (TRKILL != 0) || (SEISMO != 1) || (EPRECOND != 0) ||
             (SWS_TAPER_CIRCULAR_PER_SHOT != 0) ||
@@ -89,7 +90,7 @@ static void exact_objective_multi_shot(
         const struct visco_sh_exact_multi_shot_request *request, int ishot,
         int nshots, int source_columns, double head[2]) {
     extern int RUN_MULTIPLE_SHOTS, READREC, QUELLTYP, QUELLART;
-    extern int ORDER_SPIKE;
+    extern int ORDER_SPIKE, LNORM, NKK_SCOPE;
     extern float FC_SPIKE_1, FC_SPIKE_2;
     extern FILE *FP;
     struct visco_sh_exact_objective_shot_request shot_request;
@@ -200,9 +201,13 @@ static void exact_objective_multi_shot(
         shot_request.observed_vz =
             request->legacy_fwi_seismogram->sectionvzdata;
         shot_request.data_weight = data_weight;
-        if (visco_sh_exact_stf_active()) {
+        shot_request.ncc_scope = NKK_SCOPE;          /* SH-S4 */
+        shot_request.ncc_floor = exact_sh_s4_floor();
+        if (visco_sh_exact_stf_active() && (LNORM != 5)) {
             head[1] = stf_phi;
         } else {
+            /* SH-S4: with LNORM 5 the fixed signal B v of INV_STF 3 drives
+             * the forward and the shot objective is the correlation. */
             shot_status = visco_sh_exact_objective_shot(
                     &shot_request, &shot_result);
             if (shot_status == 0) head[1] = shot_result.objective;

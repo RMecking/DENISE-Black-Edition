@@ -9,6 +9,7 @@
 #include "fd.h"
 #include "exact_sh_receivers.h"
 #include "exact_sh_data_ops.h"
+#include "exact_sh_misfit.h"
 #include "fwi_misfit_history.h"
 
 static void exact_sh_require_collective_success(int local_status,
@@ -147,6 +148,8 @@ extern int RUN_MULTIPLE_SHOTS, NSHOTS;
 extern int TESTSHOT_START, TESTSHOT_END, TESTSHOT_INCR;
 extern int SPATFILTER, TIMEWIN, INV_STF, N_ORDER, OFFSET_MUTE;
 extern int NORMALIZE, INV_VS_ITER, INV_RHO_ITER, INV_QS_ITER;
+extern int NKK_SCOPE;     /* SH-S4 records 176-177 */
+extern float NKK_FLOOR;
 extern float SCALERHO, SCALEQS, GAMMA_GRAV;
 extern float FC_END, PRO, C_vs, C_rho, C_vs_min, C_rho_min, C_taus_min;
 extern float EPS_SCALE, SCALEFAC, VSUPPERLIM, VSLOWERLIM;
@@ -240,6 +243,7 @@ struct matSH exact_trial_material;
 
 /* parameters for FWI-workflow */
 int stagemax=0, nstage, min_stagemax, max_stagemax;
+int exact_ncc_stages=0;   /* SH-S4: number of stages with LNORM 5 */
 
 /*vector for abort criterion*/
 struct fwi_misfit_history misfit_history;
@@ -461,7 +465,18 @@ for(nstage=1;nstage<=stagemax;nstage++){
     exact_sh_require_collective_success(FP_stage==NULL,
             "Exact viscoelastic SH FWI cannot reopen workflow input file.");
     read_par_inv_silent(FP_stage,nstage,stagemax);
-    exact_sh_require_config_int("LNORM",LNORM,2,2,nstage);
+    /* SH-S4: LNORM 2 (L2) or 5 (normalized cross-correlation, records
+     * 176-177); docs/sh_s4_robust_misfits.md. */
+    exact_sh_require_config_int("LNORM",LNORM,2,5,nstage);
+    exact_sh_require_collective_success(
+            LNORM==5 && INV_STF==1,
+            "Exact viscoelastic SH FWI: LNORM = 5 (normalized cross-correlation) does not "
+            "work with INV_STF = 1 (variable projection needs the L2 objective); use "
+            "INV_STF 0 or 3.");
+    exact_sh_require_collective_success(
+            LNORM==5 && NORMALIZE!=0,
+            "Exact viscoelastic SH FWI: LNORM = 5 requires NORMALIZE = 0.");
+    if(LNORM==5) exact_ncc_stages++;
     exact_sh_require_config_int("EPRECOND",EPRECOND,0,0,nstage);
     /* SH-S2: TIME_FILT 0/1, TIMEWIN 0/1, OFFSET_MUTE 0/1/2 with valid
      * filter, window and mute parameters (docs/sh_s2_data_operators_contract.md). */
@@ -495,6 +510,13 @@ for(nstage=1;nstage<=stagemax;nstage++){
     exact_sh_require_config_float("SCALEQS",SCALEQS,1.0f,nstage);
     exact_sh_require_config_float("GAMMA_GRAV",GAMMA_GRAV,0.0f,nstage);
 }
+/* SH-S4 records 176-177 (read once per run). */
+exact_sh_require_collective_success(
+        NKK_SCOPE!=0 && NKK_SCOPE!=1,
+        "Exact viscoelastic SH FWI: NKK_SCOPE (record 176) must be 0 (per trace) or 1 (per shot).");
+exact_sh_require_collective_success(
+        !isfinite(NKK_FLOOR) || NKK_FLOOR<0.0f,
+        "Exact viscoelastic SH FWI: NKK_FLOOR (record 177) must be finite and >= 0 (0 = built-in 1e-3).");
 
 if (MYID == 0){
    time1=MPI_Wtime();
@@ -1014,6 +1036,12 @@ if(INV_STF!=0 && MYID==0){
            "(QUELLART %d not used for the source)\n",nstage,INV_STF,
            STF_LENGTH<0.0f ? 0.5f*TIME : STF_LENGTH,visco_sh_exact_stf_nw(),
            EPS_STF,QUELLART);
+}
+if(exact_ncc_stages>0 && MYID==0){
+    /* SH-S4: objective of the stage; only printed if a stage uses LNORM 5. */
+    printf("Exact SH misfit: stage %d LNORM %d (%s) scope %s floor %e\n",nstage,LNORM,
+           LNORM==5 ? "normalized cross-correlation" : "L2",
+           NKK_SCOPE==1 ? "shot" : "trace",exact_sh_s4_floor());
 }
 if(OPT_LBFGS==1){
     /* SH-LBFGS-01: freeze class scales and clear the memory per stage. */

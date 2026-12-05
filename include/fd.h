@@ -431,6 +431,10 @@ struct visco_sh_exact_objective_shot_request {
     * offset mask, or NULL (unweighted, the pre-S2 code path).  Required
     * non-NULL exactly when TIME_FILT == 1, TIMEWIN != 0 or OFFSET_MUTE != 0. */
    const double *data_weight;
+   /* SH-S4, read only with LNORM == 5: normalized cross-correlation per
+    * trace (0) or per shot (1) with the effective relative floor (> 0). */
+   int ncc_scope;
+   double ncc_floor;
 };
 
 struct visco_sh_exact_objective_shot_result {
@@ -459,6 +463,8 @@ struct visco_sh_exact_shot_request {
    double *receiver_cotangent;
    float **grad_primary, **grad_rho, **grad_q;
    const double *data_weight;   /* SH-S2, as in the objective shot request */
+   int ncc_scope;               /* SH-S4, as in the objective shot request */
+   double ncc_floor;
 };
 
 struct visco_sh_exact_shot_result {
