@@ -29,6 +29,7 @@
 
 #define STF_TOL 1.0e-11
 #define STF_MAXIT 5000
+#define STF_CHECK_WARN 1.0e-3   /* runtime check D_forward vs D_estimator */
 
 static struct {
     int stage, mode, nshots, nw;
@@ -41,7 +42,7 @@ static struct {
     int *last_set;
     double *d_last, *e_last, *res_last;   /* [nshots+1] D, eps term, relres */
     int *it_last;                         /* [nshots+1] PCG iterations (0: fixed) */
-    double dterm_shot;                    /* D of the last prepared shot, every rank */
+    double dterm_shot, eterm_shot;        /* D and eps term of the last prepared shot, every rank */
 } stfp;
 
 static void stf_free(void) {
@@ -64,7 +65,7 @@ static int cuda_backend_requested(void) {
  * exact path was validated.  Rejects invalid controls with err() (identical
  * input on every rank). */
 void visco_psv_exact_stf_stage_begin(int stage, int nshots, float **srcpos) {
-    extern int INV_STF, QUELLART, MYID;
+    extern int INV_STF, QUELLART, MYID, TIME_FILT;
     extern float EPS_STF, OFFSETC_STF, STF_LENGTH, TIME;
     int s;
     stf_free();
@@ -105,11 +106,22 @@ void visco_psv_exact_stf_stage_begin(int stage, int nshots, float **srcpos) {
             !stfp.d_last || !stfp.e_last || !stfp.res_last || !stfp.it_last)
         err(" Exact visco PSV FWI: out of memory (source estimation state). ");
     for (s = 0; s <= nshots; ++s) stfp.eps[s] = -1.0;
-    if (MYID == 0)
+    if (MYID == 0) {
         printf("Exact PSV STF: stage %d INV_STF %d STF_LENGTH %e N_w %d EPS_STF %e "
                "OFFSETC_STF %e (QUELLART %d not used for the source)\n", stage, INV_STF,
                STF_LENGTH < 0.0f ? 0.5f * TIME : STF_LENGTH, stfp.nw, EPS_STF,
                stfp.offsetc, QUELLART);
+        /* Review H3: unfiltered explosion stages are biased by eps (about 2 %
+         * of the signal at EPS_STF 1e-3, docs/psv_p3c_stf.md); warning only. */
+        if (!TIME_FILT && EPS_STF > 1.0e-4f) {
+            int explosion = 0;
+            for (s = 1; s <= nshots; ++s) explosion |= ((int)srcpos[8][s] == 1);
+            if (explosion)
+                printf("Exact PSV STF: WARNING stage %d is unfiltered (TIME_FILT 0) with an "
+                       "explosion and EPS_STF %e > 1e-4; the estimated signal is damped in its "
+                       "band (about 2 %% at 1e-3), see docs/psv_p3c_stf.md\n", stage, EPS_STF);
+        }
+    }
 }
 
 /* Source, estimation and shot objective of one shot (every rank of the shot
@@ -251,6 +263,7 @@ double visco_psv_exact_stf_prepare_shot(struct wavePSV *wave, struct wavePSV_PML
     }
     if (TIME_FILT) apply_tdfilt(acq->signals, nsrc_loc, ns, ORDER, FC, FC_START);
     stfp.dterm_shot = head[1];
+    stfp.eterm_shot = head[2];
 
     free(g_loc); free(v); free(g_glob); free(bd); free(w);
     return head[1] + head[2];
@@ -260,10 +273,20 @@ double visco_psv_exact_stf_prepare_shot(struct wavePSV *wave, struct wavePSV_PML
  * with B v against D of the estimator (MYID 0 prints). */
 void visco_psv_exact_stf_check_forward(int ishot, double d_forward) {
     extern int MYID;
-    double d = stfp.dterm_shot;
+    double d = stfp.dterm_shot, phi = stfp.dterm_shot + stfp.eterm_shot, rel, rel_phi;
     if (stfp.mode == 0 || MYID != 0) return;
+    rel = (d != 0.0) ? fabs(d_forward - d) / fabs(d) : fabs(d_forward);
     printf("Exact PSV STF: shot %d D_forward %e D_estimator %e rel %e\n", ishot,
-           d_forward, d, (d != 0.0) ? fabs(d_forward - d) / fabs(d) : fabs(d_forward));
+           d_forward, d, rel);
+    /* Review H2: a mismatch means g * v is not the forward of B v, so the
+     * gradient (forward) and Phi (estimator) disagree; warning, no abort.
+     * Measured against the shot objective Phi_s = D + E: at a near-perfect
+     * fit D is binary32 rounding noise and rel alone is not meaningful. */
+    rel_phi = (phi != 0.0) ? fabs(d_forward - d) / fabs(phi) : fabs(d_forward);
+    if (!(rel_phi <= STF_CHECK_WARN))
+        printf("Exact PSV STF: WARNING shot %d runtime check |D_forward - D_estimator| / "
+               "Phi_s %e > %e: the convolution model g * v does not match the forward of "
+               "B v\n", ishot, rel_phi, STF_CHECK_WARN);
 }
 
 /* MYID 0 writes <prefix>_stage_<s>_it_<k>.stf (nshots rows of N_w binary32,

@@ -59,6 +59,7 @@ RECOVERY_TOLERANCE = 1.0e-3                      # S-3 A3
 # trace(A), so EPS_STF 1e-3 biases the band below 40 Hz (measured 1.7e-2;
 # 1e-4 -> 1.9e-3, 1e-5 -> 2.0e-4).  The threshold is unchanged.
 A3_EPS_STF = {("plain", 1): 1.0e-5}
+UNFILTERED_WARNING = "Exact PSV STF: WARNING stage 1 is unfiltered (TIME_FILT 0) with an explosion"
 FILTER = dict(order=4, fc_high=20.0, fc_low=0.0)
 SHOTS, RECEIVERS = p3b.SHOTS, p3b.RECEIVERS
 
@@ -316,6 +317,10 @@ def test_objective_matches_the_independent_offline_phi(experiment, harness, tmp_
     # same impulse construction, so the true forward of B v must agree as well.
     assert len(checks) == len(SHOTS) and max(checks) <= 1e-4, checks
     assert np.all(stf[:, 0] == 0.0)                      # explosion: v(1) = 0
+    # Review H2/H3 (2026-12-05): no runtime-check warning; the warning on an
+    # unfiltered explosion stage with EPS_STF > 1e-4 appears exactly there.
+    assert "WARNING shot" not in run["stdout"]
+    assert (UNFILTERED_WARNING in run["stdout"]) == (not spec.get("filtered")), case
     assert rel <= A1_TOLERANCE[bool(spec.get("filtered"))]
     assert rel_eps <= 1e-5
     assert rel_v <= 1e-4
@@ -415,6 +420,8 @@ def test_true_model_recovers_the_true_source(experiment, harness, tmp_path, case
         errors.append(float(np.linalg.norm(bv - bw) / np.linalg.norm(bw)))
     print(f"P3C-A3 {case} type={source_type} EPS_STF={spec['workflow']['EPS_STF']:g} "
           f"rel_L2(Bv, Bw_true)={errors}")
+    assert "WARNING shot" not in run["stdout"]
+    assert UNFILTERED_WARNING not in run["stdout"]      # 1e-5, a force, or filtered
     assert max(errors) <= RECOVERY_TOLERANCE
 
 
@@ -427,6 +434,18 @@ def test_decomposition_gives_identical_phi_signal_and_gradient(experiment):
     assert distributed["objective"] == serial["objective"]
     for f in g.PHYSICAL_FIELDS:
         assert distributed["raw"][f] == serial["raw"][f], f
+
+
+def test_known_source_prints_no_estimation_line_or_warning(experiment, repository_root,
+                                                           denise_binary, mpiexec):
+    """Review H2/H3: with INV_STF = 0 (unfiltered explosion, EPS_STF 1e-3 in
+    the row) neither an estimation line nor a warning is printed."""
+    e = experiment
+    d = e["root"] / "known_source"
+    _prepare(d, e["model"], dict(workflow=dict(STF_INV=0, EPS_STF=EPS_STF)), observed=e["truth"])
+    run = p3b._gradient_run(d, repository_root, denise_binary, mpiexec)
+    assert "Exact PSV STF" not in run["stdout"]
+    assert not list((d / "model").glob("*.stf"))
 
 
 def _two_stage(directory: Path, inv_stf: int, offsetc_stf: float = 0.0) -> None:

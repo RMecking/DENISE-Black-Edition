@@ -43,10 +43,21 @@ Phi_s(m) = min_v 1/2 sum_{c = vx, vy} sum_i sum_k ( W_i(k) ( (g^c_i * v)(k) - (B
   both together, as in P-3b.
 - v is the signal **before** the stage filter.  The forward source is B v.
 - g^c_i is the receiver trace of the impulse forward with source
-  B e_first, with the free surface if it is on.  Because the discrete
-  forward is linear and time-invariant from sample `first` on,
-  g * v equals the forward of B v on samples 1..NT-1 (binary32 rounding);
-  sample 1 has weight 0 in W, and sample NT under `TIME_FILT`=1 as well.
+  B e_first, with the free surface if it is on.  The discrete forward is
+  linear and time-invariant from sample `first` on, and so is B except
+  at sample 1 (see the high-pass limit below); then g * v equals the
+  forward of B v on samples 1..NT-1 (binary32 rounding).  Sample 1 has
+  weight 0 in W, and sample NT under `TIME_FILT`=1 as well.
+- **High-pass limit (forces).**  With a high-pass in the stage filter
+  (`FC_low` > 0) the legacy filter (`seife_hpb`) subtracts the first
+  sample from the whole trace before filtering, so B is not shift-invariant
+  at sample 1: B e_1 is not a shifted copy of B e_j.  For the forces
+  (support from sample 1) g * v then equals the forward of B v only
+  approximately; the error is of order v(1) tan(pi FC DT)^ORDER.  In the
+  review probe (20 Hz low-pass, 5 Hz high-pass, DT 0.4 ms) the runtime
+  check stayed at 6e-8 to 4e-7; it can grow with FC DT.  The explosion is
+  not affected (v(1) = 0, and B e_2 starts with 0).  The runtime check
+  warns above 1e-3 of Phi_s (see the log).
 - `INV_STF` = 1: Phi_s as written (variable projection).  `INV_STF` = 3:
   v is the minimiser at the first evaluation of the stage; Phi_s keeps
   every trace and the weights W of the objective (the offset restriction
@@ -88,7 +99,12 @@ As in S-3 (`docs/sh_s3_stf_contract.md`, section 2):
   signal does not depend on the domain decomposition.
 - The gradient is the existing exact adjoint gradient with the source B v
   held fixed (variable projection; for `INV_STF` = 3, v is fixed anyway).
-  No new adjoint.
+  No new adjoint.  The gradient is exact although trace(A_s), and thus the
+  value eps_s would have, depends on the model: eps_s is frozen per shot
+  and stage at the first evaluation, so within a stage it is a constant,
+  and the term 1/2 |v|^2 d(eps_s)/dm does not exist.  At the minimiser
+  the derivative of the shot objective with respect to v vanishes, so v
+  may be held fixed (up to the PCG residual, <= 1e-11 relative).
 
 **Choice of `EPS_STF` (finding, 2026-12-05).**  The explosion injects a
 time derivative, so its basis traces carry more energy at high frequencies
@@ -103,7 +119,13 @@ of the recovered explosion signal grows with `EPS_STF`:
 
 The force (type 3) reaches 1e-4 with `EPS_STF` = 1e-3, and so does the
 explosion with a 20 Hz stage filter (2e-4).  Unfiltered explosion stages
-need an `EPS_STF` about 100 times smaller than filtered stages or forces.
+need an `EPS_STF` about 100 times smaller than filtered stages or forces:
+with `EPS_STF` = 1e-3 the estimated signal of an unfiltered explosion
+stage is biased by about 2 %, mostly as a smaller amplitude in its band.
+The bias is a property of the damping, (A + eps I)^-1 A v_true - v_true
+= -eps (A + eps I)^-1 v_true, not a program error (independent review
+2026-12-05).  A stage with `INV_STF` != 0, `TIME_FILT` = 0, an explosion
+and `EPS_STF` > 1e-4 prints a warning; eps_s is not scaled by band.
 
 ### Cost
 
@@ -144,7 +166,15 @@ the source estimation".
 - per shot and gradient evaluation: `Exact PSV STF: shot <s> D_forward <D>
   D_estimator <D> rel <r>` (runtime check of g * v) and `Exact PSV STF:
   stage <n> it <k> shot <s> D <D> E <eps term> eps <eps_s> max|v| <..> |v|
-  <..> pcg_it <i> relres <r>` (`pcg_it 0` for a held signal).
+  <..> pcg_it <i> relres <r>` (`pcg_it 0` for a held signal);
+- warnings (no abort): `Exact PSV STF: WARNING shot <s> runtime check
+  |D_forward - D_estimator| / Phi_s <r> > 1e-3 ...` when the difference
+  exceeds 1e-3 of the shot objective Phi_s = D + E (not of D alone: at a
+  near-perfect fit, as at the true model, D is binary32 rounding noise and
+  the logged `rel` reaches a few 1e-3 there), and `Exact PSV STF:
+  WARNING stage <n> is unfiltered (TIME_FILT 0) with an explosion and
+  EPS_STF <e> > 1e-4 ...` at the start of such a stage.  With `INV_STF` = 0
+  neither is printed.
 
 **Output:** after every gradient evaluation MYID 0 writes
 `<INV_MODELFILE>_stage_<s>_it_<k>.stf`: little-endian binary32, one row of
@@ -215,6 +245,9 @@ wrong fixed signal, C estimated; criteria L1-L4 fixed in the proposal of
 
 - `INV_STF` = 3 with `OFFSETC_STF` is not qualified for land data.
 - Unfiltered explosion stages need a small `EPS_STF` (finding above).
+- Forces in stages with a high-pass: the convolution model is approximate
+  at sample 1 (high-pass limit above).
+- The runtime check only warns; it does not stop the run.
 - One signal per shot for both components; source types 1-4 only, on CUDA
   type 1 only.
 - With `INV_STF` != 0 every exact evaluation uses the P-3b data operator,
