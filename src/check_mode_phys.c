@@ -18,6 +18,8 @@ void check_mode_phys(){
         extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
         extern int RTM_TOPMUTE;
         extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
+        extern int RFWI_ITER, RFWI_PARAM, RFWI_CGLS;
+        extern float RFWI_SMOOTH, RFWI_STEP;
         extern int FREE_SURF_EXACT, FREE_SURF, L, FDORDER, BOUNDARY, FW;
         extern int DATA_WEIGHT;
 
@@ -47,6 +49,11 @@ void check_mode_phys(){
 		    ||LSRTM_RECTAPER_FLOOR!=0.0f||LSRTM_PRECOND_EPS!=0.0f
 		    ||RTM_TOPMUTE!=0||RTM_TOPMUTE_THRESHOLD!=0.0f||RTM_TOPMUTE_SHIFT!=0.0f||RTM_TOPMUTE_TAPER!=0.0f)){
 			err(" A-2 records 154-163 (LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND, LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS, RTM_TOPMUTE, RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER) must be 0 outside the M9 elastic P/SV migration (PHYSICS=1, MODE=2). ");
+		}
+		/* A-3 records 164-168 likewise. */
+		if(!((PHYSICS==1)&&(MODE==2))&&
+		   (RFWI_ITER!=0||RFWI_SMOOTH!=0.0f||RFWI_PARAM!=0||RFWI_STEP!=0.0f||RFWI_CGLS!=0)){
+			err(" A-3 records 164-168 (RFWI_ITER, RFWI_SMOOTH, RFWI_PARAM, RFWI_STEP, RFWI_CGLS) must be 0 outside the M9 elastic P/SV migration (PHYSICS=1, MODE=2). ");
 		}
 
 		/* The historical PSV impedance parameterization has no defined

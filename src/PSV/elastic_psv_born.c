@@ -79,6 +79,10 @@ struct denise_elastic_psv_born {
     /* Private selector; no public FD4 ABI/checkpoint change. */
     int fd8;
     int *fd8_fault;
+    /* A-3: scattered-field strains and the image of the last apply_j_retain. */
+    float *scattered_strain;
+    float *retained_dlam, *retained_dmu;
+    int scattered_ready;
 };
 
 static char born_error[384];
@@ -1044,7 +1048,7 @@ int denise_elastic_psv_born_prepare(struct denise_elastic_psv_born *c,
                                     float *background_data) {
     float *temporary=NULL;
     if(!c)return fail("elastic P/SV Born context is null");
-    c->prepared=0; c->replayed_forward_steps_last=0;
+    c->prepared=0; c->replayed_forward_steps_last=0; c->scattered_ready=0;
     free(c->strain); c->strain=NULL;
     free_checkpoint_payloads(c);
     if(c->replay_segments>0) {
@@ -1370,6 +1374,209 @@ int denise_elastic_psv_born_apply_jt(struct denise_elastic_psv_born *c,
     free(surface_q);free(gcorner);free_adjoint(bar,psi,q);return 0;
 }
 
+/* ------------------------------------------------------------------
+ * A-3 background gradient at a fixed image (docs/abb_a3_rfwi.md).
+ *
+ * E = 1/2 ||W (P s1(m; b) - d_R)||^2 with b = (dlam, dmu) fixed. The
+ * gradient with respect to the background m = (lambda, mu) has three
+ * parts: K(a, s1) (m in the scattered-field stress update), K(at, s0)
+ * (m in the background, reached through the Born source; at is the
+ * adjoint of the background driven by B^T a) and H (the harmonic corner
+ * of the Born source depends on mu). P s0 is not part of E, so K(a, s0)
+ * is no gradient term; it is returned separately as J^T residual for the
+ * normal-equation residual. J and J^T above are unchanged.
+ * ---------------------------------------------------------------- */
+
+int denise_elastic_psv_born_apply_j_retain(struct denise_elastic_psv_born *c,
+                                           const float *dlam,const float *dmu,float *data) {
+    float *f[FIELD_COUNT],*psi[PSI_COUNT],*q[4],*dcorner=NULL;
+    int k,r,segment,segment_count,component; size_t p,values;
+    if(!c||!dlam||!dmu||!data)return fail("A-3 J (retained) received a null pointer");
+    if(c->fd8)return fail("A-3 background gradient does not support FD8");
+    if(c->free_surface)return fail("A-3 background gradient does not yet support FREE_SURF");
+    for(p=0;p<c->cells;p++)if(c->mu[p]==0.0f && dmu[p]!=0.0f)
+        return fail("nonzero fluid dMu is outside the restricted tangent space");
+    if(!c->prepared)return fail("A-3 J (retained) requires a prepared background trajectory");
+    c->scattered_ready=0;
+    if(checked_product((size_t)c->nt,4u*c->cells,&values)!=0)
+        return fail("A-3 scattered strain storage overflows size_t");
+    if(!c->scattered_strain) {
+        c->scattered_strain=checked_calloc(values,sizeof(float));
+        c->retained_dlam=checked_calloc(c->cells,sizeof(float));
+        c->retained_dmu=checked_calloc(c->cells,sizeof(float));
+        if(!c->scattered_strain||!c->retained_dlam||!c->retained_dmu) {
+            free(c->scattered_strain);free(c->retained_dlam);free(c->retained_dmu);
+            c->scattered_strain=c->retained_dlam=c->retained_dmu=NULL;
+            return fail("out of memory allocating A-3 scattered strain storage");
+        }
+    }
+    copy_floats(c->retained_dlam,dlam,c->cells);copy_floats(c->retained_dmu,dmu,c->cells);
+    memset(data,0,c->data_count*sizeof(float));
+    if(allocate_forward(f,psi,q,c->cells)!=0) { free_forward(f,psi,q); return fail("out of memory allocating Born tangent state"); }
+    dcorner=checked_calloc(c->cells,sizeof(float));
+    if(!dcorner){free_forward(f,psi,q);return fail("out of memory allocating harmonic-mu tangent");}
+    harmonic_tangent(c,dmu,dcorner);
+    c->replayed_forward_steps_last=0;
+    segment_count=c->replay_segments>0?c->replay_segments:1;
+    for(segment=0;segment<segment_count;segment++) {
+      int start=c->replay_segments>0?c->segment_start[segment]:0;
+      int end=c->replay_segments>0?c->segment_end[segment]:c->nt;
+      if(c->replay_segments>0 && replay_segment(c,segment)!=0) {
+          memset(data,0,c->data_count*sizeof(float));
+          free(dcorner);free_forward(f,psi,q);return -1;
+      }
+      for(k=start;k<end;k++) {
+        const float *bg=background_slot(c,segment,k);
+        update_velocity(c,f,psi);
+        for(r=0;r<c->receiver_count;r++) {
+            p=cell(c,c->receiver_j[r],c->receiver_i[r]);
+            data[((size_t)k*c->receiver_count+r)*2]=f[VX][p];
+            data[((size_t)k*c->receiver_count+r)*2+1]=f[VY][p];
+        }
+        corrected_strains(c,f,psi,q);
+        for(component=0;component<4;component++)
+            copy_floats(c->scattered_strain+((size_t)k*4+(size_t)component)*c->cells,
+                        q[component],c->cells);
+        update_stress(c,f,q,c->lambda,c->mu,c->mu_corner);
+        for(p=0;p<c->cells;p++) {
+            float xx=bg[p],yx=bg[c->cells+p],xy=bg[2*c->cells+p],yy=bg[3*c->cells+p];
+            float div=xx+yy;
+            f[SXX][p]+=dlam[p]*div+2.0f*dmu[p]*xx;
+            f[SYY][p]+=dlam[p]*div+2.0f*dmu[p]*yy;
+            f[SXY][p]+=dcorner[p]*(yx+xy);
+        }
+      }
+    }
+    free(dcorner);free_forward(f,psi,q);
+    c->scattered_ready=1;
+    return 0;
+}
+
+/* One reverse timestep of the interior (no free surface) graph: stress bars
+ * -> strain bars (+ optional injected strain bars) -> velocity bars
+ * (+ optional receiver data) -> stress bars. Same expressions as apply_jt. */
+static void a3_reverse_step(struct denise_elastic_psv_born *c,double **bar,double **psi,
+                            double *q,const double *inject,const float *data,int k) {
+    size_t p,n=c->cells; int r;
+    for(p=0;p<n;p++)q[p]=((double)c->lambda[p]+2.0*c->mu[p])*bar[SXX][p]+c->lambda[p]*bar[SYY][p]
+                       +(inject?inject[p]:0.0);
+    reverse_pml_field(c,PVXX,q,psi[PVXX]);derivative_transpose_add(c,bar[VX],q,DX_BACK,c->coefficient);
+    for(p=0;p<n;p++)q[p]=(double)c->mu_corner[p]*bar[SXY][p]+(inject?inject[n+p]:0.0);
+    reverse_pml_field(c,PVYX,q,psi[PVYX]);derivative_transpose_add(c,bar[VY],q,DX_FWD,c->coefficient);
+    for(p=0;p<n;p++)q[p]=(double)c->mu_corner[p]*bar[SXY][p]+(inject?inject[2*n+p]:0.0);
+    reverse_pml_field(c,PVXY,q,psi[PVXY]);derivative_transpose_add(c,bar[VX],q,DY_FWD,c->coefficient);
+    for(p=0;p<n;p++)q[p]=(double)c->lambda[p]*bar[SXX][p]+((double)c->lambda[p]+2.0*c->mu[p])*bar[SYY][p]
+                       +(inject?inject[3*n+p]:0.0);
+    reverse_pml_field(c,PVYY,q,psi[PVYY]);derivative_transpose_add(c,bar[VY],q,DY_BACK,c->coefficient);
+    if(data)for(r=0;r<c->receiver_count;r++) {
+        p=cell(c,c->receiver_j[r],c->receiver_i[r]);
+        bar[VX][p]+=data[((size_t)k*c->receiver_count+r)*2];
+        bar[VY][p]+=data[((size_t)k*c->receiver_count+r)*2+1];
+    }
+    for(p=0;p<n;p++)q[p]=(double)c->invrho_x[p]*bar[VX][p];
+    reverse_pml_field(c,PSXX,q,psi[PSXX]);derivative_transpose_add(c,bar[SXX],q,DX_FWD,c->coefficient);
+    for(p=0;p<n;p++)q[p]=(double)c->invrho_x[p]*bar[VX][p];
+    reverse_pml_field(c,PSXYY,q,psi[PSXYY]);derivative_transpose_add(c,bar[SXY],q,DY_BACK,c->coefficient);
+    for(p=0;p<n;p++)q[p]=(double)c->invrho_y[p]*bar[VY][p];
+    reverse_pml_field(c,PSXYX,q,psi[PSXYX]);derivative_transpose_add(c,bar[SXY],q,DX_BACK,c->coefficient);
+    for(p=0;p<n;p++)q[p]=(double)c->invrho_y[p]*bar[VY][p];
+    reverse_pml_field(c,PSYY,q,psi[PSYY]);derivative_transpose_add(c,bar[SYY],q,DY_FWD,c->coefficient);
+}
+
+/* Correlate stress bars with one strain slot [VXX,VYX,VXY,VYY]. */
+static void a3_correlate(const struct denise_elastic_psv_born *c,double **bar,const float *strain,
+                         double *gl,double *gm,double *gcorner) {
+    size_t p,n=c->cells;
+    for(p=0;p<n;p++) {
+        double xx=strain[p],yx=strain[n+p],xy=strain[2*n+p],yy=strain[3*n+p];
+        gl[p]+=(bar[SXX][p]+bar[SYY][p])*(xx+yy);
+        gm[p]+=2.0*(bar[SXX][p]*xx+bar[SYY][p]*yy);
+        gcorner[p]+=bar[SXY][p]*(yx+xy);
+    }
+}
+
+int denise_elastic_psv_born_background_gradient(
+        struct denise_elastic_psv_born *c,const float *residual,
+        const struct denise_elastic_psv_born_gradient_terms *out) {
+    double *bar[FIELD_COUNT],*psi[PSI_COUNT],*q=NULL;
+    double *tbar[FIELD_COUNT],*tpsi[PSI_COUNT],*tq=NULL;
+    double *inject=NULL,*c_jt=NULL,*c_as1=NULL,*c_ats0=NULL;
+    float *dcorner=NULL;
+    int k,segment,segment_count,i,j,status=-1; size_t p,n;
+    if(!c||!residual||!out||!out->as1_lambda||!out->as1_mu||!out->ats0_lambda||!out->ats0_mu
+       ||!out->h_mu||!out->jt_lambda||!out->jt_mu)
+        return fail("A-3 background gradient received a null pointer");
+    if(!c->prepared||!c->scattered_ready)
+        return fail("A-3 background gradient requires prepare() and apply_j_retain()");
+    n=c->cells;
+    for(k=0;k<FIELD_COUNT;k++)bar[k]=tbar[k]=NULL;
+    for(k=0;k<PSI_COUNT;k++)psi[k]=tpsi[k]=NULL;
+    memset(out->as1_lambda,0,n*sizeof(double));memset(out->as1_mu,0,n*sizeof(double));
+    memset(out->ats0_lambda,0,n*sizeof(double));memset(out->ats0_mu,0,n*sizeof(double));
+    memset(out->h_mu,0,n*sizeof(double));
+    memset(out->jt_lambda,0,n*sizeof(double));memset(out->jt_mu,0,n*sizeof(double));
+    if(allocate_adjoint(bar,psi,&q,n)!=0||allocate_adjoint(tbar,tpsi,&tq,n)!=0) {
+        fail("out of memory allocating A-3 adjoint states"); goto done;
+    }
+    inject=checked_calloc(4*n,sizeof(double));
+    c_jt=checked_calloc(n,sizeof(double));c_as1=checked_calloc(n,sizeof(double));
+    c_ats0=checked_calloc(n,sizeof(double));dcorner=checked_calloc(n,sizeof(float));
+    if(!inject||!c_jt||!c_as1||!c_ats0||!dcorner){fail("out of memory allocating A-3 gradient scratch");goto done;}
+    harmonic_tangent(c,c->retained_dmu,dcorner);
+    c->replayed_forward_steps_last=0;
+    segment_count=c->replay_segments>0?c->replay_segments:1;
+    for(segment=segment_count-1;segment>=0;segment--) {
+      int start=c->replay_segments>0?c->segment_start[segment]:0;
+      int end=c->replay_segments>0?c->segment_end[segment]:c->nt;
+      if(c->replay_segments>0 && replay_segment(c,segment)!=0) goto done;
+      for(k=end-1;k>=start;k--) {
+        const float *bg=background_slot(c,segment,k);
+        const float *sc=c->scattered_strain+(size_t)k*4*n;
+        const float *dl=c->retained_dlam,*dm=c->retained_dmu;
+        /* Correlations of this step (bars of the stress after step k). */
+        a3_correlate(c,bar,bg,out->jt_lambda,out->jt_mu,c_jt);
+        a3_correlate(c,bar,sc,out->as1_lambda,out->as1_mu,c_as1);
+        a3_correlate(c,tbar,bg,out->ats0_lambda,out->ats0_mu,c_ats0);
+        /* B^T a: strain bars of s0 from the Born source of step k. */
+        for(p=0;p<n;p++) {
+            double sxx=bar[SXX][p],syy=bar[SYY][p],sxy=bar[SXY][p];
+            double l=dl[p],m=dm[p];
+            inject[p]=l*(sxx+syy)+2.0*m*sxx;
+            inject[n+p]=(double)dcorner[p]*sxy;
+            inject[2*n+p]=(double)dcorner[p]*sxy;
+            inject[3*n+p]=l*(sxx+syy)+2.0*m*syy;
+        }
+        a3_reverse_step(c,bar,psi,q,NULL,residual,k);
+        a3_reverse_step(c,tbar,tpsi,tq,inject,NULL,k);
+      }
+    }
+    harmonic_transpose_add(c,c_jt,out->jt_mu);
+    harmonic_transpose_add(c,c_as1,out->as1_mu);
+    harmonic_transpose_add(c,c_ats0,out->ats0_mu);
+    /* H: d/dmu_j of the corner tangent 1/4 h^2 sum_k dmu_k/mu_k^2. */
+    for(j=0;j<c->ny;j++)for(i=0;i<c->nx;i++) {
+        int ip=wrap(i+1,c->nx),jp=wrap(j+1,c->ny),t;
+        size_t idx[4]; double h,s=0.0,cc;
+        p=cell(c,j,i); idx[0]=p; idx[1]=cell(c,j,ip); idx[2]=cell(c,jp,i); idx[3]=cell(c,jp,ip);
+        if(c->mu[idx[0]]==0.0f||c->mu[idx[1]]==0.0f||c->mu[idx[2]]==0.0f||c->mu[idx[3]]==0.0f)continue;
+        cc=c_jt[p]; if(cc==0.0)continue;
+        h=c->mu_corner[p];
+        for(t=0;t<4;t++){double m=c->mu[idx[t]];s+=(double)c->retained_dmu[idx[t]]/(m*m);}
+        for(t=0;t<4;t++) {
+            double m=c->mu[idx[t]];
+            out->h_mu[idx[t]]+=cc*(h*h*h*s/(8.0*m*m)-h*h*(double)c->retained_dmu[idx[t]]/(2.0*m*m*m));
+        }
+    }
+    for(p=0;p<n;p++)if(c->mu[p]==0.0f) {
+        out->jt_mu[p]=0.0;out->as1_mu[p]=0.0;out->ats0_mu[p]=0.0;out->h_mu[p]=0.0;
+    }
+    status=0;
+done:
+    free(inject);free(c_jt);free(c_as1);free(c_ats0);free(dcorner);
+    free_adjoint(bar,psi,q);free_adjoint(tbar,tpsi,tq);
+    return status;
+}
+
 int denise_elastic_psv_born_nonlinear(struct denise_elastic_psv_born *c,
                                       const float *lambda,const float *mu,float *data) {
     size_t p;
@@ -1535,6 +1742,7 @@ void denise_elastic_psv_born_destroy(struct denise_elastic_psv_born **pointer) {
     c=*pointer;
     free(c->lambda);free(c->mu);free(c->rho);free(c->invrho_x);free(c->invrho_y);free(c->mu_corner);
     free(c->source_samples);free(c->receiver_i);free(c->receiver_j);free(c->strain);
+    free(c->scattered_strain);free(c->retained_dlam);free(c->retained_dmu);
     free_replay_storage(c,1);
     for(k=0;k<PROFILE_COUNT;k++)free_profile(&c->profile[k]);
     free(c);*pointer=NULL;

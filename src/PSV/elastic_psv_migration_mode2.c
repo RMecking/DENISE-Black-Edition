@@ -7,6 +7,7 @@
 #include "denise_elastic_psv_image_conditioning.h"
 #include "denise_elastic_psv_lsrtm.h"
 #include "denise_elastic_psv_lsrtm_mpi.h"
+#include "denise_elastic_psv_rfwi.h"
 #include "denise_revision.h"
 #ifdef DENISE_ENABLE_CUDA_M9_MODE2
 #include "denise_cuda_m9_lsrtm.h"
@@ -750,6 +751,202 @@ static int a2_options(struct denise_elastic_psv_lsrtm_options *opt, const float 
     return 0;
 }
 
+/* ---------------------------------------------------------------------
+ * A-3 RFWI (records 164-168, docs/abb_a3_rfwi.md), serial CPU only.
+ * Nothing below runs while all five records are zero.
+ * ------------------------------------------------------------------- */
+static int a3_enabled(void) {
+    extern int RFWI_ITER, RFWI_PARAM, RFWI_CGLS;
+    extern float RFWI_SMOOTH, RFWI_STEP;
+    return RFWI_ITER != 0 || RFWI_SMOOTH != 0.0f || RFWI_PARAM != 0
+        || RFWI_STEP != 0.0f || RFWI_CGLS != 0;
+}
+
+static int a3_validate(void) {
+    extern int RFWI_ITER, RFWI_PARAM, RFWI_CGLS, LSRTM_ITER, RTM_DATA_RESIDUAL, FREE_SURF;
+    extern float RFWI_SMOOTH, RFWI_STEP;
+    if (RFWI_ITER < 1 || RFWI_ITER > 1000)
+        return mode2_fail("A-3 RFWI_ITER (record 164) must lie in 1..1000 when records 164-168 are set");
+    if (!isfinite(RFWI_SMOOTH) || !(RFWI_SMOOTH > 0.0f))
+        return mode2_fail("A-3 RFWI_SMOOTH (record 165) must be finite and positive");
+    if (RFWI_PARAM < 0 || RFWI_PARAM > 2)
+        return mode2_fail("A-3 RFWI_PARAM (record 166) must be 0, 1 or 2");
+    if (!isfinite(RFWI_STEP) || !(RFWI_STEP > 0.0f) || RFWI_STEP > 0.2f)
+        return mode2_fail("A-3 RFWI_STEP (record 167) must lie in (0, 0.2]");
+    if (RFWI_CGLS < 1 || RFWI_CGLS > 1000)
+        return mode2_fail("A-3 RFWI_CGLS (record 168) must lie in 1..1000");
+    if (LSRTM_ITER < 1)
+        return mode2_fail("A-3 needs LSRTM_ITER (record 154) >= 1 for the initial image");
+    if (RTM_DATA_RESIDUAL != 1)
+        return mode2_fail("A-3 needs RTM_DATA_RESIDUAL (record 155) = 1 (d_R = d - F(m_start))");
+    if (a1_enabled())
+        return mode2_fail("A-3 does not combine with the A-1 records 150-153");
+    if (FREE_SURF != 0)
+        return mode2_fail("A-3 v1 does not support FREE_SURF");
+    return 0;
+}
+
+struct a3_outputs {
+    const char *prefix;
+    FILE *log;
+    size_t cells;
+    int cycles_planned;
+    char log_temp[1024], log_final[1024], log_failed[1024];
+};
+
+static const char *const a3_final_names[] = {
+    "vp", "vs"
+};
+/* rfwi_lambda/mu.iter_N hold the image b = M y (interface Revision 2). */
+static const char *const a3_cycle_names[] = {
+    "vp", "vs", "lambda", "mu", "grad_z", "gterm_as1", "gterm_ats0", "gterm_h"
+};
+#define A3_FINALS ((int)(sizeof(a3_final_names) / sizeof(a3_final_names[0])))
+#define A3_CYCLE_FILES ((int)(sizeof(a3_cycle_names) / sizeof(a3_cycle_names[0])))
+
+/* kind 0: final, 1: final temporary, 2: cycle file of cycle k */
+static int a3_path(char *path, size_t capacity, const char *prefix, const char *name, int kind, int k) {
+    char format[128];
+    if (kind == 2) snprintf(format, sizeof(format), "%%s.rfwi_%s.iter_%d.bin", name, k);
+    else snprintf(format, sizeof(format), "%%s.rfwi_%s.bin%s", name, kind ? ".tmp" : "");
+    return make_path(path, capacity, format, prefix, 0);
+}
+
+static int a3_remove_all(const struct a3_outputs *o) {
+    char path[1024];
+    int f, k;
+    for (f = 0; f < A3_FINALS; ++f) {
+        if (a3_path(path, sizeof(path), o->prefix, a3_final_names[f], 0, 0) != 0) return -1;
+        remove(path);
+        if (a3_path(path, sizeof(path), o->prefix, a3_final_names[f], 1, 0) != 0) return -1;
+        remove(path);
+    }
+    for (k = 1; k <= o->cycles_planned; ++k)
+        for (f = 0; f < A3_CYCLE_FILES; ++f) {
+            if (a3_path(path, sizeof(path), o->prefix, a3_cycle_names[f], 2, k) != 0) return -1;
+            remove(path);
+        }
+    remove(o->log_temp); remove(o->log_final); remove(o->log_failed);
+    return 0;
+}
+
+/* One file set per cycle; the final set (temporary until the run succeeds)
+ * always holds the last completed cycle. */
+static int a3_cycle(void *user, const struct denise_elastic_psv_rfwi_cycle *c) {
+    struct a3_outputs *o = (struct a3_outputs *)user;
+    size_t n = o->cells, np = (size_t)c->params * n;
+    char path[1024];
+    int pass;
+    for (pass = 0; pass < 2; ++pass) {
+        int kind = pass ? 1 : 2;
+        if (a3_path(path, sizeof(path), o->prefix, "vp", kind, c->cycle) != 0 || write_f64_file(path, c->vp, n) != 0
+            || a3_path(path, sizeof(path), o->prefix, "vs", kind, c->cycle) != 0 || write_f64_file(path, c->vs, n) != 0)
+            return -1;
+    }
+    if (a3_path(path, sizeof(path), o->prefix, "lambda", 2, c->cycle) != 0 || write_f64_file(path, c->image_lambda, n) != 0
+        || a3_path(path, sizeof(path), o->prefix, "mu", 2, c->cycle) != 0 || write_f64_file(path, c->image_mu, n) != 0
+        || a3_path(path, sizeof(path), o->prefix, "grad_z", 2, c->cycle) != 0 || write_f64_file(path, c->grad_z, np) != 0
+        || a3_path(path, sizeof(path), o->prefix, "gterm_as1", 2, c->cycle) != 0 || write_f64_file(path, c->term_as1, np) != 0
+        || a3_path(path, sizeof(path), o->prefix, "gterm_ats0", 2, c->cycle) != 0 || write_f64_file(path, c->term_ats0, np) != 0
+        || a3_path(path, sizeof(path), o->prefix, "gterm_h", 2, c->cycle) != 0 || write_f64_file(path, c->term_h, np) != 0)
+        return -1;
+    fprintf(o->log, "%d %.17g %.17g %d %d %.9e %.9e %.9e %.9e %.9e %.17g %d %.9e %d %.17g %d %.17g %d\n",
+            c->cycle, c->e_a0, c->e_a1, c->image_accepted, c->n_eff, c->rho,
+            c->norm_as1, c->norm_ats0, c->norm_h, c->norm_gz, c->alpha, c->trials, c->max_dv,
+            c->background_accepted, c->e_c, c->check_passed, c->e_d, c->accepted_total);
+    if (fflush(o->log) != 0) return mode2_fail("A-3 cannot write %s", o->log_temp);
+    printf("  A-3 cycle %d: E image %.6e -> %.6e (%s), step alpha %.4e max dV/V %.4e after %d trial(s) (%s),"
+           " E %.6e, check %s E %.6e, rho %.4e\n",
+           c->cycle, c->e_a0, c->e_a1, c->image_accepted ? "kept" : "not kept", c->alpha, c->max_dv,
+           c->trials, c->background_accepted ? "accepted" : "none", c->e_c,
+           !c->background_accepted ? "not run" : c->check_passed ? "passed" : "failed", c->e_d, c->rho);
+    fflush(stdout);
+    return 0;
+}
+
+static int a3_run(const struct denise_elastic_psv_migration_request *request,
+                  const struct denise_elastic_psv_lsrtm_options *lsrtm,
+                  const float *lambda, const float *mu, const float *rho, size_t cells,
+                  const char *prefix) {
+    extern int NX, NY, RFWI_ITER, RFWI_PARAM, RFWI_CGLS, LSRTM_ITER, RTM_DATA_RESIDUAL;
+    extern int LSRTM_PRECOND, RTM_TOPMUTE;
+    extern float RFWI_SMOOTH, RFWI_STEP, DH, DT, LSRTM_PRECOND_EPS;
+    extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR;
+    extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
+    static const char *const stops[] = { "-", "cycle count reached", "no admissible step after 5 trials",
+                                         "two failed image checks in a row" };
+    struct denise_elastic_psv_rfwi_options options;
+    struct denise_elastic_psv_rfwi_result res;
+    struct a3_outputs o;
+    char from[1024], to[1024];
+    int f, status;
+
+    memset(&o, 0, sizeof(o));
+    memset(&res, 0, sizeof(res));
+    o.prefix = prefix; o.cells = cells; o.cycles_planned = RFWI_ITER;
+    if (make_path(o.log_temp, sizeof(o.log_temp), "%s.rfwi_cycles.txt.tmp", prefix, 0) != 0
+        || make_path(o.log_final, sizeof(o.log_final), "%s.rfwi_cycles.txt", prefix, 0) != 0
+        || make_path(o.log_failed, sizeof(o.log_failed), "%s.rfwi_cycles.failed.txt", prefix, 0) != 0
+        || a3_remove_all(&o) != 0)
+        return -1;
+    o.log = fopen(o.log_temp, "w");
+    if (!o.log) return mode2_fail("A-3 cannot create %s: %s", o.log_temp, strerror(errno));
+    fprintf(o.log, "# A-3 RFWI v1 (form B, alternating), docs/abb_a3_rfwi.md\n");
+    fprintf(o.log, "# program revision %s\n", denise_revision());
+    fprintf(o.log, "# RFWI_ITER %d RFWI_SMOOTH %.9g RFWI_PARAM %d RFWI_STEP %.9g RFWI_CGLS %d\n",
+            RFWI_ITER, (double)RFWI_SMOOTH, RFWI_PARAM, (double)RFWI_STEP, RFWI_CGLS);
+    fprintf(o.log, "# LSRTM_ITER %d RTM_DATA_RESIDUAL %d LSRTM_PRECOND %d LSRTM_PRECOND_EPS %.9g\n",
+            LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND, (double)LSRTM_PRECOND_EPS);
+    fprintf(o.log, "# LSRTM_RECTAPER_RADIUS %.9g LSRTM_RECTAPER_FLOOR %.9g\n",
+            (double)LSRTM_RECTAPER_RADIUS, (double)LSRTM_RECTAPER_FLOOR);
+    fprintf(o.log, "# RTM_TOPMUTE %d THRESHOLD %.9g SHIFT %.9g TAPER %.9g\n", RTM_TOPMUTE,
+            (double)RTM_TOPMUTE_THRESHOLD, (double)RTM_TOPMUTE_SHIFT, (double)RTM_TOPMUTE_TAPER);
+    fprintf(o.log, "# cycle E_a0 E_a1 image_accepted n_eff rho |as1| |ats0| |h| |g_z| alpha trials max_dV/V"
+                   " background_accepted E_c check_passed E_d accepted_total\n");
+    fflush(o.log);
+
+    memset(&options, 0, sizeof(options));
+    options.lsrtm = *lsrtm;
+    options.cycles = RFWI_ITER;
+    options.sigma = (double)RFWI_SMOOTH;
+    options.mode = RFWI_PARAM;
+    options.step = (double)RFWI_STEP;
+    options.cgls_steps = RFWI_CGLS;
+    options.nx = NX; options.ny = NY;
+    options.dh = (double)DH; options.dt = (double)DT;
+    options.lambda0 = lambda; options.mu0 = mu; options.rho = rho;
+    printf("\nA-3 RFWI: %d cycle(s), sigma %.9g m, mode %d, first step %.9g, %d CGLS step(s) per cycle\n",
+           RFWI_ITER, (double)RFWI_SMOOTH, RFWI_PARAM, (double)RFWI_STEP, RFWI_CGLS);
+    fflush(stdout);
+    status = denise_elastic_psv_rfwi_serial(request, &options, a3_cycle, &o, &res);
+    if (status == 0 && res.cycles_done < 1) status = mode2_fail("A-3 completed no cycle");
+    else if (status != 0) mode2_fail("A-3 RFWI failed after %d cycle(s): %s", res.cycles_done,
+                                     denise_elastic_psv_rfwi_last_error());
+    fprintf(o.log, "# E_initial %.17g s0_norm %.17g cycles_done %d stop %d (%s)%s\n",
+            res.e_initial, res.s0_norm, res.cycles_done, res.stop_reason,
+            stops[res.stop_reason >= 1 && res.stop_reason <= 3 ? res.stop_reason : 0],
+            status ? " FAILED" : "");
+    if (fclose(o.log) != 0 && status == 0) status = mode2_fail("A-3 close failed for %s", o.log_temp);
+    if (status != 0) {
+        for (f = 0; f < A3_FINALS; ++f)
+            if (a3_path(from, sizeof(from), prefix, a3_final_names[f], 1, 0) == 0) remove(from);
+        rename(o.log_temp, o.log_failed);
+        return -1;
+    }
+    for (f = 0; f < A3_FINALS; ++f) {
+        if (a3_path(from, sizeof(from), prefix, a3_final_names[f], 1, 0) != 0
+            || a3_path(to, sizeof(to), prefix, a3_final_names[f], 0, 0) != 0) return -1;
+        if (rename(from, to) != 0) return mode2_fail("A-3 cannot publish %s: %s", to, strerror(errno));
+    }
+    if (rename(o.log_temp, o.log_final) != 0)
+        return mode2_fail("A-3 cannot publish %s: %s", o.log_final, strerror(errno));
+    printf("\nM9 elastic P/SV MODE=2 with A-3 RFWI complete: %d cycle(s), stop: %s\n"
+           "  E initial %.9e; cycle log %s\n",
+           res.cycles_done, stops[res.stop_reason >= 1 && res.stop_reason <= 3 ? res.stop_reason : 0],
+           res.e_initial, o.log_final);
+    return 0;
+}
+
 static void free_inputs(struct mode2_source *sources, int shot_count,
                         struct denise_elastic_psv_migration_shot *shots,
                         float *lambda, float *mu, float *rho,
@@ -795,6 +992,7 @@ int denise_elastic_psv_migration_mode2(void) {
     struct a2_outputs a2;
     struct denise_elastic_psv_lsrtm_result lres;
     int a2_on = a2_enabled();
+    int a3_on = a3_enabled();
     double *taper = NULL;
 
     mode2_error[0] = '\0';
@@ -804,6 +1002,15 @@ int denise_elastic_psv_migration_mode2(void) {
     memset(&a2, 0, sizeof(a2));
     memset(&lres, 0, sizeof(lres));
     lambda_final[0] = mu_final[0] = lambda_temp[0] = mu_temp[0] = '\0';
+
+    if (a3_on) {
+        /* Every rank reads the same records and stops here before any I/O. */
+#ifdef DENISE_ENABLE_CUDA_M9_MODE2
+        return mode2_fail("A-3 RFWI (records 164-168) v1 runs on the CPU only, not in the CUDA build");
+#endif
+        if (NP != 1 || NPROCX != 1 || NPROCY != 1)
+            return mode2_fail("A-3 RFWI (records 164-168) v1 is serial: one MPI rank, NPROCX=NPROCY=1");
+    }
 
 #ifdef DENISE_ENABLE_CUDA_M9_MODE2
     if (NP != 1 || NPROCX != 1 || NPROCY != 1)
@@ -831,7 +1038,10 @@ int denise_elastic_psv_migration_mode2(void) {
         if (a1_validate() != 0 || a1_plan(&a1, MIGRATION_IMAGE_PREFIX) != 0) return -1;
         a1_remove(&a1);
     }
-    if (a2_on) {
+    if (a3_on) {
+        /* A-3 publishes its own rfwi_* files instead of the A-2 lsrtm_* set. */
+        if (a2_validate(DH) != 0 || a3_validate() != 0) return -1;
+    } else if (a2_on) {
         if (a2_validate(DH) != 0 || a2_plan(&a2, MIGRATION_IMAGE_PREFIX) != 0) return -1;
         a2_remove(&a2);
     }
@@ -965,6 +1175,12 @@ shot_failure:
             }
         }
         a2_options(&options, mu, taper);
+        if (a3_on) {
+            status = a3_run(&request, &options, lambda, mu, rho, cells, MIGRATION_IMAGE_PREFIX);
+            free(taper);
+            free_inputs(sources, NSHOTS, shots, lambda, mu, rho, receiver_i, receiver_j);
+            return status;
+        }
 #ifdef DENISE_ENABLE_CUDA_M9_MODE2
         status = denise_cuda_m9_lsrtm(&request, &options, &lres);
 #else

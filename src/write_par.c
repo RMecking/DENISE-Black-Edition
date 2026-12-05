@@ -61,6 +61,8 @@ void write_par(FILE *fp){
 	extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
 	extern int RTM_TOPMUTE;
 	extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
+	extern int RFWI_ITER, RFWI_PARAM, RFWI_CGLS;
+	extern float RFWI_SMOOTH, RFWI_STEP;
 	
 	
 	/* definition of local variables */
@@ -96,6 +98,10 @@ void write_par(FILE *fp){
 		if (RTM_TOPMUTE||RTM_TOPMUTE_THRESHOLD!=0.0f||RTM_TOPMUTE_SHIFT!=0.0f||RTM_TOPMUTE_TAPER!=0.0f) {
 			fprintf(fp," A-2 top mute (records 160-163): RTM_TOPMUTE=%d THRESHOLD=%g SHIFT=%g TAPER=%g\n\n",
 				RTM_TOPMUTE,(double)RTM_TOPMUTE_THRESHOLD,(double)RTM_TOPMUTE_SHIFT,(double)RTM_TOPMUTE_TAPER);
+		}
+		if (RFWI_ITER||RFWI_SMOOTH!=0.0f||RFWI_PARAM||RFWI_STEP!=0.0f||RFWI_CGLS) {
+			fprintf(fp," A-3 RFWI (records 164-168): RFWI_ITER=%d RFWI_SMOOTH=%g RFWI_PARAM=%d RFWI_STEP=%g RFWI_CGLS=%d\n\n",
+				RFWI_ITER,(double)RFWI_SMOOTH,RFWI_PARAM,(double)RFWI_STEP,RFWI_CGLS);
 		}
 	}
 	fprintf(fp," ----------------------- Discretization  ---------------------\n");
