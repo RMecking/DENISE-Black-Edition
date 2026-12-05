@@ -134,6 +134,33 @@ int denise_elastic_psv_born_apply_jt(
     double *image_lambda_raw,
     double *image_mu_raw);
 
+/*
+ * A-3 background gradient at a fixed image (docs/abb_a3_rfwi.md); interior
+ * FD4 only (FREE_SURF and FD8 are rejected). apply_j_retain returns the same
+ * Born data as apply_j and keeps the scattered-field strains and the image.
+ * background_gradient then takes residual = W^T W (J b - d_R) and writes
+ * dE/dm = as1 + ats0 + h (h only in mu) for E = 1/2 ||W (J(m) b - d_R)||^2;
+ * jt = J^T residual is returned separately (diagnostic, not a gradient term).
+ * Every output holds cells doubles and is overwritten; fluid mu entries are 0.
+ */
+struct denise_elastic_psv_born_gradient_terms {
+    double *as1_lambda, *as1_mu;
+    double *ats0_lambda, *ats0_mu;
+    double *h_mu;
+    double *jt_lambda, *jt_mu;
+};
+
+int denise_elastic_psv_born_apply_j_retain(
+    struct denise_elastic_psv_born *context,
+    const float *delta_lambda,
+    const float *delta_mu,
+    float *born_data);
+
+int denise_elastic_psv_born_background_gradient(
+    struct denise_elastic_psv_born *context,
+    const float *residual,
+    const struct denise_elastic_psv_born_gradient_terms *terms);
+
 /* Production nonlinear map used by the dense finite-difference gate. */
 int denise_elastic_psv_born_nonlinear(
     struct denise_elastic_psv_born *context,

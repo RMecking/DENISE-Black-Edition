@@ -12,6 +12,23 @@ viscoelastic finite-differnce modelling with fdveps */
 #include "fd.h"
 #include <ctype.h>
 
+/* A-3 records 164-168: check one scan of "%s =<number>".  The values are
+ * read exactly as before; only a present record without a number is
+ * rejected.  The record counts as absent (nothing was assigned, the
+ * default 0 stays) in two cases: EOF, i.e. only white space follows the
+ * last line (the read loop counts the final newline as a record), and one
+ * assignment with a token that starts with '#' or '=', i.e. a comment
+ * line or a line without a name that the loop counted as a record (a
+ * blank line or indentation before it).
+ * With two assignments the value is taken as read, as for every other
+ * record, also when the token starts with '#' or '='. */
+static void a3_record_check(int nread, const char *token, const char *record){
+   char msg[STRING_SIZE];
+   if ((nread==2) || (nread==EOF) || ((nread==1) && ((token[0]=='#') || (token[0]=='=')))) return;
+   sprintf(msg," A-3 record %s is not a number (check the value). ",record);
+   err(msg);
+}
+
 void read_par(FILE *fp_in){
 
 /* declaration of extern variables */
@@ -107,13 +124,15 @@ extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
 extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
 extern int RTM_TOPMUTE;
 extern float RTM_TOPMUTE_THRESHOLD, RTM_TOPMUTE_SHIFT, RTM_TOPMUTE_TAPER;
+extern int RFWI_ITER, RFWI_PARAM, RFWI_CGLS;
+extern float RFWI_SMOOTH, RFWI_STEP;
 extern int FREE_SURF_EXACT;
 extern int DATA_WEIGHT;
 extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
 
 /* definition of local variables */
 char s[120];
-int  c=0, lineno=0, l, next;
+int  c=0, lineno=0, l, nread, next;
 
    while ((c=getc(fp_in)) != EOF){
       /* PSV-P-3b: after record 170, white space after a newline is skipped;
@@ -640,7 +659,28 @@ int  c=0, lineno=0, l, next;
 	 case 163 :
 	   fscanf(fp_in,"%s =%f",s,&RTM_TOPMUTE_TAPER);
 	    break;
-	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 164-169 are
+	 /* A-3 RFWI: optional, read in order; 0 if absent (see a3_record_check). */
+	 case 164 :
+	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_ITER);
+	   a3_record_check(nread,s,"164 RFWI_ITER");
+	    break;
+	 case 165 :
+	   nread=fscanf(fp_in,"%s =%f",s,&RFWI_SMOOTH);
+	   a3_record_check(nread,s,"165 RFWI_SMOOTH");
+	    break;
+	 case 166 :
+	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_PARAM);
+	   a3_record_check(nread,s,"166 RFWI_PARAM");
+	    break;
+	 case 167 :
+	   nread=fscanf(fp_in,"%s =%f",s,&RFWI_STEP);
+	   a3_record_check(nread,s,"167 RFWI_STEP");
+	    break;
+	 case 168 :
+	   nread=fscanf(fp_in,"%s =%i",s,&RFWI_CGLS);
+	   a3_record_check(nread,s,"168 RFWI_CGLS");
+	    break;
+	 /* PSV-P-3: optional, 0 if absent.  Records 146-149 and 169 are
 	  * skipped here (default branch), so a file needs lines up to 169. */
 	 case 170 :
 	   fscanf(fp_in,"%s =%i",s,&FREE_SURF_EXACT);
