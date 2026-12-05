@@ -1,6 +1,6 @@
 # DENISE Black Edition — Integrations-Roadmap
 
-**Stand:** 2026-12-05 · **Basis:** `modernization@4e0eb79` · **Status:** aus dem
+**Stand:** 2026-12-05 · **Basis:** `modernization@8c022c3` · **Status:** aus dem
 Projekt-Audit vom 21.11.2026; die Owner-Entscheidungen E-1 bis E-17 sind vom
 21. bis 23.11.2026 getroffen (Abschnitt 9). Veröffentlicht mit PR #114; nach einem
 externen Architektur-Audit vom selben Tag präzisiert (Abschnitt 10).
