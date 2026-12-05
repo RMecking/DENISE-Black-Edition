@@ -44,20 +44,14 @@ Phi_s(m) = min_v 1/2 sum_{c = vx, vy} sum_i sum_k ( W_i(k) ( (g^c_i * v)(k) - (B
 - v is the signal **before** the stage filter.  The forward source is B v.
 - g^c_i is the receiver trace of the impulse forward with source
   B e_first, with the free surface if it is on.  The discrete forward is
-  linear and time-invariant from sample `first` on, and so is B except
-  at sample 1 (see the high-pass limit below); then g * v equals the
-  forward of B v on samples 1..NT-1 (binary32 rounding).  Sample 1 has
-  weight 0 in W, and sample NT under `TIME_FILT`=1 as well.
-- **High-pass limit (forces).**  With a high-pass in the stage filter
-  (`FC_low` > 0) the legacy filter (`seife_hpb`) subtracts the first
-  sample from the whole trace before filtering, so B is not shift-invariant
-  at sample 1: B e_1 is not a shifted copy of B e_j.  For the forces
-  (support from sample 1) g * v then equals the forward of B v only
-  approximately; the error is of order v(1) tan(pi FC DT)^ORDER.  In the
-  review probe (20 Hz low-pass, 5 Hz high-pass, DT 0.4 ms) the runtime
-  check stayed at 6e-8 to 4e-7; it can grow with FC DT.  The explosion is
-  not affected (v(1) = 0, and B e_2 starts with 0).  The runtime check
-  warns above 1e-3 of Phi_s (see the log).
+  linear and time-invariant from sample `first` on, and so is the stage
+  filter B from sample 1 on, low-pass and band-pass alike: the legacy
+  filter runs on a buffer whose element before sample 1 is always 0, so
+  the high-pass step that subtracts the first buffer value
+  (`seife_first`) subtracts 0, and B e_1 is an exact shifted copy of
+  B e_j.  Hence g * v equals the forward of B v on samples 1..NT-1
+  (binary32 rounding).  Sample 1 has weight 0 in W, and sample NT under
+  `TIME_FILT`=1 as well.
 - `INV_STF` = 1: Phi_s as written (variable projection).  `INV_STF` = 3:
   v is the minimiser at the first evaluation of the stage; Phi_s keeps
   every trace and the weights W of the objective (the offset restriction
@@ -245,8 +239,6 @@ wrong fixed signal, C estimated; criteria L1-L4 fixed in the proposal of
 
 - `INV_STF` = 3 with `OFFSETC_STF` is not qualified for land data.
 - Unfiltered explosion stages need a small `EPS_STF` (finding above).
-- Forces in stages with a high-pass: the convolution model is approximate
-  at sample 1 (high-pass limit above).
 - The runtime check only warns; it does not stop the run.
 - One signal per shot for both components; source types 1-4 only, on CUDA
   type 1 only.
