@@ -25,7 +25,8 @@ static int validate_cuda_envelope(int nsrc_local,int ntr,int mode) {
     int common=L==1&&FDORDER==4&&NPROCX==1&&NPROCY==1&&
         BOUNDARY==0&&(FREE_SURF==0||visco_psv_exact_free_surface())&&
         nsrc_local==1&&QUELLTYP==1&&
-        SEISMO==1&&NDT==1&&SNAP==0&&INV_STF==0&&ntr>0;
+        SEISMO==1&&NDT==1&&SNAP==0&&
+        (INV_STF==0||visco_psv_exact_stf_active())&&ntr>0;
     int forward_only=MODE==0&&mode==0;
     int exact_fwi=MODE==1&&(mode==0||mode==2)&&
         visco_psv_exact_supported()&&INVMAT1==1&&
@@ -206,7 +207,9 @@ int denise_cuda_psv_dispatch(
     config.nt=NT; config.ntr=ntr; config.global_mode=0;
     config.source_count=nsrc_local; config.source_type=QUELLTYP;
     config.seismo=SEISMO; config.ndt=NDT; config.snapshots=SNAP;
-    config.inv_stf=INV_STF;
+    /* PSV-P-3c: an estimated signal is estimated on the host and handed
+     * over ready, like a known signal. */
+    config.inv_stf=visco_psv_exact_stf_active()?0:INV_STF;
     bind_core_host(&host.core,wave,pml,material);
     host.source_positions=acquisition->srcpos_loc;
     host.source_signals=acquisition->signals;
