@@ -22,6 +22,10 @@ double obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct 
 
         /* local variables */
 	double L2sum, L2_tmp, exact_total_objective = 0.0;
+        /* PSV-P-3c: with an estimated source signal Phi_s follows from the
+         * impulse forward and the estimate; no forward with B v is needed. */
+        int exact_stf = visco_psv_exact_supported() && visco_psv_exact_stf_active();
+        double stf_total = 0.0;
         int exact_multishot = visco_psv_exact_supported() && nsrc > 1;
         MPI_Comm collective_comm = visco_psv_exact_supported()
                                    ? SHOT_COMM : MPI_COMM_WORLD;
@@ -55,7 +59,7 @@ double obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct 
 		for (ishot = NSHOT1; ishot <= NSHOT2; ishot += 1){
 
 		/* New exact operators use all shots; unfiltered one-shot retains BASE selection. */
-		if ((visco_psv_exact_supported() && (TIME_FILT || nsrc > 1 || visco_psv_exact_data_selection_active())) ||
+		if ((visco_psv_exact_supported() && (TIME_FILT || nsrc > 1 || visco_psv_exact_data_selection_active() || exact_stf)) ||
                     ((ishot >= TESTSHOT_START) && (ishot <= TESTSHOT_END) &&
                      ((ishot - TESTSHOT_START) % TESTSHOT_INCR == 0))){
 
@@ -106,6 +110,11 @@ double obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct 
 
 		MPI_Barrier(SHOT_COMM);
 
+		if (exact_stf){
+		   stf_total += visco_psv_exact_stf_prepare_shot(wavePSV,wavePSV_PML,matPSV,fwiPSV,mpiPSV,seisPSV,seisPSVfwi,acq,hc,ishot,nshots,nsrc_loc,ns,ntr,ntr_glob,nsrc_glob,Ws,Wr,hin,DTINV_help,iter,req_send,req_rec);
+		   goto exact_stf_shot_done;
+		}
+
 		/*==================================================================================
 		           Starting simulation (forward model)
 		==================================================================================*/
@@ -146,6 +155,8 @@ double obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct 
             MPI_Allreduce(&local,&global,1,MPI_DOUBLE,MPI_SUM,SHOT_COMM);
             exact_total_objective += global;
         }
+
+        exact_stf_shot_done:
 
 	   if(READREC==2){
 
@@ -244,6 +255,7 @@ double obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct 
 	} /* end of IF reducing misfit function evaluation to test shots */
 	} /* end of loop over shots */
 
+        if(exact_stf) return stf_total;
         if(exact_multishot) return exact_total_objective;
 
 	/* calculate L2 norm of all CPUs*/

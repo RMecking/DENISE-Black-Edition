@@ -684,6 +684,20 @@ void visco_psv_exact_selected_residual(struct seisPSV *seis,
         int ntr, int nsrc_glob, float **srcpos, int ishot, int ns, int iter,
         int swstestshot);
 void visco_psv_exact_data_selection_check(void);
+void visco_psv_exact_selection_operator(struct seisPSVfwi *fwi, int **recpos,
+        int ntr_glob, int nsrc_glob, float **srcpos, int ishot, int ns,
+        int iter, float *bd, double *w);
+/* PSV-P-3c source estimation (src/PSV/visco_psv_exact_stf.c). */
+int visco_psv_exact_stf_active(void);
+void visco_psv_exact_stf_stage_begin(int stage, int nshots, float **srcpos);
+double visco_psv_exact_stf_prepare_shot(struct wavePSV *wave, struct wavePSV_PML *pml,
+        struct matPSV *mat, struct fwiPSV *fwi, struct mpiPSV *mpi,
+        struct seisPSV *seis, struct seisPSVfwi *seisfwi, struct acq *acq,
+        float *hc, int ishot, int nshots, int nsrc_loc, int ns, int ntr,
+        int ntr_glob, int nsrc_glob, float **Ws, float **Wr, int hin,
+        int *DTINV_help, int iter, MPI_Request *req_send, MPI_Request *req_rec);
+void visco_psv_exact_stf_check_forward(int ishot, double d_forward);
+void visco_psv_exact_stf_write(const char *prefix, int stage, int iteration);
 void visco_psv_exact_data_selection_stage(int stage, int **recpos, int ntr_glob,
                                           float **srcpos, int nsrc_glob, int readrec);
 void visco_psv_surface_log(int exact);

@@ -131,20 +131,26 @@ static void read_component(struct seisPSVfwi *fwi, int ishot, int ntr_glob,
     if (TIME_FILT) apply_tdfilt(fwi->sectionread, ntr_glob, ns, ORDER, FC, FC_START);
 }
 
-/* Adds sum_k (w_T m_k d)^2 of every kept global trace and copies the local
- * traces into data. */
-static void absorb_component(struct seisPSVfwi *fwi, float **data, int ntr,
-                             int ntr_glob, int ns, int **recpos_loc,
+/* Adds sum_k (w_T m_k d)^2 of every kept global trace (G1 norms). */
+static void accumulate_norm2(float **read, int ntr_glob, int ns,
                              const int *kept, const double *picks, double *norm2) {
     int i, k;
     if (DATA_WEIGHT == 1 && norm2 != NULL)
         for (i = 1; i <= ntr_glob; i++) {
             if (!kept[i]) continue;
             for (k = 1; k <= ns; k++) {
-                double v = sample_weight(k, ns, picks[i]) * (double)fwi->sectionread[i][k];
+                double v = sample_weight(k, ns, picks[i]) * (double)read[i][k];
                 norm2[i] += v * v;
             }
         }
+}
+
+/* Adds the G1 norms and copies the local traces into data. */
+static void absorb_component(struct seisPSVfwi *fwi, float **data, int ntr,
+                             int ntr_glob, int ns, int **recpos_loc,
+                             const int *kept, const double *picks, double *norm2) {
+    int i, k;
+    accumulate_norm2(fwi->sectionread, ntr_glob, ns, kept, picks, norm2);
     for (i = 1; i <= ntr; i++)
         for (k = 1; k <= ns; k++)
             data[i][k] = fwi->sectionread[recpos_loc[3][i]][k];
@@ -203,15 +209,17 @@ static void selection_cache_clear(void) {
     selection_cache_nsrc = 0;
 }
 
-void visco_psv_exact_selected_residual(struct seisPSV *seis,
-        struct seisPSVfwi *fwi, int **recpos, int **recpos_loc, int ntr_glob,
-        int ntr, int nsrc_glob, float **srcpos, int ishot, int ns, int iter,
-        int swstestshot) {
+/* Cache entry of a shot.  On the first call of the shot in the stage the
+ * masks, picks and the G2 (or unit) trace weights are computed, *fill is set
+ * and *norm2 holds zeroed G1 norms that the caller accumulates from the
+ * observed data and passes to finish_trace_weights. */
+static struct selection_entry *shot_entry(int **recpos, int ntr_glob,
+        int nsrc_glob, float **srcpos, int ishot, int *fill, double **norm2,
+        int *nkept) {
     struct selection_entry *e;
-    double *norm2 = NULL;
-    int i, nkept = 0, fill;
-    double nmax = 0.0;
-
+    int i;
+    *norm2 = NULL;
+    *nkept = 0;
     if (selection_cache == NULL) {
         selection_cache = calloc((size_t)nsrc_glob, sizeof(*selection_cache));
         if (selection_cache == NULL) err(" Exact visco PSV FWI: out of memory (data selection). ");
@@ -220,17 +228,17 @@ void visco_psv_exact_selected_residual(struct seisPSV *seis,
     if (ishot < 1 || ishot > selection_cache_nsrc)
         err(" Exact visco PSV FWI: shot outside the data-selection cache. ");
     e = &selection_cache[ishot - 1];
-    fill = (e->ntr_glob == 0);
-    if (!fill && e->ntr_glob != ntr_glob)
+    *fill = (e->ntr_glob == 0);
+    if (!*fill && e->ntr_glob != ntr_glob)
         err(" Exact visco PSV FWI: receiver count of a shot changed within a stage. ");
 
-    if (fill) {
+    if (*fill) {
         int *kill = NULL;
         e->ntr_glob = ntr_glob;
         e->kept = ivector(1, ntr_glob);
         e->picks = dvector(1, ntr_glob);
         e->trace_weight = dvector(1, ntr_glob);
-        norm2 = dvector(1, ntr_glob);
+        *norm2 = dvector(1, ntr_glob);
         if (TRKILL) {
             kill = ivector(1, ntr_glob);
             read_kill_row(ishot, nsrc_glob, ntr_glob, kill);
@@ -240,8 +248,8 @@ void visco_psv_exact_selected_residual(struct seisPSV *seis,
         for (i = 1; i <= ntr_glob; i++) {
             float offset = trace_offset(recpos, i, srcpos, ishot);
             e->kept[i] = !(OFFSET_MUTE && offset_muted(offset)) && !(TRKILL && kill[i] == 1);
-            nkept += e->kept[i];
-            norm2[i] = 0.0;
+            *nkept += e->kept[i];
+            (*norm2)[i] = 0.0;
             e->trace_weight[i] = 0.0;
             if (e->kept[i] && DATA_WEIGHT == 2) {
                 double x = fmax((double)offset, (double)DATA_WEIGHT_REF);
@@ -252,6 +260,35 @@ void visco_psv_exact_selected_residual(struct seisPSV *seis,
     }
     /* A shot without kept traces contributes nothing (the stage check
      * rejects a stage without any kept trace). */
+    return e;
+}
+
+/* G1 trace weights from the accumulated norms; frees norm2. */
+static void finish_trace_weights(struct selection_entry *e, int fill,
+                                 double *norm2, int nkept) {
+    int i;
+    double nmax = 0.0;
+    if (fill && DATA_WEIGHT == 1 && nkept > 0) {
+        for (i = 1; i <= e->ntr_glob; i++)
+            if (e->kept[i]) nmax = fmax(nmax, sqrt(norm2[i]));
+        if (!(nmax > 0.0))
+            err(" Exact visco PSV FWI: DATA_WEIGHT=1 finds no selected observed energy in a shot. ");
+        for (i = 1; i <= e->ntr_glob; i++)
+            if (e->kept[i])
+                e->trace_weight[i] = 1.0 / fmax(sqrt(norm2[i]), (double)DATA_WEIGHT_EPS * nmax);
+    }
+    if (norm2) free_dvector(norm2, 1, e->ntr_glob);
+}
+
+void visco_psv_exact_selected_residual(struct seisPSV *seis,
+        struct seisPSVfwi *fwi, int **recpos, int **recpos_loc, int ntr_glob,
+        int ntr, int nsrc_glob, float **srcpos, int ishot, int ns, int iter,
+        int swstestshot) {
+    struct selection_entry *e;
+    double *norm2 = NULL;
+    int nkept = 0, fill;
+
+    e = shot_entry(recpos, ntr_glob, nsrc_glob, srcpos, ishot, &fill, &norm2, &nkept);
 
     read_component(fwi, ishot, ntr_glob, ns, 1, iter);
     absorb_component(fwi, fwi->sectionvxdata, ntr, ntr_glob, ns, recpos_loc,
@@ -260,16 +297,7 @@ void visco_psv_exact_selected_residual(struct seisPSV *seis,
     absorb_component(fwi, fwi->sectionvydata, ntr, ntr_glob, ns, recpos_loc,
                      e->kept, e->picks, fill ? norm2 : NULL);
 
-    if (fill && DATA_WEIGHT == 1 && nkept > 0) {
-        for (i = 1; i <= ntr_glob; i++)
-            if (e->kept[i]) nmax = fmax(nmax, sqrt(norm2[i]));
-        if (!(nmax > 0.0))
-            err(" Exact visco PSV FWI: DATA_WEIGHT=1 finds no selected observed energy in a shot. ");
-        for (i = 1; i <= ntr_glob; i++)
-            if (e->kept[i])
-                e->trace_weight[i] = 1.0 / fmax(sqrt(norm2[i]), (double)DATA_WEIGHT_EPS * nmax);
-    }
-    if (norm2) free_dvector(norm2, 1, ntr_glob);
+    finish_trace_weights(e, fill, norm2, nkept);
 
     /* The legacy calc_energy is not called: the PSV path never reads
      * seisPSVfwi.energy, and with TRKILL calc_energy leaks memory. */
@@ -281,6 +309,37 @@ void visco_psv_exact_selected_residual(struct seisPSV *seis,
     fwi->L2 = weighted_residual(fwi->sectionvydata, seis->sectionvy, fwi->sectionvydiff,
                                 ntr, ns, recpos_loc, e->trace_weight, e->picks,
                                 swstestshot, fwi->L2);
+}
+
+/* PSV-P-3c: data operator of one shot for the source estimation, on the
+ * calling rank only.  bd receives B d of all global traces, vx block first
+ * (trace i, sample k at [(c*ntr_glob + i-1)*ns + k-1], c = 0 vx, 1 vy), w the
+ * weight W(trace, k) of the objective at the same position (identical for
+ * both components).  The cache entry is filled as by the residual, from the
+ * same observed data, so the weights are the weights of Phi. */
+void visco_psv_exact_selection_operator(struct seisPSVfwi *fwi, int **recpos,
+        int ntr_glob, int nsrc_glob, float **srcpos, int ishot, int ns,
+        int iter, float *bd, double *w) {
+    struct selection_entry *e;
+    double *norm2 = NULL;
+    int nkept = 0, fill, c, i, k;
+
+    e = shot_entry(recpos, ntr_glob, nsrc_glob, srcpos, ishot, &fill, &norm2, &nkept);
+    for (c = 0; c < 2; c++) {
+        read_component(fwi, ishot, ntr_glob, ns, c + 1, iter);
+        accumulate_norm2(fwi->sectionread, ntr_glob, ns, e->kept, e->picks,
+                         fill ? norm2 : NULL);
+        for (i = 1; i <= ntr_glob; i++)
+            for (k = 1; k <= ns; k++)
+                bd[((size_t)c * ntr_glob + (i - 1)) * ns + (k - 1)] = fwi->sectionread[i][k];
+    }
+    finish_trace_weights(e, fill, norm2, nkept);
+    for (i = 1; i <= ntr_glob; i++)
+        for (k = 1; k <= ns; k++) {
+            double x = e->trace_weight[i] * sample_weight(k, ns, e->picks[i]);
+            w[(size_t)(i - 1) * ns + (k - 1)] = x;
+            w[((size_t)ntr_glob + (i - 1)) * ns + (k - 1)] = x;
+        }
 }
 
 /* Stage start: discards the weights of the previous stage, counts the kept

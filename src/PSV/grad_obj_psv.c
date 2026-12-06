@@ -64,7 +64,8 @@ double grad_obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, st
 	int i, j, nshots, ishot, nt, lsnap, itestshot, swstestshot;
 	int exact_visco_path=visco_psv_exact_enabled();
 	float tmp_dg;
-	double L2sum, L2_tmp, exact_total_objective = 0.0;
+	double L2sum, L2_tmp, exact_total_objective = 0.0, stf_phi = 0.0;
+	int exact_stf = exact_visco_path && visco_psv_exact_stf_active();
 	char source_signal_file[STRING_SIZE];
 	struct visco_psv_exact_fwi_request exact_request;
 
@@ -172,7 +173,8 @@ double grad_obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, st
 		        Estimate source time function by Wiener deconvolution
 	        ==================================================================================*/
 
-		if ((INV_STF) && (iter == 1))
+		/* PSV-P-3c: the exact path estimates its own signal (below). */
+		if ((INV_STF) && (iter == 1) && !exact_visco_path)
 		{
 			stf_psv(wavePSV, wavePSV_PML, matPSV, fwiPSV, mpiPSV, seisPSV, seisPSVfwi, acq, hc, ishot, nshots, nsrc_loc, nsrc, ns, ntr, ntr_glob, iter, Ws, Wr, hin, DTINV_help, req_send, req_rec);
 		}
@@ -181,6 +183,13 @@ double grad_obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, st
 		           Starting simulation (forward model)
 	        ==================================================================================*/
 
+		if (exact_stf)
+		{
+			/* PSV-P-3c: impulse forward, estimation, source B v and Phi_s */
+			stf_phi = visco_psv_exact_stf_prepare_shot(wavePSV, wavePSV_PML, matPSV, fwiPSV, mpiPSV, seisPSV, seisPSVfwi, acq, hc, ishot, nshots, nsrc_loc, ns, ntr, ntr_glob, nsrc_glob, Ws, Wr, hin, DTINV_help, iter, req_send, req_rec);
+		}
+		else
+		{
 		/* calculate wavelet for each source point */
 		(*acq).signals = NULL;
 		(*acq).signals = wavelet((*acq).srcpos_loc, nsrc_loc, ishot);
@@ -201,6 +210,7 @@ double grad_obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, st
 
 			/* time domain filtering of the source signal */
 			apply_tdfilt((*acq).signals, nsrc_loc, ns, ORDER, FC, FC_START);
+		}
 		}
 
 		/* output source signal e.g. for cross-correlation of comparison with analytical solutions */
@@ -229,7 +239,7 @@ double grad_obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, st
 		 * legacy modulo. Unfiltered single-shot selection remains BASE-compatible;
 		 * with a P-3b data selection the single shot is always in J as well,
 		 * as in the line search (obj_psv), so J and the adjoint source agree. */
-		if (exact_visco_path && (TIME_FILT || nsrc > 1 || visco_psv_exact_data_selection_active())) {
+		if (exact_visco_path && (TIME_FILT || nsrc > 1 || visco_psv_exact_data_selection_active() || exact_stf)) {
 			swstestshot = 1;
 			(*seisPSVfwi).L2 = 0.0;
 		} else if ((ishot >= TESTSHOT_START) && (ishot <= TESTSHOT_END) &&
@@ -246,7 +256,15 @@ double grad_obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, st
 			double exact_objective_global = 0.0;
 			MPI_Allreduce(&exact_objective_local, &exact_objective_global, 1,
 			              MPI_DOUBLE, MPI_SUM, SHOT_COMM);
-			exact_total_objective += exact_objective_global;
+			if (exact_stf)
+			{
+				/* PSV-P-3c: Phi_s = D(v) + eps/2 |v|^2 from the estimator (as in
+				 * the line search); the forward D is the runtime check of s = g * v. */
+				visco_psv_exact_stf_check_forward(ishot, exact_objective_global);
+				exact_total_objective += stf_phi;
+			}
+			else
+				exact_total_objective += exact_objective_global;
 			memset(&exact_request, 0, sizeof(exact_request));
 			exact_request.wave = wavePSV;
 			exact_request.pml = wavePSV_PML;
