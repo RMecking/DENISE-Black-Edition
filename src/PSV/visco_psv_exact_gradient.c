@@ -100,7 +100,7 @@ static void allocate_records(int capacity) {
 int visco_psv_exact_supported(void) {
     int halo = FDORDER / 2 + 1;
     return MODE == 1 && L == 1 && INVMAT1 == 1 && GRAD_FORM == 2 &&
-           FDORDER == 4 && !BOUNDARY && FW > 0 &&
+           (FDORDER == 4 || FDORDER == 8) && !BOUNDARY && FW > 0 &&
            NDT == 1 && DTINV == 1 && LNORM == 2 && READMOD == 1 &&
            NSRC >= 1 && NCOLORS == 1 && (NSRC == 1 || RUN_MULTIPLE_SHOTS) &&
            NX >= halo && NY >= halo && NX >= FW && NY >= FW;
@@ -116,7 +116,7 @@ void visco_psv_exact_begin(void) {
     int k;
     if (!visco_psv_exact_enabled()) return;
     if (!visco_psv_exact_supported())
-        err(" Exact visco PSV raw gradient supports sequential-source NCOLORS=1 READMOD=1 L=1 FD4, INVMAT1=1, GRAD_FORM=2, NDT=DTINV=1, LNORM=2, CPML interior only, with local domains large enough for FD and CPML halos. ");
+        err(" Exact visco PSV raw gradient supports sequential-source NCOLORS=1 READMOD=1 L=1 FD4/FD8, INVMAT1=1, GRAD_FORM=2, NDT=DTINV=1, LNORM=2, CPML interior only, with local domains large enough for FD and CPML halos. ");
     /* The CUDA executable owns checkpoint/replay state in one persistent
      * device context.  Avoid allocating or arming the CPU implementation. */
     if (cuda_exact_fwi_selected()) return;
@@ -176,7 +176,10 @@ void visco_psv_exact_begin(void) {
     }
     if (NPROCX * NPROCY > 1) {
         size_t maximum = (size_t)(NX > NY ? NX : NY) + 1;
-        exact.communication_capacity = 5 * maximum;
+        /* halo transposes move 2*fdo-1 lines (FD4: 5, FD8: 9); the physical
+         * gradient reduction moves 5 fields */
+        size_t lines = (size_t)(2 * (FDORDER / 2 + 1) - 1);
+        exact.communication_capacity = (lines > 5 ? lines : 5) * maximum;
         exact.send_a = calloc(exact.communication_capacity, sizeof(double));
         exact.send_b = calloc(exact.communication_capacity, sizeof(double));
         exact.recv_a = calloc(exact.communication_capacity, sizeof(double));
@@ -734,7 +737,7 @@ static void reduce_physical_gradient_halos(double *physical[5]) {
  * exchange.  The stress mirrors are consumed by the velocity update of step
  * t+1, so their cotangents are folded at the start of reverse step t. */
 static void surface_reverse_stress_mirrors(double *asyy, double *asxy) {
-    int i;
+    int i, m;
     if (POS[2] != 0) return;
     for (i = 1; i <= NX; ++i) {
         asyy[cell(3,i)] -= asyy[cell(-1,i)];
@@ -743,6 +746,71 @@ static void surface_reverse_stress_mirrors(double *asyy, double *asxy) {
         asxy[cell(1,i)] -= asxy[cell(0,i)];
         asyy[cell(-1,i)] = asyy[cell(0,i)] = 0.0;
         asxy[cell(-1,i)] = asxy[cell(0,i)] = 0.0;
+        /* PSV-P-4: FD8 mirror rows m = 3, 4 */
+        for (m = 3; m <= FDORDER / 2; ++m) {
+            asyy[cell(1+m,i)] -= asyy[cell(1-m,i)];
+            asxy[cell(m,i)] -= asxy[cell(1-m,i)];
+            asyy[cell(1-m,i)] = asxy[cell(1-m,i)] = 0.0;
+        }
+    }
+}
+
+/* PSV-P-4 (c): FD8 velocity-ghost transpose.  Forward (top ranks):
+ *   vx[1-m] = vx[1+m] + 2m DH W           (m = 1..3),  W = sum_r w_r Qyx[1+r]
+ *   vy[1-m] = vy[m]   - (2m-1) DH ey / S  (m = 1..4),  S = sum_k (2k-1) hc_k
+ * The ghosts enter the y operands of the stress rows 1..4 (vyy, backward:
+ * vy[j-k] is ghost row 1-m for k = j+m-1) and 1..3 (vxy, forward:
+ * vx[j-k+1] is ghost row 1-m for k = j+m); no y-CPML acts there. */
+static void surface_reverse_ghosts_fd8(int t, const double *asxx,
+        const double *asyy, const double *asxy, const double *ar,
+        const double *ap, const double *aq, double *avx, double *avy,
+        double *native[NNATIVE], struct matPSV *mat, const float *hc,
+        double b, double c, double dt2, double *exx, double *eyx,
+        double *aq_extra) {
+    int i, rr, m, jj;
+    double s = 1.0 / DH, S = (double)visco_psv_exact_surface_sum(hc);
+    if (POS[2] != 0) return;
+    for (i = 1; i <= NX; ++i) {
+        double ay[5], xy[4], gx, gy, wb = 0.0, eyb = 0.0, ex, ey, fp, gp, nn;
+        for (jj = 1; jj <= 4; ++jj) {
+            int p = cell(jj,i);
+            double lp = ap[p] + dt2*asxx[p], lq = aq[p] + dt2*asyy[p];
+            ay[jj] = asyy[p]*mat->g[jj][i] + asxx[p]*(mat->g[jj][i]-2.0*mat->f[jj][i]);
+            ay[jj] += b*(-mat->e[jj][i][1]*(lp+lq) + 2.0*mat->d[jj][i][1]*lp);
+        }
+        for (jj = 1; jj <= 3; ++jj) {
+            int p = cell(jj,i);
+            double lr = ar[p] + dt2*asxy[p];
+            xy[jj] = asxy[p]*mat->fipjp[jj][i] - b*lr*mat->dip[jj][i][1];
+        }
+        for (m = 1; m <= 3; ++m) {
+            gx = 0.0;
+            for (jj = 1; jj <= 4 - m; ++jj) gx += -s*hc[jj+m]*xy[jj];
+            avx[cell(1+m,i)] += gx;
+            wb += 2.0*m*DH*gx;
+        }
+        for (rr = 0; rr < 4; ++rr)
+            eyx[rr*(NX+1)+i] = (double)visco_psv_exact_surface_weight(rr)*wb;
+        for (m = 1; m <= 4; ++m) {
+            gy = 0.0;
+            for (jj = 1; jj <= 5 - m; ++jj) gy += -s*hc[jj+m-1]*ay[jj];
+            avy[cell(m,i)] += gy;
+            eyb += -(2.0*m - 1.0)*DH/S*gy;
+        }
+        {
+            size_t r = record_index(t,1,i);
+            double f = mat->f[1][i], g = mat->g[1][i];
+            double d = mat->d[1][i][1], e = mat->e[1][i][1];
+            int p = cell(1,i);
+            ex = exact.record[VXX][r]; ey = exact.record[VYY][r];
+            fp = f - dt2*b*d; gp = g - dt2*b*e; nn = gp*(ex + ey);
+            exx[i] = (-1.0 + 2.0*fp/gp)*eyb;
+            aq_extra[i] = -dt2*(1.0 + b*c)/gp*eyb;
+            native[GF][p] += 2.0*ex/gp*eyb;
+            native[GD][p] += -2.0*dt2*b*ex/gp*eyb;
+            native[GG][p] += -nn/(gp*gp)*eyb;
+            native[GE][p] += dt2*b*nn/(gp*gp)*eyb;
+        }
     }
 }
 
@@ -761,6 +829,11 @@ static void surface_reverse_ghosts(int t, const double *asxx,
     int i, rr;
     double s = 1.0 / DH;
     if (POS[2] != 0) return;
+    if (FDORDER == 8) {
+        surface_reverse_ghosts_fd8(t, asxx, asyy, asxy, ar, ap, aq, avx, avy,
+                                   native, mat, hc, b, c, dt2, exx, eyx, aq_extra);
+        return;
+    }
     for (i = 1; i <= NX; ++i) {
         double ay[3], xy1, g0, y0, y1, eyb, ex, ey, fp, gp, nn;
         int jj;
@@ -928,6 +1001,12 @@ static void dot_test(const struct visco_psv_exact_fwi_request *request,
                 nn = gp * (ex + ey);
                 dey = 2.0 * ex / gp * dm[0][1][i] - 2.0 * h * b * ex / gp * dm[2][1][i]
                     - nn / (gp * gp) * dm[1][1][i] + h * b * nn / (gp * gp) * dm[3][1][i];
+                if (FDORDER == 8) {   /* PSV-P-4 (c): vy ghosts carry ey/S */
+                    double S = (double)visco_psv_exact_surface_sum(request->hc);
+                    for (k = 1; k <= 4; ++k)
+                        tw.pvy[1 - k][i] -= (float)((2.0 * k - 1.0) * DH * dey / S);
+                    continue;
+                }
                 tw.pvy[0][i] -= (float)(DH * dey);
                 tw.pvy[-1][i] -= (float)(3.0 * DH * dey);
             }
@@ -1338,6 +1417,8 @@ void visco_psv_exact_finish(
             for (i=-exact.offset;i<=NX+exact.offset+1;i++) {
                 avx[cell(0,i)] = avx[cell(-1,i)] = 0.0;
                 avy[cell(0,i)] = avy[cell(-1,i)] = 0.0;
+                for (j=-2;j>=1-FDORDER/2;j--)       /* PSV-P-4: FD8 rows -2,-3 */
+                    avx[cell(j,i)] = avy[cell(j,i)] = 0.0;
             }
             for (i=1;i<=NX;i++) aq[cell(1,i)] += surf_aq[i];
         }

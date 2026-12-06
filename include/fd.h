@@ -669,6 +669,7 @@ void assemble_gradPSV_exact(struct fwiPSV *fwiPSV, struct matPSV *matPSV,
 int visco_psv_exact_supported(void);
 int visco_psv_exact_free_surface(void);
 float visco_psv_exact_surface_weight(int r);
+float visco_psv_exact_surface_sum(const float *hc);
 float visco_psv_exact_surface_ey(float ex, float q_old, float f, float g,
                                  float d, float e, float b, float c);
 void visco_psv_exact_surface_ghosts(float **vx, float **vy, float ***q,

@@ -30,11 +30,11 @@ struct visco_psv_checkpoint {
 static void require_supported(void) {
     int halo = FDORDER / 2 + 1;
     if (MODE != 1 || L != 1 || INVMAT1 != 1 || GRAD_FORM != 2 ||
-        FDORDER != 4 ||
+        (FDORDER != 4 && FDORDER != 8) ||
         BOUNDARY || FW <= 0 || NDT != 1 || DTINV != 1 || LNORM != 2 ||
         READMOD != 1 || NSRC != 1 || NX < halo || NY < halo ||
         NX < FW || NY < FW)
-        err(" Exact visco PSV checkpointing supports MODE=1, one-source L=1 FD4, INVMAT1=1, GRAD_FORM=2, NDT=DTINV=1, LNORM=2, READMOD=1, CPML interior only, with local domains large enough for FD and CPML halos. ");
+        err(" Exact visco PSV checkpointing supports MODE=1, one-source L=1 FD4/FD8, INVMAT1=1, GRAD_FORM=2, NDT=DTINV=1, LNORM=2, READMOD=1, CPML interior only, with local domains large enough for FD and CPML halos. ");
 }
 
 static void require_layout(const struct visco_psv_checkpoint *checkpoint) {

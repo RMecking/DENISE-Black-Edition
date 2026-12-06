@@ -105,9 +105,14 @@ int validate_config(const denise_cuda_psv_fd4_l1_config *c,
         return contract_failure(operation, __FILE__, __LINE__,
                                 "grid %dx%d with FW=%d has no FD4 bulk",
                                 c->nx, c->ny, c->fw);
-    if (c->fdorder != 4 || c->mechanisms != 1)
+    if ((c->fdorder != 4 && c->fdorder != 8) || c->mechanisms != 1)
         return contract_failure(operation, __FILE__, __LINE__,
-                                "only FDORDER=4 and L=1 are supported");
+                                "only FDORDER=4 or 8 and L=1 are supported");
+    if (c->fdorder == 8 &&
+        (c->nx < 2 * c->fw + 9 || c->ny < 2 * c->fw + 9))
+        return contract_failure(operation, __FILE__, __LINE__,
+                                "grid %dx%d with FW=%d has no FD8 bulk",
+                                c->nx, c->ny, c->fw);
     if (c->mpi_ranks_x != 1 || c->mpi_ranks_y != 1)
         return contract_failure(operation, __FILE__, __LINE__,
                                 "only a single MPI rank is supported");
@@ -472,19 +477,94 @@ __global__ void surface_stress_fd4(device_fields d,int nx,size_t pitch) {
 #undef A
 }
 
+/* PSV-P-4 (c): FD8 surface, operation by operation as
+ * visco_psv_exact_surface.c (FDORDER=8 branches).  Three vx and four vy
+ * ghost rows; the vy ghosts carry ey/S, S = sum_k (2k-1) hc_k in float. */
+__device__ __forceinline__ float surface_sum_fd8(const fd_coeffs &hc) {
+    float s=hc.h[0];
+    s+=3.0f*hc.h[1];
+    s+=5.0f*hc.h[2];
+    s+=7.0f*hc.h[3];
+    return s;
+}
+
+__global__ void surface_ghosts_fd8(device_fields d,int nx,int fw,size_t pitch,
+                                   float dt,float dh,fd_coeffs hc,
+                                   float bjm1,float cjm1) {
+    int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
+    if(i>nx) return;
+#define A(m,jj,ii) d.m[fi((ii),(jj),pitch)]
+    const float wr[4]={35.0f/16.0f,-35.0f/16.0f,21.0f/16.0f,-5.0f/16.0f};
+    float dhi=1.0f/dh,qxx=0.0f,w=0.0f;
+    for(int r=0;r<4;++r) {
+        int j=1+r;
+        float vxx=dxb<4>(d.vx,i,j,pitch,hc)*dhi;
+        float vyx=dxf<4>(d.vy,i,j,pitch,hc)*dhi;
+        if(i<=fw) {
+            size_t m=xi(i,j,fw),c=(size_t)(i-1);
+            float px=d.b_x[c]*d.psi_vxx[m]+d.a_x[c]*vxx;
+            vxx=vxx/d.K_x[c]+px;
+            float py=d.b_x_half[c]*d.psi_vyx[m]+d.a_x_half[c]*vyx;
+            vyx=vyx/d.K_x_half[c]+py;
+        }
+        if(i>=nx-fw+1) {
+            int hh=i-nx+2*fw;
+            size_t m=xi(hh,j,fw),c=(size_t)(hh-1);
+            float px=d.b_x[c]*d.psi_vxx[m]+d.a_x[c]*vxx;
+            vxx=vxx/d.K_x[c]+px;
+            float py=d.b_x_half[c]*d.psi_vyx[m]+d.a_x_half[c]*vyx;
+            vyx=vyx/d.K_x_half[c]+py;
+        }
+        if(r==0) qxx=vxx;
+        w+=wr[r]*vyx;
+    }
+    float h=dt/2.0f;
+    float hb=h*bjm1;
+    float fp=A(f,1,i)-hb*A(d1,1,i);
+    float gp=A(g,1,i)-hb*A(e1,1,i);
+    float memory=h*(1.0f+bjm1*cjm1);
+    float numerator=(2.0f*fp)*qxx-memory*A(q1,1,i);
+    float ey=numerator/gp-qxx;
+    float ey_s=ey/surface_sum_fd8(hc);
+    for(int m=1;m<=3;++m) A(vx,1-m,i)=A(vx,1+m,i)+((float)(2*m)*dh)*w;
+    for(int m=1;m<=4;++m) A(vy,1-m,i)=A(vy,m,i)-((float)(2*m-1)*dh)*ey_s;
+#undef A
+}
+
+__global__ void surface_stress_fd8(device_fields d,int nx,size_t pitch) {
+    int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
+    if(i>nx) return;
+#define A(m,jj,ii) d.m[fi((ii),(jj),pitch)]
+    A(syy,1,i)=0.0f;
+    for(int m=1;m<=4;++m) {
+        A(syy,1-m,i)=-A(syy,1+m,i);
+        A(sxy,1-m,i)=-A(sxy,m,i);
+    }
+#undef A
+}
+
 int launch_surface_ghosts(denise_cuda_psv_fd4_l1_impl *c) {
     if(!c->config.free_surface) return 0;
-    surface_ghosts_fd4<<<(c->config.nx+127)/128,128>>>(c->fields,c->config.nx,
-        c->config.fw,c->full_nx,c->config.dt,c->config.dh,c->config.hc1,
-        c->config.hc2,c->config.bjm1,c->config.cjm1);
+    if(c->config.fdorder==8)
+        surface_ghosts_fd8<<<(c->config.nx+127)/128,128>>>(c->fields,c->config.nx,
+            c->config.fw,c->full_nx,c->config.dt,c->config.dh,make_coeffs(c->config),
+            c->config.bjm1,c->config.cjm1);
+    else
+        surface_ghosts_fd4<<<(c->config.nx+127)/128,128>>>(c->fields,c->config.nx,
+            c->config.fw,c->full_nx,c->config.dt,c->config.dh,c->config.hc1,
+            c->config.hc2,c->config.bjm1,c->config.cjm1);
     PSV_CUDA_CALL("surface ghost kernel launch",cudaGetLastError());
     return 0;
 }
 
 int launch_surface_stress(denise_cuda_psv_fd4_l1_impl *c) {
     if(!c->config.free_surface) return 0;
-    surface_stress_fd4<<<(c->config.nx+127)/128,128>>>(c->fields,c->config.nx,
-        c->full_nx);
+    if(c->config.fdorder==8)
+        surface_stress_fd8<<<(c->config.nx+127)/128,128>>>(c->fields,c->config.nx,
+            c->full_nx);
+    else
+        surface_stress_fd4<<<(c->config.nx+127)/128,128>>>(c->fields,c->config.nx,
+            c->full_nx);
     PSV_CUDA_CALL("surface stress kernel launch",cudaGetLastError());
     return 0;
 }
@@ -827,9 +907,80 @@ __global__ void adjoint_surface_post(adjoint_fields a,int nx,size_t pitch) {
     int k=(int)(blockIdx.x*blockDim.x+threadIdx.x);
     if(k>=(int)pitch) return;
     int i=k-psv_fd_halo;
-    a.avx[fi(i,0,pitch)]=0.0; a.avx[fi(i,-1,pitch)]=0.0;
-    a.avy[fi(i,0,pitch)]=0.0; a.avy[fi(i,-1,pitch)]=0.0;
+    for(int r=0;r>=1-psv_fd_halo;--r) {   /* FD4: rows 0,-1; FD8: 0..-3 */
+        a.avx[fi(i,r,pitch)]=0.0;
+        a.avy[fi(i,r,pitch)]=0.0;
+    }
     if(i>=1&&i<=nx) a.aq[fi(i,1,pitch)]+=a.saq[i];
+}
+
+/* PSV-P-4 (c): FD8 transposes, operation by operation as
+ * surface_reverse_stress_mirrors / surface_reverse_ghosts_fd8 (CPU). */
+__global__ void adjoint_surface_mirrors_fd8(adjoint_fields a,int nx,size_t pitch) {
+    int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
+    if(i>nx) return;
+    for(int m=1;m<=4;++m) {
+        a.asyy[fi(i,1+m,pitch)]-=a.asyy[fi(i,1-m,pitch)];
+        a.asxy[fi(i,m,pitch)]-=a.asxy[fi(i,1-m,pitch)];
+        a.asyy[fi(i,1-m,pitch)]=0.0;
+        a.asxy[fi(i,1-m,pitch)]=0.0;
+    }
+    a.asyy[fi(i,1,pitch)]=0.0;
+}
+
+__global__ void adjoint_surface_ghosts_fd8(
+        device_fields d,adjoint_fields a,native_gradient_fields g,int natives,
+        const float *operands,size_t operand_stride,size_t slot,int nx,int ny,
+        size_t pitch,float dt,float dh,fd_coeffs hc,float bjm1,float cjm1) {
+    int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
+    if(i>nx) return;
+    const double wr[4]={35.0/16.0,-35.0/16.0,21.0/16.0,-5.0/16.0};
+    double dt2=(double)dt*0.5,b=(double)bjm1,c=(double)cjm1,s=1.0/(double)dh;
+    double S=(double)surface_sum_fd8(hc);
+    double ay[5],xy[4],wb=0.0,eyb=0.0;
+    for(int j=1;j<=4;++j) {
+        size_t p=fi(i,j,pitch);
+        double lp=a.ap[p]+dt2*a.asxx[p],lq=a.aq[p]+dt2*a.asyy[p];
+        double gg=(double)d.g[p],ff=(double)d.f[p];
+        ay[j]=a.asyy[p]*gg+a.asxx[p]*(gg-2.0*ff);
+        ay[j]+=b*(-(double)d.e1[p]*(lp+lq)+2.0*(double)d.d1[p]*lp);
+    }
+    for(int j=1;j<=3;++j) {
+        size_t p=fi(i,j,pitch);
+        double lr=a.ar[p]+dt2*a.asxy[p];
+        xy[j]=a.asxy[p]*(double)d.fipjp[p]-b*lr*(double)d.dip1[p];
+    }
+    for(int m=1;m<=3;++m) {
+        double gx=0.0;
+        for(int j=1;j<=4-m;++j) gx+=-s*(double)hc.h[j+m-1]*xy[j];
+        a.avx[fi(i,1+m,pitch)]+=gx;
+        wb+=2.0*m*(double)dh*gx;
+    }
+    for(int r=0;r<4;++r)
+        a.seyx[(size_t)r*(size_t)(nx+1)+(size_t)i]=wr[r]*wb;
+    for(int m=1;m<=4;++m) {
+        double gy=0.0;
+        for(int j=1;j<=5-m;++j) gy+=-s*(double)hc.h[j+m-2]*ay[j];
+        a.avy[fi(i,m,pitch)]+=gy;
+        eyb+=-(2.0*m-1.0)*(double)dh/S*gy;
+    }
+    size_t p1=fi(i,1,pitch);
+    double f=(double)d.f[p1],gq=(double)d.g[p1];
+    double dd=(double)d.d1[p1],e=(double)d.e1[p1];
+    double fp=f-dt2*b*dd,gp=gq-dt2*b*e;
+    a.sexx[i]=(-1.0+2.0*fp/gp)*eyb;
+    a.saq[i]=-dt2*(1.0+b*c)/gp*eyb;
+    if(natives) {
+        size_t q=(size_t)(i-1);
+        size_t o=slot*(size_t)nx*(size_t)ny+q;
+        double ex=(double)operands[2*operand_stride+o];
+        double ey=(double)operands[5*operand_stride+o];
+        double nn=gp*(ex+ey);
+        g.gf[q]+=2.0*ex/gp*eyb;
+        g.gd[q]+=-2.0*dt2*b*ex/gp*eyb;
+        g.gg[q]+=-nn/(gp*gp)*eyb;
+        g.ge[q]+=dt2*b*nn/(gp*gp)*eyb;
+    }
 }
 
 template<int H>
@@ -1153,14 +1304,25 @@ int launch_adjoint_operator(denise_cuda_psv_forward *f,int timestep,
                       (size_t)c.config.nx*(size_t)c.config.ny;
         size_t slot=(size_t)(timestep-segment_begin);
         int surface_grid=(c.config.nx+127)/128;
-        adjoint_surface_mirrors<<<surface_grid,128>>>(f->adjoint,c.config.nx,
-            c.full_nx);
+        if(c.config.fdorder==8)
+            adjoint_surface_mirrors_fd8<<<surface_grid,128>>>(f->adjoint,
+                c.config.nx,c.full_nx);
+        else
+            adjoint_surface_mirrors<<<surface_grid,128>>>(f->adjoint,c.config.nx,
+                c.full_nx);
         rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
-        adjoint_surface_ghosts<<<surface_grid,128>>>(c.fields,f->adjoint,
-            f->native_gradient,f->native_gradient_storage?1:0,
-            f->segment_operands,stride,slot,c.config.nx,c.config.ny,
-            c.full_nx,c.config.dt,c.config.dh,c.config.hc1,c.config.hc2,
-            c.config.bjm1,c.config.cjm1);
+        if(c.config.fdorder==8)
+            adjoint_surface_ghosts_fd8<<<surface_grid,128>>>(c.fields,f->adjoint,
+                f->native_gradient,f->native_gradient_storage?1:0,
+                f->segment_operands,stride,slot,c.config.nx,c.config.ny,
+                c.full_nx,c.config.dt,c.config.dh,make_coeffs(c.config),
+                c.config.bjm1,c.config.cjm1);
+        else
+            adjoint_surface_ghosts<<<surface_grid,128>>>(c.fields,f->adjoint,
+                f->native_gradient,f->native_gradient_storage?1:0,
+                f->segment_operands,stride,slot,c.config.nx,c.config.ny,
+                c.full_nx,c.config.dt,c.config.dh,c.config.hc1,c.config.hc2,
+                c.config.bjm1,c.config.cjm1);
         rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
     }
     if(f->native_gradient_storage) {

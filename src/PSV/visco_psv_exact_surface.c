@@ -56,6 +56,16 @@ int visco_psv_exact_free_surface(void) {
 
 float visco_psv_exact_surface_weight(int r) { return surface_w[r]; }
 
+/* PSV-P-4: S = sum_k (2k-1) hc_k of the FD8 coefficients, in float and in
+ * this order (the CUDA kernels repeat it). */
+float visco_psv_exact_surface_sum(const float *hc) {
+    float s = hc[1];
+    s += 3.0f * hc[2];
+    s += 5.0f * hc[3];
+    s += 7.0f * hc[4];
+    return s;
+}
+
 /* Corrected x operands of one cell exactly as update_s_visc_PML_PSV (FD4)
  * computes them, without storing the advanced CPML memories. */
 static void corrected_x_operands(int j, int i, float **vx, float **vy,
@@ -65,12 +75,24 @@ static void corrected_x_operands(int j, int i, float **vx, float **vy,
                                  float *b_x_half, float *hc,
                                  float *qxx, float *qyx) {
     extern float DH;
-    extern int NX, FW, BOUNDARY, POS[3], NPROCX;
+    extern int NX, FW, BOUNDARY, POS[3], NPROCX, FDORDER;
     float dhi = 1.0 / DH;
-    float vxx = (hc[1] * (vx[j][i] - vx[j][i - 1])
-               + hc[2] * (vx[j][i + 1] - vx[j][i - 2])) * dhi;
-    float vyx = (hc[1] * (vy[j][i + 1] - vy[j][i])
-               + hc[2] * (vy[j][i + 2] - vy[j][i - 1])) * dhi;
+    float vxx, vyx;
+    if (FDORDER == 8) {   /* PSV-P-4: as the case-8 loop of update_s */
+        vxx = (  hc[1] * (vx[j][i]     - vx[j][i - 1])
+               + hc[2] * (vx[j][i + 1] - vx[j][i - 2])
+               + hc[3] * (vx[j][i + 2] - vx[j][i - 3])
+               + hc[4] * (vx[j][i + 3] - vx[j][i - 4])) * dhi;
+        vyx = (  hc[1] * (vy[j][i + 1] - vy[j][i])
+               + hc[2] * (vy[j][i + 2] - vy[j][i - 1])
+               + hc[3] * (vy[j][i + 3] - vy[j][i - 2])
+               + hc[4] * (vy[j][i + 4] - vy[j][i - 3])) * dhi;
+    } else {
+        vxx = (hc[1] * (vx[j][i] - vx[j][i - 1])
+             + hc[2] * (vx[j][i + 1] - vx[j][i - 2])) * dhi;
+        vyx = (hc[1] * (vy[j][i + 1] - vy[j][i])
+             + hc[2] * (vy[j][i + 2] - vy[j][i - 1])) * dhi;
+    }
     /* The x-CPML memories are 2*FW wide: read them only inside a branch. */
     float psi_xx, psi_yx;
     int h1;
@@ -108,7 +130,7 @@ void visco_psv_exact_surface_ghosts(float **vx, float **vy, float ***q,
         float **psi_vxx, float **psi_vyx, float *K_x, float *a_x, float *b_x,
         float *K_x_half, float *a_x_half, float *b_x_half, float *hc) {
     extern float DH;
-    extern int NX, POS[3];
+    extern int NX, POS[3], FDORDER;
     int i, r;
     if (POS[2] != 0) return;
     for (i = 1; i <= NX; ++i) {
@@ -122,6 +144,18 @@ void visco_psv_exact_surface_ghosts(float **vx, float **vy, float ***q,
         for (r = 0; r < 4; ++r) w += surface_w[r] * qyx[r];
         ey = visco_psv_exact_surface_ey(qxx, q[1][i][1], f[1][i], g[1][i],
                                         d[1][i][1], e[1][i][1], bjm[1], cjm[1]);
+        if (FDORDER == 8) {
+            /* PSV-P-4 (c): linear continuation over three vx and four vy
+             * ghost rows; the vy ghosts carry ey/S, so that the FD8 vertical
+             * derivative at j=1 is ey (sum_k hc_k (2k-1) ey/S = ey). */
+            float ey_s = ey / visco_psv_exact_surface_sum(hc);
+            int m;
+            for (m = 1; m <= 3; ++m)
+                vx[1 - m][i] = vx[1 + m][i] + ((float)(2 * m) * DH) * w;
+            for (m = 1; m <= 4; ++m)
+                vy[1 - m][i] = vy[m][i] - ((float)(2 * m - 1) * DH) * ey_s;
+            continue;
+        }
         vx[0][i] = vx[2][i] + (2.0f * DH) * w;
         vy[0][i] = vy[1][i] - DH * ey;
         vy[-1][i] = vy[2][i] - (3.0f * DH) * ey;
@@ -129,8 +163,8 @@ void visco_psv_exact_surface_ghosts(float **vx, float **vy, float ***q,
 }
 
 void visco_psv_exact_surface_stress(float **syy, float **sxy) {
-    extern int NX, POS[3];
-    int i;
+    extern int NX, POS[3], FDORDER;
+    int i, m;
     if (POS[2] != 0) return;
     for (i = 1; i <= NX; ++i) {
         syy[1][i] = 0.0f;
@@ -138,6 +172,11 @@ void visco_psv_exact_surface_stress(float **syy, float **sxy) {
         syy[-1][i] = -syy[3][i];
         sxy[0][i] = -sxy[1][i];
         sxy[-1][i] = -sxy[2][i];
+        /* PSV-P-4: FD8 reads two more mirror rows */
+        for (m = 3; m <= FDORDER / 2; ++m) {
+            syy[1 - m][i] = -syy[1 + m][i];
+            sxy[1 - m][i] = -sxy[m][i];
+        }
     }
 }
 
@@ -179,11 +218,13 @@ void visco_psv_exact_surface_grid_check(float **vs) {
  * four owned rows on the top ranks (cubic extrapolation, FD4 mirrors), no
  * bottom CPML inside those rows, and no source in the surface row j=1. */
 void visco_psv_exact_surface_check_sources(float **srcpos_loc, int nsrc_loc) {
-    extern int POS[3], NY, FW, NPROCY;
+    extern int POS[3], NY, FW, NPROCY, FDORDER;
     int l;
     if (!visco_psv_exact_free_surface() || POS[2] != 0) return;
     if (NY < 4)
         err(" Exact visco PSV free surface needs at least four owned rows on the top ranks. ");
+    if (FDORDER == 8 && NY < 5)   /* PSV-P-4: mirror syy[-3] = -syy[5] */
+        err(" Exact visco PSV free surface with FD_ORDER=8 needs at least five owned rows on the top ranks. ");
     if (NPROCY == 1 && FW >= NY - 3)
         err(" Exact visco PSV free surface: the bottom CPML overlaps the four surface rows (FW < NY-3). ");
     for (l = 1; l <= nsrc_loc; ++l)

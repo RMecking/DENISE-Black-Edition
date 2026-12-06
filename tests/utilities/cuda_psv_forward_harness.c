@@ -360,7 +360,7 @@ static int mutation_oracle(struct wavePSV *w,struct wavePSV_PML *p,
         FDORDER=4; L=1; FREE_SURF=0; NPROCX=NPROCY=1; BOUNDARY=0;
         QUELLTYP=1; SEISMO=1; SNAP=0; nsrc=1;
         setenv("DENISE_PSV_BACKEND",k==0?"bogus":"cuda",1);
-        if(k==1) FDORDER=8;
+        if(k==1) FDORDER=6;   /* PSV-P-4 admits 8; 6 stays outside */
         else if(k==2) L=2;
         else if(k==3) FREE_SURF=1;
         else if(k==4) NPROCX=2;
@@ -1536,7 +1536,7 @@ static int failure_lifecycle(struct wavePSV *w,struct wavePSV_PML *p,
     saved=a->recpos_loc[1][1]; a->recpos_loc[1][1]=0;
     if(denise_cuda_psv_forward_create(&c,&h,&context)==0||context) return fail("invalid receiver accepted");
     a->recpos_loc[1][1]=saved;
-    bad=c; bad.core.fdorder=8;
+    bad=c; bad.core.fdorder=6;   /* PSV-P-4 admits 8; 6 stays outside */
     if(denise_cuda_psv_forward_required_bytes(&bad,&plan)==0) return fail("unsupported envelope accepted");
     if(denise_cuda_psv_forward_create(&c,&h,&context)!=0) return fail("valid retry after failures failed");
     if(denise_cuda_psv_forward_destroy(&context)!=0||context) return fail("forward destroy failed");

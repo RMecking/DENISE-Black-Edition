@@ -366,7 +366,7 @@ int main(int argc,char **argv) {
     if(!strstr(denise_cuda_psv_fd4_l1_last_error(),"mandatory state")) {
         fail("aggregate budget diagnostic is unclear"); goto cleanup;
     }
-    bad=cfg; bad.fdorder=8;
+    bad=cfg; bad.fdorder=6;   /* PSV-P-4 admits 8; 6 stays outside */
     if(denise_cuda_psv_fd4_l1_required_bytes(&bad,&required)==0) {
         fail("unsupported FDORDER did not fail closed"); goto cleanup;
     }
