@@ -106,5 +106,30 @@ Tests: `tests/physics/test_psv_p4_fd8_exact.py`,
 fail-closed checks for an unsupported order now use `FDORDER`=6 instead of
 8, since 8 is admitted.
 
-The frozen dispersion reference case (`tests/physics/test_psv_p4_dispersion_reference.py`)
-and the B3-S2 ladder run are outstanding; they need the owner's run release.
+### Dispersion reference PSV-P4-REF-DISPERSION (limited claim)
+
+Frozen case `tests/physics/test_psv_p4_dispersion_reference.py`, run on
+2026-12-06 with the stage-2 candidate (16 runs).  err = c_meas/c_phys - 1:
+
+| Run | P | S |
+|---|---|---|
+| FD8, G=4 | -0.018 % | -0.015 % |
+| FD8, G=6 | +0.016 % | +0.017 % |
+| FD4, G=4 | -0.53 % | -0.58 % |
+
+* (ii) FD8 G=4 <= 0.1 % and FD4 G=4 >= 10x FD8 (30x / 38x): met.
+* (iii) FD8 G=6 <= 0.2 %: met.
+* (i) measured/predicted: met in all FD8 runs (max 2.5e-4, bound 5e-4) and
+  for FD4 at G=8 and 12; **missed for FD4 at G=4 (+1.19 % / +1.14 %, bound
+  0.34 %) and G=6 (-0.096 % / -0.066 %, bound 0.05 %)**.  The test reports
+  FAIL; test, oracle and bounds are unchanged.
+
+The FD4 kernel is byte-identical to the base.  Applying the frozen `measure()`
+to synthetic Ricker pulses propagated with the oracle's own discrete
+dispersion relation (no DENISE) reproduces the same four misses at the same
+size (G=4 +1.14 %, G=6 -0.068 %) and passes every other case, so the misses
+are a property of the measurement for strongly dispersed pulses, not of the
+kernels.  Owner decision 2026-12-06: limited claim, no oracle change, no
+re-run; the evidence goes to the independent review.
+
+The B3-S2 ladder run is outstanding; it needs the owner's run release.
