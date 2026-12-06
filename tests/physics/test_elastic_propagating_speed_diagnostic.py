@@ -12,6 +12,8 @@ import subprocess
 import numpy as np
 import pytest
 
+from tests.utilities.mpi_json import read_json_records
+
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "8a000c1d4cf1ec7912ca3719f19a9e0799a90c4e"
 BASE_BLOB = "bb01d94a62ea1c5be75d58e659689c1d3d8ccac7"
@@ -122,7 +124,7 @@ def run(builders, tmp_path, case, mode, topology, opt):
                str(2 if case == "high_speed" else int(case in ("tiny", "quotient_underflow")))]
     completed = subprocess.run(command, capture_output=True, text=True, timeout=30)
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    records = [json.loads(line) for line in completed.stdout.splitlines() if line.startswith("{")]
+    records = read_json_records(completed.stdout)
     assert len(records) == 1, completed.stdout + completed.stderr
     record = records[0]
     assert record["material_unchanged"] == 1

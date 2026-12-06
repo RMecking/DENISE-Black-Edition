@@ -11,6 +11,7 @@ import subprocess
 import pytest
 
 from tests.utilities.sh_s2_link import S2_LINK_SOURCES
+from tests.utilities.mpi_json import read_json_records
 
 
 def _read(root: Path, relative: str) -> str:
@@ -158,11 +159,7 @@ def test_exact_multi_shot_decomposition_and_directional_fd(
         timeout=120,
     )
     assert completed.returncode == 0, completed.stdout
-    records = [
-        json.loads(line)
-        for line in completed.stdout.splitlines()
-        if line.startswith("{")
-    ]
+    records = read_json_records(completed.stdout)
     assert len(records) == 3, completed.stdout
     contract, rows = records[0], records[1:]
     assert contract["case"] == case_name

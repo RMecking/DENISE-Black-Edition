@@ -27,6 +27,7 @@ from tests.utilities.m63c_reverse_time_adjoint_reference import (
     transpose_multi,
 )
 from tests.utilities.m63c_full_state_step_reference import make_states
+from tests.utilities.mpi_json import read_json_records
 
 
 def _flatten_state(state):
@@ -208,7 +209,7 @@ def _run(c5b_harness, tmp_path, case, mode="full", impulse=-1):
         timeout=90,
     )
     assert result.returncode == 0, result.stdout
-    records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    records = read_json_records(result.stdout)
     assert len(records) == 1, result.stdout
     return records[0], output
 

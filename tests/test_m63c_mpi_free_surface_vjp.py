@@ -20,6 +20,7 @@ from tests.utilities.m63c_mpi_free_surface_reference import (
     surface_velocity_transpose,
     write_case_files,
 )
+from tests.utilities.mpi_json import read_json_records
 
 
 # Frozen before the first compiled C4 result was inspected.
@@ -112,7 +113,7 @@ def _run_case(
         check=False,
     )
     assert result.returncode == 0, result.stdout
-    records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    records = read_json_records(result.stdout)
     assert len(records) == 1, result.stdout
     record = records[0]
     assert record["dot_residual"] <= C4_MPI_DOT_RELATIVE_MAX, record
