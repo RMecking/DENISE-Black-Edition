@@ -2,6 +2,7 @@
 
 #include "fd.h"
 #include "exact_sh_receivers.h"
+#include "exact_sh_misfit.h"
 
 struct exact_shot_workspace {
     struct waveSH wave;
@@ -91,8 +92,13 @@ static int exact_shot_preflight(
             (request->ns != NT) || (request->nrec_local < 0) ||
             (request->nsrc_local < 0) || (NX < 1) || (NY < 1) ||
             (L < 1) || ((INVMAT1 != 1) && (INVMAT1 != 3)) ||
-            (DTINV != 1) || (LNORM != 2) || (GRAD_FORM != 2) ||
+            (DTINV != 1) || ((LNORM != 2) && (LNORM != 5)) ||
+            (GRAD_FORM != 2) ||
             (N_ORDER != 0) || (TRKILL != 0) || (SEISMO != 1)) return -1;
+    /* SH-S4: normalized cross-correlation per trace (0) or shot (1). */
+    if ((LNORM == 5) && (((request->ncc_scope != 0) && (request->ncc_scope != 1)) ||
+            !isfinite(request->ncc_floor) || !(request->ncc_floor > 0.0)))
+        return -1;
     /* SH-S2: weights are supplied exactly when a data-space operator is on
      * (window, mask, or the excluded last sample under TIME_FILT = 1). */
     if (((TIME_FILT == 1) || (TIMEWIN != 0) || (OFFSET_MUTE != 0)) !=
@@ -112,7 +118,7 @@ int visco_sh_exact_objective_gradient_shot(
         struct visco_sh_exact_shot_result *result) {
     extern int NX, NY, NT, FDORDER, L, FW, FREE_SURF, BOUNDARY;
     extern int POS[3], NPROCX, NPROCY, INDEX[5], INVMAT1;
-    extern int Q_PARAMETERIZATION_MODE;
+    extern int Q_PARAMETERIZATION_MODE, LNORM;
     extern float DT, DH, *FL, Q_APPROX_FMIN, Q_APPROX_FMAX, Q_APPROX_DF;
     struct visco_sh_material_observable_trajectory trajectory;
     struct visco_sh_full_step_config config;
@@ -163,7 +169,9 @@ int visco_sh_exact_objective_gradient_shot(
             rec_x[i] = request->acquisition->recpos_loc[1][i + 1];
             rec_y[i] = request->acquisition->recpos_loc[2][i + 1];
         }
-        if (request->data_weight == NULL) {
+        if (LNORM == 5) {
+            /* SH-S4: formed after the collective allocation check below. */
+        } else if (request->data_weight == NULL) {
             for (n = 1; n < NT; ++n)
                 for (i = 0; i < request->nrec_local; ++i) {
                     double residual =
@@ -185,7 +193,7 @@ int visco_sh_exact_objective_gradient_shot(
                     local_objective += 0.5 * weighted * weighted;
                 }
         }
-        if (request->receiver_cotangent != NULL)
+        if ((LNORM != 5) && (request->receiver_cotangent != NULL))
             memcpy(request->receiver_cotangent, bar_receiver,
                    (size_t)NT * request->nrec_local * sizeof(*bar_receiver));
     }
@@ -212,6 +220,20 @@ int visco_sh_exact_objective_gradient_shot(
 reconcile_reverse_inputs:
     status = exact_sh_collective_status(denise_sh_group_comm(), "receiver/source cotangents", status);
     if (status != 0) goto cleanup;
+    if (LNORM == 5) {
+        /* SH-S4: normalized cross-correlation and its adjoint source W (c2 a
+         * - c1 b); the reverse sweep below is unchanged. */
+        if (exact_sh_ncc_shot(denise_sh_group_comm(), request->ncc_scope,
+                request->ncc_floor, request->nrec_local, NT,
+                request->seismogram->sectionvz, request->observed_vz,
+                request->data_weight, bar_receiver, &local_objective) != 0) {
+            status = exact_sh_abort_phase(denise_sh_group_comm(), "SH-S4 shot misfit reduction", -2);
+            goto cleanup;
+        }
+        if ((request->nrec_local > 0) && (request->receiver_cotangent != NULL))
+            memcpy(request->receiver_cotangent, bar_receiver,
+                   (size_t)NT * request->nrec_local * sizeof(*bar_receiver));
+    }
     if (MPI_Allreduce(&local_objective, &global_objective, 1, MPI_DOUBLE,
                       MPI_SUM, denise_sh_group_comm()) != MPI_SUCCESS) {
         status = exact_sh_abort_phase(denise_sh_group_comm(), "gradient objective reduction", -2);

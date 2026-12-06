@@ -21,7 +21,8 @@ void check_mode_phys(){
         extern int RFWI_ITER, RFWI_PARAM, RFWI_CGLS;
         extern float RFWI_SMOOTH, RFWI_STEP;
         extern int FREE_SURF_EXACT, FREE_SURF, L, FDORDER, BOUNDARY, FW;
-        extern int DATA_WEIGHT;
+        extern int DATA_WEIGHT, NKK_SCOPE;
+        extern float NKK_FLOOR;
 
         if (MYID==0){
 
@@ -37,6 +38,11 @@ void check_mode_phys(){
 		 * value ranges are checked per stage by the exact driver. */
 		if(DATA_WEIGHT!=0 && !((PHYSICS==1)&&(MODE==1)&&(L==1)&&(FDORDER==4)&&(INVMAT1==1)))
 			err(" PSV-P-3b record 171 DATA_WEIGHT must be 0 outside the exact visco-PSV FWI (PHYSICS=1, MODE=1, L=1, FDORDER=4, INVMAT1=1). ");
+
+		/* SH-S4 records 176-177 act only in the exact visco-SH FWI; the
+		 * value ranges are checked by the exact driver. */
+		if((NKK_SCOPE!=0 || NKK_FLOOR!=0.0f) && !((PHYSICS==5)&&(MODE==1)&&(L>0)))
+			err(" SH-S4 records 176-177 (NKK_SCOPE, NKK_FLOOR) must be 0 outside the exact visco-SH FWI (PHYSICS=5, MODE=1, L>0). ");
 
 		/* A-1 records 150-153 exist only on the M9 elastic P/SV MODE=2 path. */
 		if(!((PHYSICS==1)&&(MODE==2))&&

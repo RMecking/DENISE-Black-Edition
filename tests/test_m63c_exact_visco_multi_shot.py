@@ -68,7 +68,9 @@ def test_multi_shot_frozen_preconditions_and_selection(repository_root: Path):
     source = _compact(_read(repository_root, "src/SH/grad_obj_sh_visc_exact.c"))
     for condition in (
         "DTINV!=1",
-        "LNORM!=2",
+        # SH-S4: LNORM 2 or 5 with valid records 176/177
+        # (docs/sh_s4_robust_misfits.md); the rule itself is checked below.
+        "!exact_sh_s4_config_valid()",
         "GRAD_FORM!=2",
         "N_ORDER!=0",
         # SH-S2: TIME_FILT/TIMEWIN/OFFSET_MUTE are accepted within their
@@ -81,6 +83,9 @@ def test_multi_shot_frozen_preconditions_and_selection(repository_root: Path):
         "INV_STF!=0",
     ):
         assert condition in source
+    misfit = _compact(_read(repository_root, "src/SH/exact_sh_misfit.h"))
+    assert "if((LNORM!=2)&&(LNORM!=5))return0;" in misfit
+    assert "if((LNORM==5)&&((INV_STF==1)||(NORMALIZE!=0)))return0;" in misfit
     assert "nshots=RUN_MULTIPLE_SHOTS?request->nsrc:1" in source
     assert "source_columns=RUN_MULTIPLE_SHOTS?1:request->nsrc" in source
 

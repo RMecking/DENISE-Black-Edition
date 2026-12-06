@@ -129,6 +129,8 @@ extern float RFWI_SMOOTH, RFWI_STEP;
 extern int FREE_SURF_EXACT;
 extern int DATA_WEIGHT;
 extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
+extern int NKK_SCOPE;
+extern float NKK_FLOOR;
 
 /* definition of local variables */
 char s[120];
@@ -136,7 +138,7 @@ int  c=0, lineno=0, l, nread, next;
 
    while ((c=getc(fp_in)) != EOF){
       /* PSV-P-3b: after record 170, white space after a newline is skipped;
-       * if only white space follows, the file ends and no record 171-174
+       * if only white space follows, the file ends and no record 171-177
        * starts (absent records keep their defaults).  Otherwise the first
        * visible character is pushed back (one character of ungetc is
        * guaranteed) and read by the comment check below.  The check
@@ -702,6 +704,16 @@ int  c=0, lineno=0, l, nread, next;
 	 case 174 :
 	   if(fscanf(fp_in,"%s =%f",s,&DATA_WEIGHT_REF)!=2)
 	      err(" PSV-P-3b record 174 DATA_WEIGHT_REF is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 /* SH-S4: optional, 0 if absent.  Record 175 is skipped here
+	  * (default branch), so a file that sets 176/177 needs a line 175. */
+	 case 176 :
+	   if(fscanf(fp_in,"%s =%i",s,&NKK_SCOPE)!=2)
+	      err(" SH-S4 record 176 NKK_SCOPE is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 177 :
+	   if(fscanf(fp_in,"%s =%f",s,&NKK_FLOOR)!=2)
+	      err(" SH-S4 record 177 NKK_FLOOR is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
 	 default:
 	    break;

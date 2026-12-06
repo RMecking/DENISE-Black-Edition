@@ -50,6 +50,11 @@ int FREE_SURF_EXACT = 0;
  * objective (0 off, 1 trace norm of the observed data, 2 offset power). */
 int DATA_WEIGHT = 0;
 float DATA_WEIGHT_EPS = 0.01f, DATA_WEIGHT_POWER = 0.0f, DATA_WEIGHT_REF = 0.0f;
+/* SH-S4 records 176-177: normalized cross-correlation (workflow LNORM 5) of
+ * the exact visco-SH FWI per trace (0) or per shot (1), relative floor
+ * (0 = built-in 1e-3).  Record 175 is not used. */
+int NKK_SCOPE = 0;
+float NKK_FLOOR = 0.0f;
 float ANGLE;
 float REFREC[4] = {0.0, 0.0, 0.0, 0.0}, FPML;
 int SEISMO, NDT, NSRC = 1, SEIS_FORMAT, FREE_SURF, READMOD, READREC, SRCREC, FW = 0;

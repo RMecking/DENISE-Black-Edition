@@ -3,6 +3,7 @@
 #include "fd.h"
 #include "exact_sh_receivers.h"
 #include "exact_sh_data_ops.h"
+#include "exact_sh_misfit.h"
 
 static int exact_multi_preflight(
         const struct visco_sh_exact_multi_shot_request *request) {
@@ -25,7 +26,7 @@ static int exact_multi_preflight(
             (request->nsrc < 1) || (request->ns != NT) ||
             (NX < 1) || (NY < 1) || (L < 1) ||
             ((INVMAT1 != 1) && (INVMAT1 != 3)) ||
-            (DTINV != 1) || (LNORM != 2) || (GRAD_FORM != 2) ||
+            (DTINV != 1) || !exact_sh_s4_config_valid() || (GRAD_FORM != 2) ||
             (N_ORDER != 0) || !exact_sh_s2_config_valid() ||
             (TRKILL != 0) || (SEISMO != 1) || (EPRECOND != 0) ||
             (SWS_TAPER_CIRCULAR_PER_SHOT != 0) ||
@@ -99,7 +100,7 @@ static void exact_multi_gradient_shot(
         float **shot_rho, float **shot_q, float **shot_source_energy,
         float **shot_receiver_energy, double head[4]) {
     extern int RUN_MULTIPLE_SHOTS, READREC, QUELLTYP, QUELLART;
-    extern int ORDER_SPIKE;
+    extern int ORDER_SPIKE, LNORM, NKK_SCOPE;
     extern float FC_SPIKE_1, FC_SPIKE_2;
     extern FILE *FP;
     struct visco_sh_exact_shot_request shot_request;
@@ -213,10 +214,12 @@ static void exact_multi_gradient_shot(
         shot_request.grad_rho = shot_rho;
         shot_request.grad_q = shot_q;
         shot_request.data_weight = data_weight;
+        shot_request.ncc_scope = NKK_SCOPE;          /* SH-S4 */
+        shot_request.ncc_floor = exact_sh_s4_floor();
         shot_status = visco_sh_exact_objective_gradient_shot(
                 &shot_request, &shot_result);
         if (shot_status == 0) {
-            if (visco_sh_exact_stf_active()) {
+            if (visco_sh_exact_stf_active() && (LNORM != 5)) {
                 /* SH-S3: Phi_s = D(v) + eps/2 |v|^2 from the estimator; the
                  * adjoint above used the forward of B v with the same
                  * weights.  The runtime cross-check of s = g * v (review
@@ -225,6 +228,8 @@ static void exact_multi_gradient_shot(
                 head[2] = shot_result.objective;
                 head[3] = visco_sh_exact_stf_shot_data_term();
             } else {
+                /* SH-S4: with LNORM 5 (INV_STF 0 or 3) the shot objective is
+                 * the correlation of the forward of the fixed source. */
                 head[1] = shot_result.objective;
             }
         }
@@ -264,7 +269,7 @@ static void exact_multi_add_packed(float **total, const float *src) {
 int visco_sh_exact_objective_gradient(
         const struct visco_sh_exact_multi_shot_request *request,
         struct visco_sh_exact_multi_shot_result *result) {
-    extern int RUN_MULTIPLE_SHOTS, READREC, NX, NY, MYID;
+    extern int RUN_MULTIPLE_SHOTS, READREC, NX, NY, MYID, LNORM;
     MPI_Comm group = denise_sh_group_comm();
     float **shot_primary = NULL, **shot_rho = NULL, **shot_q = NULL;
     float **shot_source_energy = NULL, **shot_receiver_energy = NULL;
@@ -336,7 +341,7 @@ int visco_sh_exact_objective_gradient(
             const float *src = all_packs + (size_t)g * nfields * owned;
             if (h[0] != 0.0) { status = (int)h[0]; goto cleanup; }
             objective += h[1];
-            if (visco_sh_exact_stf_active() && (MYID == 0))
+            if (visco_sh_exact_stf_active() && (LNORM != 5) && (MYID == 0))
                 printf("Exact SH STF: shot %d D_forward %e D_estimator %e rel %e\n",
                        first + g, h[2], h[3],
                        fabs(h[2] - h[3]) / (fabs(h[3]) > 0.0 ? fabs(h[3]) : 1.0));
