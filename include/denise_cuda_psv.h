@@ -31,6 +31,8 @@ struct denise_cuda_psv_fd4_l1_config {
     float dh;
     float hc1;
     float hc2;
+    float hc3;     /* FDORDER=8 only (PSV-P-4); zero otherwise */
+    float hc4;
     float bip1;
     float bjm1;
     float cip1;

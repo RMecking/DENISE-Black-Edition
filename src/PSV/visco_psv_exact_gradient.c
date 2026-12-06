@@ -35,7 +35,7 @@ enum {GF, GG, GFC, GD, GE, GDC, GRX, GRY, NNATIVE};
 enum {PSXX, PSXYX, PSXYY, PSYY, PVXX, PVYX, PVXY, PVYY, NPSI};
 
 static struct {
-    int active, step, pitch, area, replay_compare, replay_first;
+    int active, step, pitch, area, offset, replay_compare, replay_first;
     int full_storage, recording, record_first, record_capacity;
     int requested_segments, segment_count, max_segment_length;
     int checkpoint_count, checkpoints_captured, replayed_steps;
@@ -55,7 +55,11 @@ static size_t record_index(int t, int j, int i) {
     int local_t = exact.full_storage ? t : t - exact.record_first;
     return ((size_t)local_t * NY + (j - 1)) * NX + (i - 1);
 }
-static int cell(int j, int i) { return (j + 2) * exact.pitch + i + 2; }
+/* Adjoint fields span the forward matrices -nd+1..N+nd, nd = FDORDER/2+1
+ * (FD4: -2..N+3, offset 2, pitch NX+6). */
+static int cell(int j, int i) {
+    return (j + exact.offset) * exact.pitch + i + exact.offset;
+}
 
 static int enabled_flag(const char *name) {
     const char *value = getenv(name);
@@ -116,11 +120,15 @@ void visco_psv_exact_begin(void) {
     /* The CUDA executable owns checkpoint/replay state in one persistent
      * device context.  Avoid allocating or arming the CPU implementation. */
     if (cuda_exact_fwi_selected()) return;
-    /* Forward matrices span -2..NX+3/-2..NY+3 for FD4.  The one-rank
-     * reverse stencil only touched through +2, but the distributed transpose
-     * must hold the complete component-specific +3 halo. */
-    exact.pitch = NX + 6;
-    exact.area = (NY + 6) * exact.pitch;
+    /* Forward matrices span -nd+1..N+nd (FD4: -2..N+3).  The one-rank
+     * reverse stencil only touches through +fdoh, but the distributed
+     * transpose must hold the complete component-specific +nd halo. */
+    {
+        int nd = FDORDER / 2 + 1;
+        exact.offset = nd - 1;
+        exact.pitch = NX + 2 * nd;
+        exact.area = (NY + 2 * nd) * exact.pitch;
+    }
     exact.full_storage = enabled_flag("DENISE_PSV_EXACT_FULL_STORAGE_REFERENCE") ||
                          enabled_flag("DENISE_PSV_CHECKPOINT_REPLAY_TEST");
     exact.requested_segments = requested_segment_count();
@@ -186,6 +194,11 @@ void visco_psv_exact_begin(void) {
 }
 
 void visco_psv_exact_step(int t) { if (exact.active) exact.step = t; }
+
+/* PSV-P-4: nonzero while the update hooks record or compare operands. */
+int visco_psv_exact_hooks_live(void) {
+    return exact.active && (exact.recording || exact.replay_compare);
+}
 
 void visco_psv_exact_velocity(int j, int i, float force_x, float force_y) {
     size_t p;
@@ -354,7 +367,7 @@ static void replay_forward_segment(
 }
 
 static size_t adjoint_cell(int j, int i, int pitch) {
-    return (size_t)(j + 2) * pitch + i + 2;
+    return (size_t)(j + exact.offset) * pitch + i + exact.offset;
 }
 
 /* Transpose of the stress halo-copy operator.  Forward exchange is vertical
@@ -597,33 +610,70 @@ static double reverse_cpml(double corrected, double *psi_adj, int p,
     return corrected / K[h] + a[h] * combined;
 }
 
+/* Transposes of the staggered derivative building block of half order
+ * fdoh = FDORDER/2 (P-4).  Backward: D u[i] = sum_k hc[k] (u[i+k-1] - u[i-k]);
+ * forward: D u[i] = sum_k hc[k] (u[i+k] - u[i-k+1]).  Every target cell of
+ * one call is distinct, so the order of the k loop does not change any sum;
+ * for FD4 the arithmetic is that of the former explicit four-term helpers. */
 static void add_backward_x(double *field, int j, int i, double value,
                            float *hc, double scale) {
-    field[cell(j,i)] += scale * hc[1] * value;
-    field[cell(j,i-1)] -= scale * hc[1] * value;
-    field[cell(j,i+1)] += scale * hc[2] * value;
-    field[cell(j,i-2)] -= scale * hc[2] * value;
+    int k, fdoh = FDORDER / 2;
+    if (fdoh == 2) {   /* FD4: the former code, unrolled */
+        field[cell(j,i)] += scale * hc[1] * value;
+        field[cell(j,i-1)] -= scale * hc[1] * value;
+        field[cell(j,i+1)] += scale * hc[2] * value;
+        field[cell(j,i-2)] -= scale * hc[2] * value;
+        return;
+    }
+    for (k = 1; k <= fdoh; ++k) {
+        field[cell(j,i+k-1)] += scale * hc[k] * value;
+        field[cell(j,i-k)] -= scale * hc[k] * value;
+    }
 }
 static void add_forward_x(double *field, int j, int i, double value,
                           float *hc, double scale) {
-    field[cell(j,i+1)] += scale * hc[1] * value;
-    field[cell(j,i)] -= scale * hc[1] * value;
-    field[cell(j,i+2)] += scale * hc[2] * value;
-    field[cell(j,i-1)] -= scale * hc[2] * value;
+    int k, fdoh = FDORDER / 2;
+    if (fdoh == 2) {   /* FD4: the former code, unrolled */
+        field[cell(j,i+1)] += scale * hc[1] * value;
+        field[cell(j,i)] -= scale * hc[1] * value;
+        field[cell(j,i+2)] += scale * hc[2] * value;
+        field[cell(j,i-1)] -= scale * hc[2] * value;
+        return;
+    }
+    for (k = 1; k <= fdoh; ++k) {
+        field[cell(j,i+k)] += scale * hc[k] * value;
+        field[cell(j,i-k+1)] -= scale * hc[k] * value;
+    }
 }
 static void add_backward_y(double *field, int j, int i, double value,
                            float *hc, double scale) {
-    field[cell(j,i)] += scale * hc[1] * value;
-    field[cell(j-1,i)] -= scale * hc[1] * value;
-    field[cell(j+1,i)] += scale * hc[2] * value;
-    field[cell(j-2,i)] -= scale * hc[2] * value;
+    int k, fdoh = FDORDER / 2;
+    if (fdoh == 2) {   /* FD4: the former code, unrolled */
+        field[cell(j,i)] += scale * hc[1] * value;
+        field[cell(j-1,i)] -= scale * hc[1] * value;
+        field[cell(j+1,i)] += scale * hc[2] * value;
+        field[cell(j-2,i)] -= scale * hc[2] * value;
+        return;
+    }
+    for (k = 1; k <= fdoh; ++k) {
+        field[cell(j+k-1,i)] += scale * hc[k] * value;
+        field[cell(j-k,i)] -= scale * hc[k] * value;
+    }
 }
 static void add_forward_y(double *field, int j, int i, double value,
                           float *hc, double scale) {
-    field[cell(j+1,i)] += scale * hc[1] * value;
-    field[cell(j,i)] -= scale * hc[1] * value;
-    field[cell(j+2,i)] += scale * hc[2] * value;
-    field[cell(j-1,i)] -= scale * hc[2] * value;
+    int k, fdoh = FDORDER / 2;
+    if (fdoh == 2) {   /* FD4: the former code, unrolled */
+        field[cell(j+1,i)] += scale * hc[1] * value;
+        field[cell(j,i)] -= scale * hc[1] * value;
+        field[cell(j+2,i)] += scale * hc[2] * value;
+        field[cell(j-1,i)] -= scale * hc[2] * value;
+        return;
+    }
+    for (k = 1; k <= fdoh; ++k) {
+        field[cell(j+k,i)] += scale * hc[k] * value;
+        field[cell(j-k+1,i)] -= scale * hc[k] * value;
+    }
 }
 
 /* Sum constitutive-map contributions that land on the right and bottom
@@ -974,7 +1024,8 @@ static void write_field(const char *suffix, double *gradient) {
 }
 
 static size_t checkpoint_formula_bytes(int nx, int ny, int fw) {
-    return (8 * (size_t)(nx + 6) * (ny + 6) +
+    int nd = FDORDER / 2 + 1;
+    return (8 * (size_t)(nx + 2 * nd) * (ny + 2 * nd) +
             8 * (size_t)fw * (nx + ny)) * sizeof(float);
 }
 
@@ -1284,7 +1335,7 @@ void visco_psv_exact_finish(
         }
         if (surface_top) {
             /* Ghost-row scatter was already transposed above. */
-            for (i=-2;i<=NX+3;i++) {
+            for (i=-exact.offset;i<=NX+exact.offset+1;i++) {
                 avx[cell(0,i)] = avx[cell(-1,i)] = 0.0;
                 avy[cell(0,i)] = avy[cell(-1,i)] = 0.0;
             }
@@ -1389,7 +1440,7 @@ void visco_psv_exact_finish(
     if (visco_psv_exact_direction_add_shot)
         for (k=0;k<5;k++)
             visco_psv_exact_direction_add_shot(acq,request->shot,k,physical[k],
-                (size_t)exact.pitch,(size_t)(3*exact.pitch+3));
+                (size_t)exact.pitch,(size_t)cell(1,1));
     {
         const char *flag=getenv("DENISE_PSV_EXACT_VISCO_GRADIENT");
         if (flag && flag[0]=='1' && flag[1]=='\0') {

@@ -126,8 +126,10 @@ int calculate_sizes(const denise_cuda_psv_fd4_l1_config *c,
                     size_t *x, size_t *y, size_t *bytes) {
     if (validate_config(c, "required_bytes") != 0) return -1;
     size_t fw2, elements, part;
-    if (!checked_add((size_t)c->nx, 6, fnx) ||
-        !checked_add((size_t)c->ny, 6, fny) ||
+    /* PSV-P-4: halo nd=FDORDER/2+1 on each side, arrays -nd+1..N+nd. */
+    size_t halo2=(size_t)(c->fdorder+2);
+    if (!checked_add((size_t)c->nx, halo2, fnx) ||
+        !checked_add((size_t)c->ny, halo2, fny) ||
         !checked_mul(*fnx, *fny, full) ||
         !checked_mul((size_t)c->fw, 2, &fw2) ||
         !checked_mul((size_t)c->ny, fw2, x) ||
@@ -142,7 +144,7 @@ int calculate_sizes(const denise_cuda_psv_fd4_l1_config *c,
     return 0;
 }
 
-int validate_host(const denise_cuda_psv_fd4_l1_host *h) {
+int validate_host(const denise_cuda_psv_fd4_l1_host *h,int lo) {
     if (!h) return contract_failure("create", __FILE__, __LINE__,
                                     "host adapter is null");
 #define RM(m, row) if (!(h->m) || !(h->m[row])) return contract_failure(       \
@@ -152,10 +154,10 @@ int validate_host(const denise_cuda_psv_fd4_l1_host *h) {
                             "host tensor " #m " is null")
 #define RV(m) if (!(h->m)) return contract_failure(                            \
     "create", __FILE__, __LINE__, "host vector " #m " is null")
-    RM(vx,-2); RM(vy,-2); RM(sxx,-2); RM(syy,-2); RM(sxy,-2);
-    RT(r,-2,-2); RT(p,-2,-2); RT(q,-2,-2);
-    RM(rip,-2); RM(rjp,-2); RM(fipjp,-2); RM(f,-2); RM(g,-2);
-    RT(dip,-2,-2); RT(d,-2,-2); RT(e,-2,-2);
+    RM(vx,lo); RM(vy,lo); RM(sxx,lo); RM(syy,lo); RM(sxy,lo);
+    RT(r,lo,lo); RT(p,lo,lo); RT(q,lo,lo);
+    RM(rip,lo); RM(rjp,lo); RM(fipjp,lo); RM(f,lo); RM(g,lo);
+    RT(dip,lo,lo); RT(d,lo,lo); RT(e,lo,lo);
     RM(psi_sxx_x,1); RM(psi_sxy_x,1); RM(psi_vxx,1); RM(psi_vyx,1);
     RM(psi_syy_y,1); RM(psi_sxy_y,1); RM(psi_vyy,1); RM(psi_vxy,1);
     RV(K_x); RV(a_x); RV(b_x); RV(K_x_half); RV(a_x_half); RV(b_x_half);
@@ -205,6 +207,7 @@ cudaError_t d2h(float *host, const float *device, size_t n,
 int upload_initial(denise_cuda_psv_fd4_l1_impl *c,
                    const denise_cuda_psv_fd4_l1_host *h) {
     size_t f=c->full_elements, x=c->x_cpml_elements, y=c->y_cpml_elements;
+    const int lo=-(c->config.fdorder/2);
     size_t n=(size_t)(2*c->config.fw);
     device_fields &d=c->fields;
     cudaEvent_t start=nullptr, stop=nullptr;
@@ -216,12 +219,12 @@ int upload_initial(denise_cuda_psv_fd4_l1_impl *c,
 #define UM(dev,host,row,col,count) do { rc=h2d((dev),&(host)[row][col],(count),&c->stats); if(rc!=cudaSuccess) goto fail; } while(0)
 #define UT(dev,host,row,col,count) do { rc=h2d((dev),&(host)[row][col][1],(count),&c->stats); if(rc!=cudaSuccess) goto fail; } while(0)
 #define UV(dev,host) do { rc=h2d((dev),&(host)[1],n,&c->stats); if(rc!=cudaSuccess) goto fail; } while(0)
-    UM(d.vx,h->vx,-2,-2,f); UM(d.vy,h->vy,-2,-2,f);
-    UM(d.sxx,h->sxx,-2,-2,f); UM(d.syy,h->syy,-2,-2,f); UM(d.sxy,h->sxy,-2,-2,f);
-    UT(d.r1,h->r,-2,-2,f); UT(d.p1,h->p,-2,-2,f); UT(d.q1,h->q,-2,-2,f);
-    UM(d.rip,h->rip,-2,-2,f); UM(d.rjp,h->rjp,-2,-2,f);
-    UM(d.fipjp,h->fipjp,-2,-2,f); UM(d.f,h->f,-2,-2,f); UM(d.g,h->g,-2,-2,f);
-    UT(d.dip1,h->dip,-2,-2,f); UT(d.d1,h->d,-2,-2,f); UT(d.e1,h->e,-2,-2,f);
+    UM(d.vx,h->vx,lo,lo,f); UM(d.vy,h->vy,lo,lo,f);
+    UM(d.sxx,h->sxx,lo,lo,f); UM(d.syy,h->syy,lo,lo,f); UM(d.sxy,h->sxy,lo,lo,f);
+    UT(d.r1,h->r,lo,lo,f); UT(d.p1,h->p,lo,lo,f); UT(d.q1,h->q,lo,lo,f);
+    UM(d.rip,h->rip,lo,lo,f); UM(d.rjp,h->rjp,lo,lo,f);
+    UM(d.fipjp,h->fipjp,lo,lo,f); UM(d.f,h->f,lo,lo,f); UM(d.g,h->g,lo,lo,f);
+    UT(d.dip1,h->dip,lo,lo,f); UT(d.d1,h->d,lo,lo,f); UT(d.e1,h->e,lo,lo,f);
     UM(d.psi_sxx_x,h->psi_sxx_x,1,1,x); UM(d.psi_sxy_x,h->psi_sxy_x,1,1,x);
     UM(d.psi_vxx,h->psi_vxx,1,1,x); UM(d.psi_vyx,h->psi_vyx,1,1,x);
     UM(d.psi_syy_y,h->psi_syy_y,1,1,y); UM(d.psi_sxy_y,h->psi_sxy_y,1,1,y);
@@ -242,8 +245,19 @@ fail:
     return cuda_failure("initial state upload",rc,__FILE__,__LINE__);
 }
 
+/* PSV-P-4 (docs/psv_p4_fd8.md): the halo is FDORDER/2+1 cells, so the
+ * first stored index is -FDORDER/2.  One FD order per process (FDORDER is a
+ * global input), set once per context creation. */
+__constant__ int psv_fd_halo;
+
+int set_device_halo(int halo) {
+    cudaError_t rc=cudaMemcpyToSymbol(psv_fd_halo,&halo,sizeof(int));
+    if(rc!=cudaSuccess) return cuda_failure("FD halo constant upload",rc,__FILE__,__LINE__);
+    return 0;
+}
+
 __device__ __forceinline__ size_t fi(int i,int j,size_t pitch) {
-    return (size_t)(j+2)*pitch+(size_t)(i+2);
+    return (size_t)(j+psv_fd_halo)*pitch+(size_t)(i+psv_fd_halo);
 }
 __device__ __forceinline__ size_t xi(int h,int j,int fw) {
     return (size_t)(j-1)*(size_t)(2*fw)+(size_t)(h-1);
@@ -252,20 +266,61 @@ __device__ __forceinline__ size_t yi(int i,int h,int nx) {
     return (size_t)(h-1)*(size_t)nx+(size_t)(i-1);
 }
 
+/* Staggered first differences of half order H (2 = FD4, 4 = FD8), without
+ * the 1/DH factor.  Forward: u[i+k]-u[i-k+1]; backward: u[i+k-1]-u[i-k].
+ * The sum s=c1*(..); s+=c2*(..); ... is the legacy left-to-right sum, so
+ * with --fmad=false the H=2 instance is the former FD4 expression bit for
+ * bit. */
+struct fd_coeffs { float h[4]; };
+
+fd_coeffs make_coeffs(const denise_cuda_psv_fd4_l1_config &c) {
+    fd_coeffs r={{c.hc1,c.hc2,c.hc3,c.hc4}};
+    return r;
+}
+
+template<int H> __device__ __forceinline__ float dxf(
+        const float *m,int i,int j,size_t p,const fd_coeffs &c) {
+    float s=c.h[0]*(m[fi(i+1,j,p)]-m[fi(i,j,p)]);
+#pragma unroll
+    for(int k=2;k<=H;++k) s+=c.h[k-1]*(m[fi(i+k,j,p)]-m[fi(i-k+1,j,p)]);
+    return s;
+}
+template<int H> __device__ __forceinline__ float dxb(
+        const float *m,int i,int j,size_t p,const fd_coeffs &c) {
+    float s=c.h[0]*(m[fi(i,j,p)]-m[fi(i-1,j,p)]);
+#pragma unroll
+    for(int k=2;k<=H;++k) s+=c.h[k-1]*(m[fi(i+k-1,j,p)]-m[fi(i-k,j,p)]);
+    return s;
+}
+template<int H> __device__ __forceinline__ float dyf(
+        const float *m,int i,int j,size_t p,const fd_coeffs &c) {
+    float s=c.h[0]*(m[fi(i,j+1,p)]-m[fi(i,j,p)]);
+#pragma unroll
+    for(int k=2;k<=H;++k) s+=c.h[k-1]*(m[fi(i,j+k,p)]-m[fi(i,j-k+1,p)]);
+    return s;
+}
+template<int H> __device__ __forceinline__ float dyb(
+        const float *m,int i,int j,size_t p,const fd_coeffs &c) {
+    float s=c.h[0]*(m[fi(i,j,p)]-m[fi(i,j-1,p)]);
+#pragma unroll
+    for(int k=2;k<=H;++k) s+=c.h[k-1]*(m[fi(i,j+k-1,p)]-m[fi(i,j-k,p)]);
+    return s;
+}
+
 /* Two regular 2-D kernels retain compact CPML storage. Boundary predicates
  * select the four CPML strips/corners while bulk threads follow the same
  * instruction stream without host/device state movement between kernels. */
-__global__ void velocity_fd4(device_fields d,int nx,int ny,int fw,int fs,size_t pitch,
-                             float dt,float dh,float hc1,float hc2,
-                             float *operands,int slot,size_t stride) {
+template<int H>
+__global__ void velocity_fd(device_fields d,int nx,int ny,int fw,int fs,size_t pitch,
+                            float dt,float dh,fd_coeffs hc,
+                            float *operands,int slot,size_t stride) {
     int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
     int j=1+(int)(blockIdx.y*blockDim.y+threadIdx.y);
     if(i>nx||j>ny) return;
-#define A(m,jj,ii) d.m[fi((ii),(jj),pitch)]
-    float sxx_x=hc1*(A(sxx,j,i+1)-A(sxx,j,i))+hc2*(A(sxx,j,i+2)-A(sxx,j,i-1));
-    float sxy_x=hc1*(A(sxy,j,i)-A(sxy,j,i-1))+hc2*(A(sxy,j,i+1)-A(sxy,j,i-2));
-    float sxy_y=hc1*(A(sxy,j,i)-A(sxy,j-1,i))+hc2*(A(sxy,j+1,i)-A(sxy,j-2,i));
-    float syy_y=hc1*(A(syy,j+1,i)-A(syy,j,i))+hc2*(A(syy,j+2,i)-A(syy,j-1,i));
+    float sxx_x=dxf<H>(d.sxx,i,j,pitch,hc);
+    float sxy_x=dxb<H>(d.sxy,i,j,pitch,hc);
+    float sxy_y=dyb<H>(d.sxy,i,j,pitch,hc);
+    float syy_y=dyf<H>(d.syy,i,j,pitch,hc);
 #define XCPML(hh) do { size_t m=xi((hh),j,fw),c=(size_t)((hh)-1); \
     d.psi_sxx_x[m]=d.b_x_half[c]*d.psi_sxx_x[m]+d.a_x_half[c]*sxx_x; \
     sxx_x=sxx_x/d.K_x_half[c]+d.psi_sxx_x[m]; \
@@ -292,22 +347,24 @@ __global__ void velocity_fd4(device_fields d,int nx,int ny,int fw,int fs,size_t 
     }
     d.vx[q]+=dt*d.rip[q]*fx/dh;
     d.vy[q]+=dt*d.rjp[q]*fy/dh;
-#undef A
 }
 
-__global__ void stress_fd4_l1(device_fields d,int nx,int ny,int fw,int fs,size_t pitch,
-                              float dt,float dh,float hc1,float hc2,
-                              float bip1,float bjm1,float cip1,float cjm1,
-                              float *operands,int slot,size_t stride) {
+/* FD4 keeps the legacy single-precision constant in the two memory terms;
+ * the legacy FD8 branch of update_s_visc_PML_PSV.c uses 2.0 (double).  The
+ * CUDA kernel mirrors whichever branch the CPU runs. */
+template<int H>
+__global__ void stress_fd_l1(device_fields d,int nx,int ny,int fw,int fs,size_t pitch,
+                             float dt,float dh,fd_coeffs hc,
+                             float bip1,float bjm1,float cip1,float cjm1,
+                             float *operands,int slot,size_t stride) {
     int i=1+(int)(blockIdx.x*blockDim.x+threadIdx.x);
     int j=1+(int)(blockIdx.y*blockDim.y+threadIdx.y);
     if(i>nx||j>ny) return;
-#define A(m,jj,ii) d.m[fi((ii),(jj),pitch)]
     float dhi=1.0f/dh,dth=dt/2.0f;
-    float vxx=(hc1*(A(vx,j,i)-A(vx,j,i-1))+hc2*(A(vx,j,i+1)-A(vx,j,i-2)))*dhi;
-    float vyx=(hc1*(A(vy,j,i+1)-A(vy,j,i))+hc2*(A(vy,j,i+2)-A(vy,j,i-1)))*dhi;
-    float vxy=(hc1*(A(vx,j+1,i)-A(vx,j,i))+hc2*(A(vx,j+2,i)-A(vx,j-1,i)))*dhi;
-    float vyy=(hc1*(A(vy,j,i)-A(vy,j-1,i))+hc2*(A(vy,j+1,i)-A(vy,j-2,i)))*dhi;
+    float vxx=dxb<H>(d.vx,i,j,pitch,hc)*dhi;
+    float vyx=dxf<H>(d.vy,i,j,pitch,hc)*dhi;
+    float vxy=dyf<H>(d.vx,i,j,pitch,hc)*dhi;
+    float vyy=dyb<H>(d.vy,i,j,pitch,hc)*dhi;
 #define XCPML(hh) do { size_t m=xi((hh),j,fw),c=(size_t)((hh)-1); \
     d.psi_vxx[m]=d.b_x[c]*d.psi_vxx[m]+d.a_x[c]*vxx; \
     vxx=vxx/d.K_x[c]+d.psi_vxx[m]; \
@@ -341,12 +398,17 @@ __global__ void stress_fd4_l1(device_fields d,int nx,int ny,int fw,int fs,size_t
     sxx_acc+=d.g[q]*(vxx+vyy)-(2.0*d.f[q]*vyy)+dth*oldp;
     syy_acc+=d.g[q]*(vxx+vyy)-(2.0*d.f[q]*vxx)+dth*oldq;
     float newr=bip1*(oldr*cip1-d.dip1[q]*(vxy+vyx));
-    float newp=bjm1*(oldp*cjm1-d.e1[q]*(vxx+vyy)+(2.0f*d.d1[q]*vyy));
-    float newq=bjm1*(oldq*cjm1-d.e1[q]*(vxx+vyy)+(2.0f*d.d1[q]*vxx));
+    float newp,newq;
+    if(H==2) {
+        newp=bjm1*(oldp*cjm1-d.e1[q]*(vxx+vyy)+(2.0f*d.d1[q]*vyy));
+        newq=bjm1*(oldq*cjm1-d.e1[q]*(vxx+vyy)+(2.0f*d.d1[q]*vxx));
+    } else {
+        newp=bjm1*(oldp*cjm1-d.e1[q]*(vxx+vyy)+(2.0*d.d1[q]*vyy));
+        newq=bjm1*(oldq*cjm1-d.e1[q]*(vxx+vyy)+(2.0*d.d1[q]*vxx));
+    }
     d.r1[q]=newr; d.p1[q]=newp; d.q1[q]=newq;
     sxy_acc+=dth*newr; sxx_acc+=dth*newp; syy_acc+=dth*newq;
     d.sxy[q]=sxy_acc; d.sxx[q]=sxx_acc; d.syy[q]=syy_acc;
-#undef A
 }
 
 /* PSV-P-3 flat free surface (docs/psv_p3_free_surface.md).  The ghost
@@ -430,9 +492,15 @@ int launch_surface_stress(denise_cuda_psv_fd4_l1_impl *c) {
 int launch_velocity(denise_cuda_psv_fd4_l1_impl *c,float *operands=nullptr,
                     int slot=0,size_t stride=0) {
     dim3 block(32,4),grid((c->config.nx+31)/32,(c->config.ny+3)/4);
-    velocity_fd4<<<grid,block>>>(c->fields,c->config.nx,c->config.ny,c->config.fw,
-        c->config.free_surface,c->full_nx,c->config.dt,c->config.dh,c->config.hc1,c->config.hc2,
-        operands,slot,stride);
+    fd_coeffs hc=make_coeffs(c->config);
+    if(c->config.fdorder==8)
+        velocity_fd<4><<<grid,block>>>(c->fields,c->config.nx,c->config.ny,c->config.fw,
+            c->config.free_surface,c->full_nx,c->config.dt,c->config.dh,hc,
+            operands,slot,stride);
+    else
+        velocity_fd<2><<<grid,block>>>(c->fields,c->config.nx,c->config.ny,c->config.fw,
+            c->config.free_surface,c->full_nx,c->config.dt,c->config.dh,hc,
+            operands,slot,stride);
     PSV_CUDA_CALL("velocity kernel launch",cudaGetLastError());
     return 0;
 }
@@ -447,10 +515,17 @@ int timed_velocity(denise_cuda_psv_fd4_l1_impl *c,cudaEvent_t a,cudaEvent_t b,fl
 int launch_stress(denise_cuda_psv_fd4_l1_impl *c,float *operands=nullptr,
                   int slot=0,size_t stride=0) {
     dim3 block(32,4),grid((c->config.nx+31)/32,(c->config.ny+3)/4);
-    stress_fd4_l1<<<grid,block>>>(c->fields,c->config.nx,c->config.ny,c->config.fw,
-        c->config.free_surface,c->full_nx,c->config.dt,c->config.dh,c->config.hc1,c->config.hc2,
-        c->config.bip1,c->config.bjm1,c->config.cip1,c->config.cjm1,
-        operands,slot,stride);
+    fd_coeffs hc=make_coeffs(c->config);
+    if(c->config.fdorder==8)
+        stress_fd_l1<4><<<grid,block>>>(c->fields,c->config.nx,c->config.ny,c->config.fw,
+            c->config.free_surface,c->full_nx,c->config.dt,c->config.dh,hc,
+            c->config.bip1,c->config.bjm1,c->config.cip1,c->config.cjm1,
+            operands,slot,stride);
+    else
+        stress_fd_l1<2><<<grid,block>>>(c->fields,c->config.nx,c->config.ny,c->config.fw,
+            c->config.free_surface,c->full_nx,c->config.dt,c->config.dh,hc,
+            c->config.bip1,c->config.bjm1,c->config.cip1,c->config.cjm1,
+            operands,slot,stride);
     PSV_CUDA_CALL("stress kernel launch",cudaGetLastError());
     return 0;
 }
@@ -604,25 +679,65 @@ __device__ __forceinline__ double adjoint_workspace(
     return (i>=1&&i<=nx&&j>=1&&j<=ny)?w[fi(i,j,pitch)]:0.0;
 }
 
+/* Transposes of dxf/dxb/dyf/dyb in double, gathered at the target cell:
+ * transpose of forward  x: sum_k h_k (w[i-k]   - w[i+k-1]),
+ * transpose of backward x: sum_k h_k (w[i-k+1] - w[i+k]).
+ * Same left-to-right accumulation as the former FD4 expressions. */
+#define PSV_W(m,ii,jj) adjoint_workspace((m),(ii),(jj),nx,ny,pitch)
+template<int H> __device__ __forceinline__ double tdxf(
+        const double *w,int i,int j,int nx,int ny,size_t pitch,const double *h) {
+    double s=h[0]*(PSV_W(w,i-1,j)-PSV_W(w,i,j));
+#pragma unroll
+    for(int k=2;k<=H;++k) s+=h[k-1]*(PSV_W(w,i-k,j)-PSV_W(w,i+k-1,j));
+    return s;
+}
+template<int H> __device__ __forceinline__ double tdxb(
+        const double *w,int i,int j,int nx,int ny,size_t pitch,const double *h) {
+    double s=h[0]*(PSV_W(w,i,j)-PSV_W(w,i+1,j));
+#pragma unroll
+    for(int k=2;k<=H;++k) s+=h[k-1]*(PSV_W(w,i-k+1,j)-PSV_W(w,i+k,j));
+    return s;
+}
+template<int H> __device__ __forceinline__ double tdyf(
+        const double *w,int i,int j,int nx,int ny,size_t pitch,const double *h) {
+    double s=h[0]*(PSV_W(w,i,j-1)-PSV_W(w,i,j));
+#pragma unroll
+    for(int k=2;k<=H;++k) s+=h[k-1]*(PSV_W(w,i,j-k)-PSV_W(w,i,j+k-1));
+    return s;
+}
+/* Adds the backward-y transpose term by term to s (for the asxy sum). */
+template<int H> __device__ __forceinline__ double tdyb_add(
+        double s,const double *w,int i,int j,int nx,int ny,size_t pitch,
+        const double *h) {
+#pragma unroll
+    for(int k=1;k<=H;++k) s+=h[k-1]*(PSV_W(w,i,j-k+1)-PSV_W(w,i,j+k));
+    return s;
+}
+template<int H> __device__ __forceinline__ double tdyb(
+        const double *w,int i,int j,int nx,int ny,size_t pitch,const double *h) {
+    double s=h[0]*(PSV_W(w,i,j)-PSV_W(w,i,j+1));
+#pragma unroll
+    for(int k=2;k<=H;++k) s+=h[k-1]*(PSV_W(w,i,j-k+1)-PSV_W(w,i,j+k));
+    return s;
+}
+#undef PSV_W
+
+template<int H>
 __global__ void adjoint_stress_gather(
-        adjoint_fields a,int nx,int ny,size_t pitch,float dh,float hc1,float hc2) {
+        adjoint_fields a,int nx,int ny,size_t pitch,float dh,fd_coeffs hc) {
     size_t q=(size_t)(blockIdx.x*blockDim.x+threadIdx.x);
-    size_t full=pitch*(size_t)(ny+6);
+    size_t full=pitch*(size_t)(ny+2*H+2);
     if(q>=full) return;
-    int j=(int)(q/pitch)-2,i=(int)(q%pitch)-2;
-#define W(m,ii,jj) adjoint_workspace(a.m,(ii),(jj),nx,ny,pitch)
-    double h1=(double)hc1,h2=(double)hc2;
-    double x=h1*(W(wxx,i,j)-W(wxx,i+1,j))+
-             h2*(W(wxx,i-1,j)-W(wxx,i+2,j));
-    double xy=h1*(W(wxy,i,j-1)-W(wxy,i,j))+
-              h2*(W(wxy,i,j-2)-W(wxy,i,j+1));
-    double yx=h1*(W(wyx,i-1,j)-W(wyx,i,j))+
-              h2*(W(wyx,i-2,j)-W(wyx,i+1,j));
-    double y=h1*(W(wyy,i,j)-W(wyy,i,j+1))+
-             h2*(W(wyy,i,j-1)-W(wyy,i,j+2));
+    int j=(int)(q/pitch)-H,i=(int)(q%pitch)-H;
+    double h[H];
+#pragma unroll
+    for(int k=0;k<H;++k) h[k]=(double)hc.h[k];
+    double x=tdxb<H>(a.wxx,i,j,nx,ny,pitch,h);
+    double xy=tdyf<H>(a.wxy,i,j,nx,ny,pitch,h);
+    double yx=tdxf<H>(a.wyx,i,j,nx,ny,pitch,h);
+    double y=tdyb<H>(a.wyy,i,j,nx,ny,pitch,h);
     a.avx[q]+=(x+xy)/(double)dh;
     a.avy[q]+=(yx+y)/(double)dh;
-#undef W
 }
 
 __global__ void adjoint_velocity_local(
@@ -711,29 +826,26 @@ __global__ void adjoint_surface_ghosts(
 __global__ void adjoint_surface_post(adjoint_fields a,int nx,size_t pitch) {
     int k=(int)(blockIdx.x*blockDim.x+threadIdx.x);
     if(k>=(int)pitch) return;
-    int i=k-2;
+    int i=k-psv_fd_halo;
     a.avx[fi(i,0,pitch)]=0.0; a.avx[fi(i,-1,pitch)]=0.0;
     a.avy[fi(i,0,pitch)]=0.0; a.avy[fi(i,-1,pitch)]=0.0;
     if(i>=1&&i<=nx) a.aq[fi(i,1,pitch)]+=a.saq[i];
 }
 
+template<int H>
 __global__ void adjoint_velocity_gather(
-        adjoint_fields a,int nx,int ny,size_t pitch,float hc1,float hc2) {
+        adjoint_fields a,int nx,int ny,size_t pitch,fd_coeffs hc) {
     size_t q=(size_t)(blockIdx.x*blockDim.x+threadIdx.x);
-    size_t full=pitch*(size_t)(ny+6);
+    size_t full=pitch*(size_t)(ny+2*H+2);
     if(q>=full) return;
-    int j=(int)(q/pitch)-2,i=(int)(q%pitch)-2;
-#define W(m,ii,jj) adjoint_workspace(a.m,(ii),(jj),nx,ny,pitch)
-    double h1=(double)hc1,h2=(double)hc2;
-    a.asxx[q]+=h1*(W(wxx,i-1,j)-W(wxx,i,j))+
-               h2*(W(wxx,i-2,j)-W(wxx,i+1,j));
-    a.asxy[q]+=h1*(W(wyx,i,j)-W(wyx,i+1,j))+
-               h2*(W(wyx,i-1,j)-W(wyx,i+2,j))+
-               h1*(W(wxy,i,j)-W(wxy,i,j+1))+
-               h2*(W(wxy,i,j-1)-W(wxy,i,j+2));
-    a.asyy[q]+=h1*(W(wyy,i,j-1)-W(wyy,i,j))+
-               h2*(W(wyy,i,j-2)-W(wyy,i,j+1));
-#undef W
+    int j=(int)(q/pitch)-H,i=(int)(q%pitch)-H;
+    double h[H];
+#pragma unroll
+    for(int k=0;k<H;++k) h[k]=(double)hc.h[k];
+    a.asxx[q]+=tdxf<H>(a.wxx,i,j,nx,ny,pitch,h);
+    a.asxy[q]+=tdyb_add<H>(tdxb<H>(a.wyx,i,j,nx,ny,pitch,h),
+                           a.wxy,i,j,nx,ny,pitch,h);
+    a.asyy[q]+=tdyf<H>(a.wyy,i,j,nx,ny,pitch,h);
 }
 
 }  // namespace
@@ -1064,8 +1176,12 @@ int launch_adjoint_operator(denise_cuda_psv_forward *f,int timestep,
         c.config.ny,c.config.fw,c.config.free_surface,c.full_nx,c.config.dt,
         c.config.bjm1,c.config.cjm1);
     rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
-    adjoint_stress_gather<<<linear_grid,linear_block>>>(f->adjoint,c.config.nx,
-        c.config.ny,c.full_nx,c.config.dh,c.config.hc1,c.config.hc2);
+    if(c.config.fdorder==8)
+        adjoint_stress_gather<4><<<linear_grid,linear_block>>>(f->adjoint,
+            c.config.nx,c.config.ny,c.full_nx,c.config.dh,make_coeffs(c.config));
+    else
+        adjoint_stress_gather<2><<<linear_grid,linear_block>>>(f->adjoint,
+            c.config.nx,c.config.ny,c.full_nx,c.config.dh,make_coeffs(c.config));
     rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
     if(c.config.free_surface) {
         adjoint_surface_post<<<(int)((c.full_nx+127)/128),128>>>(f->adjoint,
@@ -1085,8 +1201,12 @@ int launch_adjoint_operator(denise_cuda_psv_forward *f,int timestep,
         c.config.ny,c.config.fw,c.config.free_surface,c.full_nx,c.config.dt,
         c.config.dh);
     rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
-    adjoint_velocity_gather<<<linear_grid,linear_block>>>(f->adjoint,c.config.nx,
-        c.config.ny,c.full_nx,c.config.hc1,c.config.hc2);
+    if(c.config.fdorder==8)
+        adjoint_velocity_gather<4><<<linear_grid,linear_block>>>(f->adjoint,
+            c.config.nx,c.config.ny,c.full_nx,make_coeffs(c.config));
+    else
+        adjoint_velocity_gather<2><<<linear_grid,linear_block>>>(f->adjoint,
+            c.config.nx,c.config.ny,c.full_nx,make_coeffs(c.config));
     rc=cudaGetLastError(); if(rc!=cudaSuccess) goto fail;
     ++f->adjoint_stats.steps;
     f->adjoint_stats.kernel_launches+=f->native_gradient_storage?7:5;
@@ -1119,7 +1239,8 @@ int denise_cuda_psv_fd4_l1_create(const denise_cuda_psv_fd4_l1_config *cfg,
     psv_last_error[0]='\0';
     if(!output) return contract_failure("create",__FILE__,__LINE__,"context output is null");
     *output=nullptr;
-    if(validate_config(cfg,"create")!=0||validate_host(initial)!=0) return -1;
+    if(validate_config(cfg,"create")!=0||
+       validate_host(initial,-(cfg->fdorder/2))!=0) return -1;
     size_t bytes,fnx,fny,full,x,y;
     if(calculate_sizes(cfg,&fnx,&fny,&full,&x,&y,&bytes)!=0) return -1;
     denise_cuda_device_info info;
@@ -1130,6 +1251,7 @@ int denise_cuda_psv_fd4_l1_create(const denise_cuda_psv_fd4_l1_config *cfg,
     if(bytes>info.usable_budget_bytes)
         return contract_failure("create aggregate VRAM budget",__FILE__,__LINE__,
             "mandatory state %zu exceeds usable budget %zu",bytes,info.usable_budget_bytes);
+    if(set_device_halo(cfg->fdorder/2)!=0) return -1;
     denise_cuda_psv_fd4_l1 *ctx=new(std::nothrow) denise_cuda_psv_fd4_l1();
     if(!ctx) return contract_failure("create",__FILE__,__LINE__,"host allocation failed");
     std::memset(ctx,0,sizeof(*ctx));
@@ -1178,6 +1300,7 @@ int denise_cuda_psv_fd4_l1_download(denise_cuda_psv_fd4_l1 *ctx,
                                          "context or output is null");
     denise_cuda_psv_fd4_l1_impl &c=ctx->impl;
     size_t f=c.full_elements,x=c.x_cpml_elements,y=c.y_cpml_elements;
+    const int lo=-(c.config.fdorder/2);
     device_fields &d=c.fields;
     cudaEvent_t a=nullptr,b=nullptr;
     cudaError_t rc=cudaEventCreate(&a);
@@ -1187,12 +1310,12 @@ int denise_cuda_psv_fd4_l1_download(denise_cuda_psv_fd4_l1 *ctx,
     rc=cudaEventRecord(a); if(rc!=cudaSuccess) goto fail;
 #define DM(host,dev,row,col,count) do { rc=d2h(&(host)[row][col],(dev),(count),&c.stats); if(rc!=cudaSuccess) goto fail; } while(0)
 #define DT(host,dev,row,col,count) do { rc=d2h(&(host)[row][col][1],(dev),(count),&c.stats); if(rc!=cudaSuccess) goto fail; } while(0)
-    DM(h->vx,d.vx,-2,-2,f); DM(h->vy,d.vy,-2,-2,f);
-    DM(h->sxx,d.sxx,-2,-2,f); DM(h->syy,d.syy,-2,-2,f); DM(h->sxy,d.sxy,-2,-2,f);
-    DT(h->r,d.r1,-2,-2,f); DT(h->p,d.p1,-2,-2,f); DT(h->q,d.q1,-2,-2,f);
-    DM(h->rip,d.rip,-2,-2,f); DM(h->rjp,d.rjp,-2,-2,f);
-    DM(h->fipjp,d.fipjp,-2,-2,f); DM(h->f,d.f,-2,-2,f); DM(h->g,d.g,-2,-2,f);
-    DT(h->dip,d.dip1,-2,-2,f); DT(h->d,d.d1,-2,-2,f); DT(h->e,d.e1,-2,-2,f);
+    DM(h->vx,d.vx,lo,lo,f); DM(h->vy,d.vy,lo,lo,f);
+    DM(h->sxx,d.sxx,lo,lo,f); DM(h->syy,d.syy,lo,lo,f); DM(h->sxy,d.sxy,lo,lo,f);
+    DT(h->r,d.r1,lo,lo,f); DT(h->p,d.p1,lo,lo,f); DT(h->q,d.q1,lo,lo,f);
+    DM(h->rip,d.rip,lo,lo,f); DM(h->rjp,d.rjp,lo,lo,f);
+    DM(h->fipjp,d.fipjp,lo,lo,f); DM(h->f,d.f,lo,lo,f); DM(h->g,d.g,lo,lo,f);
+    DT(h->dip,d.dip1,lo,lo,f); DT(h->d,d.d1,lo,lo,f); DT(h->e,d.e1,lo,lo,f);
     DM(h->psi_sxx_x,d.psi_sxx_x,1,1,x); DM(h->psi_sxy_x,d.psi_sxy_x,1,1,x);
     DM(h->psi_vxx,d.psi_vxx,1,1,x); DM(h->psi_vyx,d.psi_vyx,1,1,x);
     DM(h->psi_syy_y,d.psi_syy_y,1,1,y); DM(h->psi_sxy_y,d.psi_sxy_y,1,1,y);
@@ -1230,6 +1353,7 @@ int denise_cuda_psv_fd4_l1_download_mutable(
                                 "one or more mutable host fields are null");
     denise_cuda_psv_fd4_l1_impl &c=ctx->impl;
     size_t f=c.full_elements,x=c.x_cpml_elements,y=c.y_cpml_elements;
+    const int lo=-(c.config.fdorder/2);
     device_fields &d=c.fields;
     cudaEvent_t a=nullptr,b=nullptr;
     cudaError_t rc=cudaEventCreate(&a);
@@ -1239,9 +1363,9 @@ int denise_cuda_psv_fd4_l1_download_mutable(
     rc=cudaEventRecord(a); if(rc!=cudaSuccess) goto fail;
 #define DMM(host,dev,row,col,count) do { rc=d2h(&(host)[row][col],(dev),(count),&c.stats); if(rc!=cudaSuccess) goto fail; } while(0)
 #define DMT(host,dev,row,col,count) do { rc=d2h(&(host)[row][col][1],(dev),(count),&c.stats); if(rc!=cudaSuccess) goto fail; } while(0)
-    DMM(h->vx,d.vx,-2,-2,f); DMM(h->vy,d.vy,-2,-2,f);
-    DMM(h->sxx,d.sxx,-2,-2,f); DMM(h->syy,d.syy,-2,-2,f); DMM(h->sxy,d.sxy,-2,-2,f);
-    DMT(h->r,d.r1,-2,-2,f); DMT(h->p,d.p1,-2,-2,f); DMT(h->q,d.q1,-2,-2,f);
+    DMM(h->vx,d.vx,lo,lo,f); DMM(h->vy,d.vy,lo,lo,f);
+    DMM(h->sxx,d.sxx,lo,lo,f); DMM(h->syy,d.syy,lo,lo,f); DMM(h->sxy,d.sxy,lo,lo,f);
+    DMT(h->r,d.r1,lo,lo,f); DMT(h->p,d.p1,lo,lo,f); DMT(h->q,d.q1,lo,lo,f);
     DMM(h->psi_sxx_x,d.psi_sxx_x,1,1,x); DMM(h->psi_sxy_x,d.psi_sxy_x,1,1,x);
     DMM(h->psi_vxx,d.psi_vxx,1,1,x); DMM(h->psi_vyx,d.psi_vyx,1,1,x);
     DMM(h->psi_syy_y,d.psi_syy_y,1,1,y); DMM(h->psi_sxy_y,d.psi_sxy_y,1,1,y);
@@ -1496,6 +1620,8 @@ bool checkpoint_compatible(const denise_cuda_psv_forward_config &a,
         std::memcmp(&x.dh,&y.dh,sizeof(float))==0&&
         std::memcmp(&x.hc1,&y.hc1,sizeof(float))==0&&
         std::memcmp(&x.hc2,&y.hc2,sizeof(float))==0&&
+        std::memcmp(&x.hc3,&y.hc3,sizeof(float))==0&&
+        std::memcmp(&x.hc4,&y.hc4,sizeof(float))==0&&
         std::memcmp(&x.bip1,&y.bip1,sizeof(float))==0&&
         std::memcmp(&x.bjm1,&y.bjm1,sizeof(float))==0&&
         std::memcmp(&x.cip1,&y.cip1,sizeof(float))==0&&
@@ -1573,7 +1699,7 @@ int denise_cuda_psv_forward_create(
     if(!host) return contract_failure("forward create",__FILE__,__LINE__,
                                       "host adapter is null");
     denise_cuda_psv_forward_stats plan;
-    if(calculate_forward_plan(cfg,&plan)!=0||validate_host(&host->core)!=0) return -1;
+    if(calculate_forward_plan(cfg,&plan)!=0||validate_host(&host->core,-(cfg->core.fdorder/2))!=0) return -1;
     if(!host->source_positions||!host->source_positions[1]||!host->source_positions[2]||
        !host->source_signals||!host->source_signals[1]||
        !host->receiver_positions||!host->receiver_positions[1]||!host->receiver_positions[2]||
@@ -1617,6 +1743,7 @@ int denise_cuda_psv_forward_create(
         return contract_failure("forward create aggregate VRAM budget",__FILE__,__LINE__,
             "mandatory forward state %zu exceeds usable budget %zu",
             plan.total_mandatory_bytes,info.usable_budget_bytes);
+    if(set_device_halo(cfg->core.fdorder/2)!=0) return -1;
 
     denise_cuda_psv_forward *f=new(std::nothrow) denise_cuda_psv_forward();
     denise_cuda_psv_fd4_l1 *core=new(std::nothrow) denise_cuda_psv_fd4_l1();
@@ -2501,7 +2628,7 @@ int denise_cuda_psv_physical_gradient_prepare(
     size_t cells=(size_t)f->config.core.nx*(size_t)f->config.core.ny;
     size_t field_bytes=cells*sizeof(float);
     size_t row_bytes=(size_t)f->config.core.nx*sizeof(float);
-    size_t host_pitch=(size_t)(f->config.core.nx+6)*sizeof(float);
+    size_t host_pitch=(size_t)(f->config.core.nx+f->config.core.fdorder+2)*sizeof(float);
     const float *source[7]={&material->prho[1][1],&material->ppi[1][1],
         &material->pu[1][1],&material->ptaus[1][1],&material->ptaup[1][1],
         &material->puipjp[1][1],&material->ptausipjp[1][1]};
