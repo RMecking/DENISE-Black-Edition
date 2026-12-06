@@ -438,16 +438,19 @@ void FWI_PSV()
       if(!visco_psv_exact_supported())
         err(" Viscoelastic P/SV FWI is exact only for sequential-source NCOLORS=1 READMOD=1 L=1, INVMAT1=1, GRAD_FORM=2, DTINV=NDT=1, LNORM=2, FD4, CPML interior, with supported local domains. ");
       if(!READMOD || nsrc<1 || GRAD_METHOD!=1 || EPRECOND!=0 ||
-         MODEL_FILTER!=0 || INV_STF!=0 || (TIME_FILT!=0 && TIME_FILT!=1) || GRAVITY!=0 || ROWI!=0)
-        err(" Exact viscoelastic P/SV FWI requires READMOD=1, sequential sources, GRAD_METHOD=1, TIME_FILT=0/1, and no model filtering, preconditioning, STF, gravity, or ROWI. ");
+         MODEL_FILTER!=0 || (TIME_FILT!=0 && TIME_FILT!=1) || GRAVITY!=0 || ROWI!=0)
+        err(" Exact viscoelastic P/SV FWI requires READMOD=1, sequential sources, GRAD_METHOD=1, TIME_FILT=0/1, and no model filtering, preconditioning, gravity, or ROWI. ");
       /* E-7/E-14 is qualified only for the unweighted velocity residual.
        * Check every newly supported stage; preserve unfiltered single-shot M8. */
       /* PSV-P-3b: TIMEWIN 1, OFFSET_MUTE, TRKILL and record 171 select
        * the diagonal data operator of the exact objective (W^2 r). */
-      if((TIME_FILT || nsrc>1 || visco_psv_exact_data_selection_active()) &&
+      /* PSV-P-3c: INV_STF 1/3 uses the same data operator. */
+      if((TIME_FILT || nsrc>1 || visco_psv_exact_data_selection_active() || INV_STF!=0) &&
          (SEISMO!=1 || N_ORDER!=0 || NORMALIZE!=0 || TIMELAPSE!=0 || QUELLTYPB!=1))
         err(" New exact visco PSV data operator requires SEISMO=1, N_ORDER=NORMALIZE=TIMELAPSE=0 and QUELLTYPB=1; transformed/weighted residuals are not qualified (data selection: TIMEWIN 0/1, OFFSET_MUTE, TRKILL, record 171). ");
       visco_psv_exact_data_selection_stage(nstage, acq.recpos, ntr_glob, acq.srcpos, nsrc, READREC);
+      /* PSV-P-3c: source estimation state and validation of the stage. */
+      visco_psv_exact_stf_stage_begin(nstage, nsrc, acq.srcpos);
       if(TIME_FILT && (ORDER<1 || !isfinite(FC_END) || !isfinite(FC_START) ||
          FC_END<=0.0f || FC_END>=0.5f/DT || FC_START<0.0f || FC_START>=FC_END))
         err(" Exact visco PSV frequency stages require positive ORDER and 0 <= FC_START < FC_END < Nyquist. ");
@@ -667,6 +670,11 @@ void FWI_PSV()
       L2t[4] = L2sum;
 
       if(exact_visco_fwi){
+        /* PSV-P-3c: signals of this gradient evaluation, before the stage filter. */
+        if(visco_psv_exact_stf_active()){
+          extern char INV_MODELFILE[STRING_SIZE];
+          visco_psv_exact_stf_write(INV_MODELFILE,nstage,iter);
+        }
         if(distributed_exact_gradient_only()){
           if(MYID==0){
             fprintf(FPL2,"0.0 0.0 0.0 0.0 %e 0.0 0.0 %e %d\n",

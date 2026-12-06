@@ -24,8 +24,11 @@ if (MYID==0){
 
 /* PSV-P-3b: the exact visco-PSV path with a data selection uses its own
  * weighted residual (adjoint source W^2 r); everything else is unchanged.
- * PHYSICS is checked because FWI_AC calls this function as well. */
-if(PHYSICS==1 && visco_psv_exact_supported() && visco_psv_exact_data_selection_active()){
+ * PHYSICS is checked because FWI_AC calls this function as well.
+ * PSV-P-3c: an estimated source signal (INV_STF 1/3) uses it as well, so
+ * that the estimation and the objective share the weights W. */
+if(PHYSICS==1 && visco_psv_exact_supported() &&
+   (visco_psv_exact_data_selection_active() || visco_psv_exact_stf_active())){
    visco_psv_exact_selected_residual(seisPSV,seisPSVfwi,recpos,recpos_loc,ntr_glob,ntr,nsrc_glob,srcpos,ishot,ns,iter,swstestshot);
    return;
 }
