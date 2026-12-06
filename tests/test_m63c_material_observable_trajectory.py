@@ -17,6 +17,7 @@ from tests.utilities.m63c_material_observable_reference import (
     CASES,
     forward_trajectory,
 )
+from tests.utilities.mpi_json import read_json_records
 
 
 def _relative_l2(actual, expected):
@@ -181,7 +182,7 @@ def _run(c7a_harness, tmp_path, observable_case, *, dtinv=1, overlap=False):
         timeout=60,
     )
     assert result.returncode == 0, result.stdout
-    records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    records = read_json_records(result.stdout)
     assert len(records) == 1, result.stdout
     return records[0], output
 

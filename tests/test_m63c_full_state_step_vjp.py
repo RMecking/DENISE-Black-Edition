@@ -23,6 +23,7 @@ from tests.utilities.m63c_full_state_step_reference import (
     state_dot,
     transpose,
 )
+from tests.utilities.mpi_json import read_json_records
 
 
 def _signal(case):
@@ -198,7 +199,7 @@ def _run_compiled_case(c5a_harness, tmp_path, case):
     ]
     result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
     assert result.returncode == 0, result.stdout
-    records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    records = read_json_records(result.stdout)
     assert len(records) == 1, result.stdout
     return records[0], output
 
@@ -233,9 +234,7 @@ def test_compiled_step_rejects_same_axis_cpml_overlap(c5a_harness, tmp_path):
         timeout=30,
     )
     assert result.returncode == 0, result.stdout
-    records = [
-        json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")
-    ]
+    records = read_json_records(result.stdout)
     assert records == [{"precondition_status": -2}]
 
 

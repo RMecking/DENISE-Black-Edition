@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import re
@@ -12,6 +11,7 @@ import subprocess
 import pytest
 
 from tests.utilities.sh_s2_link import S2_LINK_SOURCES
+from tests.utilities.mpi_json import read_json_records
 
 
 def _compact(text: str) -> str:
@@ -139,7 +139,7 @@ def _run(launcher: str, executable: Path, ranks: int, mode: str) -> dict[str, ob
         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180, env=os.environ.copy(),
     )
     assert completed.returncode == 0, completed.stdout
-    rows = [json.loads(line) for line in completed.stdout.splitlines() if line.startswith("{")]
+    rows = read_json_records(completed.stdout)
     assert len(rows) == 1, completed.stdout
     return rows[0]
 

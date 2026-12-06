@@ -25,6 +25,8 @@ import subprocess
 
 import pytest
 
+from tests.utilities.mpi_json import read_json_records
+
 REFERENCE = "tests/utilities/sh_k7_reference/visco_sh_full_state_adjoint_step_base.c"
 REFERENCE_BLOB = "a13d88a0c28775b5f46aa85615c66013fdd502f2"
 STEPS = 4
@@ -94,7 +96,7 @@ def _run(k7_harness, case, inject="none"):
     result = subprocess.run(command, text=True, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, timeout=120)
     assert result.returncode == 0, result.stdout
-    return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    return read_json_records(result.stdout)
 
 
 def test_reference_is_the_frozen_base_step(repository_root: Path) -> None:

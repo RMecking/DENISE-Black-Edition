@@ -1,10 +1,11 @@
 """FLUID-3C1: focused native-FP32 reader I/O and collective transaction gates."""
 from pathlib import Path
-import json
 import os
 import subprocess
 import numpy as np
 import pytest
+
+from tests.utilities.mpi_json import read_json_records
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -58,7 +59,7 @@ def run(exe, directory, mode, prefix, topology=(1, 1), bad_rank=-1, bad_prefix=N
                str(mode), str(px), str(py), str(prefix), str(out),
                str(bad_rank), str(bad_prefix or prefix), str(fail_alloc)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-    records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    records = read_json_records(result.stdout)
     assert len(records) == px * py, result.stdout + result.stderr
     return result, records, out
 

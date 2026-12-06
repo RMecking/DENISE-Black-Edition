@@ -19,6 +19,7 @@ from tests.utilities.m63c_single_step_material_bridge_reference import (
     relative_l2,
     split_cases,
 )
+from tests.utilities.mpi_json import read_json_records
 
 
 CASES = (
@@ -73,7 +74,7 @@ def _run(bridge_harness, tmp_path, case, sentinel=0):
     ]
     result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
     assert result.returncode == 0, result.stdout
-    records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    records = read_json_records(result.stdout)
     assert len(records) == 1, result.stdout
     outputs = []
     for rank in range(npx * npy):

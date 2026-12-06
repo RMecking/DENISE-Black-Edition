@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 
 import pytest
+
+from tests.utilities.mpi_json import read_json_records
 
 
 def _read(root: Path, name: str) -> str:
@@ -74,7 +75,7 @@ def _run(executable: Path, mode: str, ranks: int, root: Path, *, asan: bool = Fa
         environment = {**__import__("os").environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"}
     result = subprocess.run([launcher, "-n", str(ranks), str(executable), mode], cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment, timeout=90)
     assert result.returncode == 0, result.stdout
-    rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    rows = read_json_records(result.stdout)
     assert rows == [{"mode": mode, "ok": True}], result.stdout
     return rows[0]
 

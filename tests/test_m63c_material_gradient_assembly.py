@@ -31,6 +31,7 @@ from tests.utilities.m63c_material_gradient_assembly_reference import (
     wrong_q_chain_before_matcopy,
 )
 from tests.utilities.m63c_material_map_reference import QMapping, physical_mapping
+from tests.utilities.mpi_json import read_json_records
 
 
 TOPOLOGIES = ((1, 1), (2, 1), (1, 2), (2, 2), (3, 2))
@@ -164,8 +165,7 @@ def _run(harness, directory, npx, npy, layout, invmat1, qmode,
     result = subprocess.run(command, text=True, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, timeout=60)
     assert result.returncode == 0, result.stdout
-    records = [json.loads(line) for line in result.stdout.splitlines()
-               if line.startswith("{")]
+    records = read_json_records(result.stdout)
     assert len(records) == 1, result.stdout
     return records[0]
 
