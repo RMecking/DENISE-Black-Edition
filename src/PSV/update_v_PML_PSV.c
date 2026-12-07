@@ -451,6 +451,8 @@ for (j=ny1;j<=ny2;j++){
                            sxy_y = sxy_y / K_y[h1] + psi_sxy_y[h1][i]; 
 
         }                       
+                           /* PSV-P-4: exact visco-PSV recording, as in case 4 */
+                           if(sw==0) visco_psv_exact_velocity(j,i,sxx_x+sxy_y,sxy_x+syy_y);
                            if(GRAD_FORM==1){
 
                               if(sw==0){

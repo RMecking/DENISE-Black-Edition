@@ -30,11 +30,11 @@ struct visco_psv_checkpoint {
 static void require_supported(void) {
     int halo = FDORDER / 2 + 1;
     if (MODE != 1 || L != 1 || INVMAT1 != 1 || GRAD_FORM != 2 ||
-        FDORDER != 4 ||
+        (FDORDER != 4 && FDORDER != 8) ||
         BOUNDARY || FW <= 0 || NDT != 1 || DTINV != 1 || LNORM != 2 ||
         READMOD != 1 || NSRC != 1 || NX < halo || NY < halo ||
         NX < FW || NY < FW)
-        err(" Exact visco PSV checkpointing supports MODE=1, one-source L=1 FD4, INVMAT1=1, GRAD_FORM=2, NDT=DTINV=1, LNORM=2, READMOD=1, CPML interior only, with local domains large enough for FD and CPML halos. ");
+        err(" Exact visco PSV checkpointing supports MODE=1, one-source L=1 FD4/FD8, INVMAT1=1, GRAD_FORM=2, NDT=DTINV=1, LNORM=2, READMOD=1, CPML interior only, with local domains large enough for FD and CPML halos. ");
 }
 
 static void require_layout(const struct visco_psv_checkpoint *checkpoint) {
@@ -102,7 +102,8 @@ struct visco_psv_checkpoint *visco_psv_checkpoint_create(void) {
     checkpoint->ndt = NDT; checkpoint->dtinv = DTINV;
     checkpoint->lnorm = LNORM; checkpoint->readmod = READMOD;
     checkpoint->free_surface = FREE_SURF; checkpoint->boundary = BOUNDARY;
-    checkpoint->full_count = (size_t)(NX + 6) * (NY + 6);
+    checkpoint->full_count = (size_t)(NX + 2 * (FDORDER / 2 + 1)) *
+                             (NY + 2 * (FDORDER / 2 + 1));
     checkpoint->x_cpml_count = (size_t)NY * 2 * FW;
     checkpoint->y_cpml_count = (size_t)NX * 2 * FW;
     checkpoint->payload_count = 8 * checkpoint->full_count +
@@ -132,7 +133,7 @@ void visco_psv_checkpoint_capture(struct visco_psv_checkpoint *checkpoint,
                                   const struct wavePSV *wave,
                                   const struct wavePSV_PML *pml,
                                   int timestep) {
-    int lo = -2, jhi = NY + 3, ihi = NX + 3;
+    int nd = FDORDER / 2 + 1, lo = -nd + 1, jhi = NY + nd, ihi = NX + nd;
     require_layout(checkpoint);
     if (!wave || !pml || timestep < 0 || timestep > NT)
         err(" Invalid exact visco PSV checkpoint capture. ");
@@ -158,7 +159,7 @@ void visco_psv_checkpoint_capture(struct visco_psv_checkpoint *checkpoint,
 void visco_psv_checkpoint_restore(const struct visco_psv_checkpoint *checkpoint,
                                   struct wavePSV *wave,
                                   struct wavePSV_PML *pml) {
-    int lo = -2, jhi = NY + 3, ihi = NX + 3;
+    int nd = FDORDER / 2 + 1, lo = -nd + 1, jhi = NY + nd, ihi = NX + nd;
     require_layout(checkpoint);
     if (!wave || !pml) err(" Invalid exact visco PSV checkpoint restore. ");
     copy_flat_to_matrix(wave->pvx, checkpoint->field[VX], lo, jhi, lo, ihi);

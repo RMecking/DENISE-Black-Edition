@@ -28,6 +28,8 @@ void visco_psv_exact_strain(int j, int i, float a, float b, float c, float d) {
 void visco_psv_exact_velocity(int j, int i, float a, float b) {
     (void)j; (void)i; (void)a; (void)b;
 }
+/* PSV-P-4: the hooks above never record here (the harness runs FD4) */
+int visco_psv_exact_hooks_live(void) { return 0; }
 
 static void read_all(FILE *in, void *p, size_t size, size_t n) {
     if (fread(p, size, n, in) != n) { fprintf(stderr, "short input\n"); exit(2); }

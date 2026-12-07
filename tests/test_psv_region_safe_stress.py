@@ -46,3 +46,6 @@ def test_full_and_split_stress_updates_are_byte_identical(
     assert "ALL_REGION_ORACLES_PASS" in result.stdout
     assert "FAST_PATH full=182 split=182" in result.stdout
     assert "EXACT_RECORDS fields=6 strain_hits=once" in result.stdout
+    # PSV-P-4: with the exact hooks live the FD8 bulk path is off and the
+    # case-8 loop produces the same bytes as the bulk path
+    assert "FD8_HOOKS_LIVE bulk=182 live=0 same_bytes strain_hits=once" in result.stdout

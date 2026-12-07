@@ -22,7 +22,7 @@ static int validate_cuda_envelope(int nsrc_local,int ntr,int mode) {
     extern int FDORDER,L,NPROCX,NPROCY,BOUNDARY,FREE_SURF;
     extern int MODE,QUELLTYP,SEISMO,NDT,SNAP,INV_STF,INVMAT1;
     extern int GRAD_FORM,DTINV,LNORM,READMOD,FW,Q_PARAMETERIZATION_MODE,NSRC;
-    int common=L==1&&FDORDER==4&&NPROCX==1&&NPROCY==1&&
+    int common=L==1&&(FDORDER==4||FDORDER==8)&&NPROCX==1&&NPROCY==1&&
         BOUNDARY==0&&(FREE_SURF==0||visco_psv_exact_free_surface())&&
         nsrc_local==1&&QUELLTYP==1&&
         SEISMO==1&&NDT==1&&SNAP==0&&
@@ -201,6 +201,7 @@ int denise_cuda_psv_dispatch(
     config.core.mode=0; config.core.logical_device=0;
     config.core.dt=DT; config.core.dh=DH;
     config.core.hc1=hc[1]; config.core.hc2=hc[2];
+    if(FDORDER>=8) { config.core.hc3=hc[3]; config.core.hc4=hc[4]; }
     config.core.bip1=material->bip[1]; config.core.bjm1=material->bjm[1];
     config.core.cip1=material->cip[1]; config.core.cjm1=material->cjm[1];
     config.core.safety_reserve_bytes=(size_t)64*1024*1024;

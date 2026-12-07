@@ -12,6 +12,7 @@
 
 void visco_psv_exact_strain(int j, int i, float vxx, float vyx,
                             float vxy, float vyy);
+int visco_psv_exact_hooks_live(void);
 
 #ifdef DENISE_REGION_TEST_HOOKS
 static size_t region_test_fd8_l1_fast_cells;
@@ -74,8 +75,11 @@ void update_s_visc_PML_PSV(int nx1, int nx2, int ny1, int ny2,
 	if ((POS[2]==0) && (bulk_iy1<=FW)) bulk_iy1=FW+1;
 	if ((POS[2]==NPROCY-1) && (bulk_iy2>domain_ny-FW))
 		bulk_iy2=domain_ny-FW;
+	/* PSV-P-4: the bulk path has no recording hook; it is bitwise the case-8
+	 * loop, so switching it off while the exact hooks record keeps values. */
 	bulk_fd8_l1=(FDORDER==8) && (L==1) &&
-	             (bulk_ix1<=bulk_ix2) && (bulk_iy1<=bulk_iy2);
+	             (bulk_ix1<=bulk_ix2) && (bulk_iy1<=bulk_iy2) &&
+	             !((mode==0) && visco_psv_exact_hooks_live());
 	if (bulk_fd8_l1) {
 #ifdef DENISE_REGION_TEST_HOOKS
 		region_test_fd8_l1_fast_cells+=(size_t)(bulk_ix2-bulk_ix1+1)*
@@ -561,6 +565,9 @@ void update_s_visc_PML_PSV(int nx1, int nx2, int ny1, int ny2,
         
         }
 
+	/* PSV-P-4: exact visco-PSV recording, as in case 4 (the bulk fast
+	 * path above is switched off while the hooks record) */
+	if(mode==0) visco_psv_exact_strain(j,i,vxx,vyx,vxy,vyy);
 	/* computing sums of the old memory variables */
 			sumr=sump=sumq=0.0;
 			for (l=1;l<=L;l++){

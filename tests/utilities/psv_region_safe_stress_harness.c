@@ -25,6 +25,12 @@ void visco_psv_exact_strain(int j, int i, float vxx, float vyx,
     record_hits[j][i]++;
 }
 
+/* PSV-P-4: the FD8 bulk path is switched off while the exact hooks record
+ * (mode 0).  0 keeps the region cases on the bulk path; the FD8 hooks-live
+ * case below sets 1 and checks that the case-8 loop gives the same bytes. */
+static int hooks_live;
+int visco_psv_exact_hooks_live(void) { return hooks_live; }
+
 void update_s_visc_PSV_region_test_reset(void);
 size_t update_s_visc_PSV_region_test_fast_cells(void);
 
@@ -308,8 +314,32 @@ static int outside_region_unchanged(void) {
     return ok;
 }
 
+static int fd8_hooks_live_uses_loop(size_t *fast_bulk, size_t *fast_live) {
+    struct coefficients c = make_coefficients();
+    struct state bulk = make_state(), loop = make_state();
+    struct rect whole = {1, NX, 1, NY};
+    int ok;
+    FDORDER = 8; FW = 2; NPROCX = NPROCY = 1; POS[1] = POS[2] = 0;
+    hooks_live = 0;
+    clear_records();
+    update_s_visc_PSV_region_test_reset();
+    call_viscous(&bulk, &c, whole);
+    *fast_bulk = update_s_visc_PSV_region_test_fast_cells();
+    hooks_live = 1;
+    clear_records();
+    update_s_visc_PSV_region_test_reset();
+    call_viscous(&loop, &c, whole);
+    *fast_live = update_s_visc_PSV_region_test_fast_cells();
+    hooks_live = 0;
+    ok = *fast_bulk > 0 && *fast_live == 0 && same_mutable(&bulk, &loop, 1) && records_once();
+    free_state(&bulk); free_state(&loop); free_coefficients(&c);
+    if (!ok) fprintf(stderr, "fd8 hooks-live loop differs from the bulk path\n");
+    else printf("PASS visco_fd8_l1_hooks_live_loop\n");
+    return ok;
+}
+
 int main(void) {
-    size_t full = 0, split = 0, fd8_full = 0, fd8_split = 0;
+    size_t full = 0, split = 0, fd8_full = 0, fd8_split = 0, fd8_bulk = 0, fd8_live = 0;
     int ok = 1;
     FP = stdout;
     ok &= run_case("elastic_fd4_no_cpml_interior", 0, 4, 0, 3, 3, 1, 1, 0, &full, &split);
@@ -320,7 +350,9 @@ int main(void) {
     ok &= run_case("visco_fd4_false_cpml_oracle", 1, 4, 2, 1, 1, 0, 0, 1, &full, &split);
     ok &= run_case("visco_fd8_l1_fast_path", 1, 8, 2, 1, 1, 0, 0, 1, &fd8_full, &fd8_split);
     ok &= outside_region_unchanged();
+    ok &= fd8_hooks_live_uses_loop(&fd8_bulk, &fd8_live);
     printf("FAST_PATH full=%zu split=%zu\n", fd8_full, fd8_split);
+    printf("FD8_HOOKS_LIVE bulk=%zu live=%zu same_bytes strain_hits=once\n", fd8_bulk, fd8_live);
     printf("EXACT_RECORDS fields=6 strain_hits=once\n");
     if (ok) printf("ALL_REGION_ORACLES_PASS\n");
     return ok ? 0 : 1;

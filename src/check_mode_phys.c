@@ -31,13 +31,13 @@ void check_mode_phys(){
 		if(FREE_SURF_EXACT!=0 && FREE_SURF_EXACT!=1)
 			err(" PSV-P-3 record 170 (FREE_SURF_EXACT) must be 0 or 1. ");
 		if(FREE_SURF_EXACT==1 && !((PHYSICS==1)&&(MODE==0||MODE==1)&&(FREE_SURF==1)&&
-		   (L==1)&&(FDORDER==4)&&(INVMAT1==1)&&(BOUNDARY==0)&&(FW>0)))
-			err(" PSV-P-3 record 170 FREE_SURF_EXACT=1 requires PHYSICS=1, MODE=0 or 1, FREE_SURF=1, L=1, FDORDER=4, INVMAT1=1, BOUNDARY=0 and CPML (FW>0). ");
+		   (L==1)&&(FDORDER==4||FDORDER==8)&&(INVMAT1==1)&&(BOUNDARY==0)&&(FW>0)))
+			err(" PSV-P-3 record 170 FREE_SURF_EXACT=1 requires PHYSICS=1, MODE=0 or 1, FREE_SURF=1, L=1, FDORDER=4 or 8, INVMAT1=1, BOUNDARY=0 and CPML (FW>0). ");
 
 		/* PSV-P-3b record 171 acts only in the exact visco-PSV FWI; the
 		 * value ranges are checked per stage by the exact driver. */
-		if(DATA_WEIGHT!=0 && !((PHYSICS==1)&&(MODE==1)&&(L==1)&&(FDORDER==4)&&(INVMAT1==1)))
-			err(" PSV-P-3b record 171 DATA_WEIGHT must be 0 outside the exact visco-PSV FWI (PHYSICS=1, MODE=1, L=1, FDORDER=4, INVMAT1=1). ");
+		if(DATA_WEIGHT!=0 && !((PHYSICS==1)&&(MODE==1)&&(L==1)&&(FDORDER==4||FDORDER==8)&&(INVMAT1==1)))
+			err(" PSV-P-3b record 171 DATA_WEIGHT must be 0 outside the exact visco-PSV FWI (PHYSICS=1, MODE=1, L=1, FDORDER=4 or 8, INVMAT1=1). ");
 
 		/* SH-S4 records 176-177 act only in the exact visco-SH FWI; the
 		 * value ranges are checked by the exact driver. */
