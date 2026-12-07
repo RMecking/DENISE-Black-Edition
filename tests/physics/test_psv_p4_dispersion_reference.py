@@ -117,6 +117,7 @@ def _write(directory: Path, c: dict) -> None:
 
 
 @pytest.mark.integration
+@pytest.mark.extended
 def test_dispersion_reference(tmp_path_factory, repository_root, denise_binary, mpiexec):
     root = tmp_path_factory.mktemp("psv_p4_dispersion")
     results, reflection = {}, {}

@@ -12,6 +12,12 @@ coefficients with `MAX_RELATIVE_ERROR`=1 (0.1 %, record 6) are claimed;
 Taylor coefficients run and are reported, not claimed.  FD4 results are
 byte-identical to the base 7256809 on CPU (serial and MPI) and CUDA.
 
+Behaviour change for existing decks: an FWI deck with `FD_ORDER`=8 inside
+this envelope now takes the exact path automatically, and with `FREE_SURF`=1
+also the exact free surface.  Results of such FD8 decks therefore differ
+from those of earlier versions.  There is no switch back to the former FD8
+path.
+
 ## Derivative building block
 
 Staggered first differences of half order H = `FD_ORDER`/2 (2 or 4):
@@ -37,8 +43,9 @@ The exact path records the post-CPML operands through the hooks
 `visco_psv_exact_velocity` / `visco_psv_exact_strain`; P-4 adds them to the
 case-8 loops.  The FD8/L=1 bulk fast path of `update_s_visc_PML_PSV` has no
 hook; it is switched off while the hooks record or compare (mode 0).  It is
-bitwise the case-8 loop, so the unrecorded checkpoint pass (bulk path) and
-the recording replay (loop) produce the same states.
+bitwise the case-8 loop in the default build without FMA, so the unrecorded
+checkpoint pass (bulk path) and the recording replay (loop) produce the same
+states.
 
 ## Free surface with FD8
 
@@ -55,8 +62,9 @@ S = hc_1 + 3 hc_2 + 5 hc_3 + 7 hc_4   (float, summed in this order)
 
 W and ey are the P-3 surface-row terms (traction-free syy at j=1 with the
 corrected x-operands, now 4-term sums).  The vy ghosts are linear in depth;
-dividing by S makes the FD8 backward difference at j=1 return exactly ey
-(for FD4, S = hc_1 + 3 hc_2 and the P-3 expression is unchanged).  The
+FD8 divides them by S, so the FD8 backward difference at j=1 returns exactly
+ey.  FD4 does not divide: the P-3 expression is unchanged and its difference
+at j=1 returns (hc_1 + 3 hc_2) ey (0.99896 ey with Holberg).  The
 transpose (`surface_reverse_ghosts_fd8`, CUDA `adjoint_surface_ghosts_fd8` /
 `adjoint_surface_mirrors_fd8`) folds the ghost cotangents back onto rows
 1..4 and the W / ey terms in the reverse order of the forward.  NY >= 5 per
@@ -107,6 +115,11 @@ fail-closed checks for an unsupported order now use `FDORDER`=6 instead of
 8, since 8 is admitted.
 
 ### Dispersion reference PSV-P4-REF-DISPERSION (limited claim)
+
+The case carries the `extended` marker and is therefore outside the
+mandatory CI selection (`-m 'not extended'`).  Criterion (i) is known to be
+missed for FD4 at G=4 and G=6 (measurement method, limited claim, see
+below); the test is neither skipped nor marked XFAIL.
 
 Frozen case `tests/physics/test_psv_p4_dispersion_reference.py`, run on
 2026-12-06 with the stage-2 candidate (16 runs).  err = c_meas/c_phys - 1:

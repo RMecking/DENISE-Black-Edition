@@ -20,7 +20,7 @@ and 2, CPU and CUDA) and by its checkpoint replay.  Forward modelling
 | Record 170 `FREE_SURF_EXACT` | `MODE`=0 with `FREE_SURF`=1 |
 |---|---|
 | 0 (default, also when absent) | historical routines `surface_visc_PML_PSV` / `surface_elastic_PML_PSV`, byte-identical to before |
-| 1 | exact surface; requires `PHYSICS`=1, `MODE` 0 or 1, `FREE_SURF`=1, L=1, FD4, `INVMAT1`=1, `BOUNDARY`=0, CPML (`FW`>0), otherwise rejected at start |
+| 1 | exact surface; requires `PHYSICS`=1, `MODE` 0 or 1, `FREE_SURF`=1, L=1, FD4 or FD8 (FD8 since PSV-P-4, see `docs/psv_p4_fd8.md`), `INVMAT1`=1, `BOUNDARY`=0, CPML (`FW`>0), otherwise rejected at start |
 
 Records 138-169 belong to other packages; a deck that sets record 170 needs
 placeholder lines up to 169 (the parameter reader skips unknown lines).
@@ -58,9 +58,12 @@ cjm, h = DT/2):
 F' = f - h b d,   G' = g - h b e,   ey = -ex + (2 F' ex - h (1 + b c) q_old) / G'
 ```
 
-The FD4 vertical derivative of vy at j=1 then equals ey (9/8 - 3/24 = 1),
-and the surface row is advanced by the unchanged volume formulas; sxx, p and
-q keep running (q is not reset).  Without attenuation the closure is the M9
+The FD4 vertical derivative of vy at j=1 then equals (hc_1 + 3 hc_2) ey.
+This is exactly ey only for Taylor coefficients (9/8 - 3/24 = 1); with
+Holberg coefficients (`MAX_RELATIVE_ERROR`=1) hc_1 + 3 hc_2 = 0.99896.  FD4
+does not divide by this sum (FD8 does, see `docs/psv_p4_fd8.md`).  The
+surface row is advanced by the unchanged volume formulas; sxx, p and q keep
+running (q is not reset).  Without attenuation the closure is the M9
 plane-stress closure; for Qp = Qs and q = 0 it equals Koehn's relaxation
 treatment.  G' > 0 always.
 
