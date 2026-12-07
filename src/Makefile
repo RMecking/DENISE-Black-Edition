@@ -171,6 +171,7 @@ DENISE += alloc_fwiPSV.c \
 	  psv.c \
 	  readmod_elastic_PSV.c \
 	  readmod_visc_PSV.c \
+	  psv_fluid_contact.c \
 	  RTM_PSV.c \
 	  RTM_PSV_out.c \
 	  RTM_PSV_out_shot.c \

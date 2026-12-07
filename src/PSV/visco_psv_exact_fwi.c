@@ -51,10 +51,34 @@ static void global_maxima(float ***fields,double result[EXACT_FIELDS],
     }
 }
 
+/* PSV-P-5: global maxima of |field| over the solid cells only. */
+static void solid_maxima(float ***fields,double result[EXACT_FIELDS]){
+    double local_max[EXACT_FIELDS];
+    int i,j,k;
+    for(k=0;k<EXACT_FIELDS;k++){
+        local_max[k]=0.0;
+        for(j=1;j<=NY;j++){
+            if(psv_fluid_contact_fluid_row(POS[2]*NY+j)) continue;
+            for(i=1;i<=NX;i++){
+                double v=fabs((double)fields[k][j][i]);
+                if(v>local_max[k]) local_max[k]=v;
+            }
+        }
+    }
+    MPI_Allreduce(local_max,result,EXACT_FIELDS,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
+}
+
 static void rebuild_tau(struct matPSV *material,
                         const struct q_tau_mapping *mapping){
     int i,j;
     for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
+        /* PSV-P-5: fluid cells (record 184 = 1, rows above the seafloor)
+         * are lossless. */
+        if(psv_fluid_contact_fluid_row(POS[2]*NY+j)){
+            material->ptaup[j][i]=0.0f;
+            material->ptaus[j][i]=0.0f;
+            continue;
+        }
         material->ptaup[j][i]=q_to_tau(material->pqp[j][i],mapping);
         material->ptaus[j][i]=q_to_tau(material->pqs[j][i],mapping);
     }
@@ -65,6 +89,8 @@ static int trial_from_base(struct matPSV *material,float ***base,
     int i,j,k;
     double value[EXACT_FIELDS];
     for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
+        /* PSV-P-5: fluid cells are fixed (zero direction), not checked */
+        if(psv_fluid_contact_fluid_row(POS[2]*NY+j)) continue;
         for(k=0;k<EXACT_FIELDS;k++)
             value[k]=(double)base[k][j][i]-alpha*(double)direction[k][j][i];
         if(!isfinite(value[EXACT_VP]) || value[EXACT_VP]<VPLOWERLIM || value[EXACT_VP]>VPUPPERLIM ||
@@ -103,6 +129,8 @@ static int trial_projected(struct matPSV *material,float ***base,
     double value[EXACT_FIELDS];
     *gts=0.0; *changed=0; *clamped=0; *vpvs=0;
     for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
+        /* PSV-P-5: fluid cells are fixed, neither projected nor checked */
+        if(psv_fluid_contact_fluid_row(POS[2]*NY+j)) continue;
         for(k=0;k<EXACT_FIELDS;k++)
             value[k]=(double)base[k][j][i]-alpha*(double)direction[k][j][i];
         if(!isfinite(value[EXACT_VP]) || !isfinite(value[EXACT_VS])){ other=1; continue; }
@@ -122,6 +150,7 @@ static int trial_projected(struct matPSV *material,float ***base,
     for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
         float trial[EXACT_FIELDS];
         int moved=0;
+        if(psv_fluid_contact_fluid_row(POS[2]*NY+j)) continue;   /* PSV-P-5 */
         for(k=0;k<EXACT_FIELDS;k++)
             value[k]=(double)base[k][j][i]-alpha*(double)direction[k][j][i];
         value[EXACT_VP]=visco_psv_exact_bounds_project(value[EXACT_VP],VPLOWERLIM,VPUPPERLIM,clamped);
@@ -157,6 +186,7 @@ void visco_psv_exact_check_start_model(float **vp,float **vs){
     if(OPT_BOUNDS!=1) return;
     for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
         long index;
+        if(psv_fluid_contact_fluid_row(POS[2]*NY+j)) continue;   /* PSV-P-5 */
         if(visco_psv_exact_bounds_admissible(vp[j][i],vs[j][i])) continue;
         index=(long)(j+POS[2]*NY-1)*(long)NXG+(long)(i+POS[1]*NX-1);
         local[0]++;
@@ -409,6 +439,11 @@ double visco_psv_exact_active_step(
 
     global_maxima(base,model_max,model_owner);
     global_maxima(gradient,gradient_max,gradient_owner);
+    /* PSV-P-5: the fixed fluid cells take no part in the scaling */
+    if(psv_fluid_contact_seafloor_row()>0){
+        solid_maxima(base,model_max);
+        solid_maxima(gradient,gradient_max);
+    }
     for(k=0;k<EXACT_FIELDS;k++){
         if(active[k] && (!(gradient_max[k]>0.0) || !isfinite(gradient_max[k]))){
             visco_psv_exact_stage_end_line(request->stage,request->iter,
@@ -417,7 +452,7 @@ double visco_psv_exact_active_step(
         }
         if(p2_enabled) continue;
         for(i=1;i<=NX;i++) for(j=1;j<=NY;j++)
-            direction[k][j][i]=active[k]
+            direction[k][j][i]=(active[k] && !psv_fluid_contact_fluid_row(POS[2]*NY+j))
                 ? (float)(gradient[k][j][i]*model_max[k]/gradient_max[k]):0.0f;
     }
     /* PSV-P-2: masked, scaled direction; the raw gradient is only read. */

@@ -358,6 +358,10 @@ void FWI_PSV()
       model_elastic(matPSV.prho, matPSV.ppi, matPSV.pu);
   }
 
+  /* PSV-P-5: receivers must lie in solid rows (record 184 = 1). */
+  if (SEISMO && (READREC != 2))
+    psv_fluid_contact_check_receivers(acq.recpos, ntr_glob);
+
   /* check if the FD run will be stable and free of numerical dispersion */
   if (L)
   {

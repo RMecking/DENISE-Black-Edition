@@ -16,6 +16,7 @@ void readmod_visc_PSV(float **rho, float **pi, float **u, float **pqp,
 	extern int Q_PARAMETERIZATION_MODE;
 	extern float Q_APPROX_FMIN, Q_APPROX_FMAX, Q_APPROX_DF;
 	extern int NX, NY, NXG, NYG,  POS[3], MYID, INVMAT1;
+	extern int FLUID_CONTACT, MODE, OPT_BOUNDS;
 	extern char  MFILE[STRING_SIZE];	
 	extern FILE *FP;
 
@@ -23,7 +24,8 @@ void readmod_visc_PSV(float **rho, float **pi, float **u, float **pqp,
 	/* local variables */
 	float rhov, muv, piv, vp, vs, qp, qs, *pts;
 	struct q_tau_mapping q_mapping;
-	int i, j, ii, jj, l;
+	int i, j, ii, jj, l, fluid, reject_vs0;
+	long vs0_cells = 0;
 	FILE *fp_vs, *fp_vp, *fp_rho, *fp_qp, *fp_qs;
 	char filename[STRING_SIZE];
 	
@@ -101,6 +103,15 @@ void readmod_visc_PSV(float **rho, float **pi, float **u, float **pqp,
            }
 	   
 
+	/* PSV-P-5: with record 184 = 1 a cell with vs = 0 is fluid (lossless,
+	 * Q = 0 -> tau = 0).  With record 184 = 0 the exact path rejects vs = 0,
+	 * whose gradient mapping is undefined; OPT_BOUNDS = 1 keeps its own
+	 * start-model check (P-2b) in the exact FWI. */
+	reject_vs0 = (FLUID_CONTACT == 0) && (INVMAT1 == 1) &&
+	             (visco_psv_exact_free_surface() ||
+	              (visco_psv_exact_enabled() && !(MODE == 1 && OPT_BOUNDS == 1)));
+	if (FLUID_CONTACT == 1) psv_fluid_contact_begin();
+
 	/* loop over global grid */
 		for (i=1;i<=NXG;i++){
 			for (j=1;j<=NYG;j++){
@@ -109,6 +120,11 @@ void readmod_visc_PSV(float **rho, float **pi, float **u, float **pqp,
 			fread(&rhov, sizeof(float), 1, fp_rho);
 			fread(&qp, sizeof(float), 1, fp_qp);
 			fread(&qs, sizeof(float), 1, fp_qs);
+			fluid = 0;
+			if (FLUID_CONTACT == 1)
+				fluid = psv_fluid_contact_cell(i, j, vp, vs, rhov, qp, qs);
+			else if (reject_vs0 && vs == 0.0f)
+				vs0_cells++;
 			
 				
 			/* only the PE which belongs to the current global gridpoint 
@@ -123,8 +139,13 @@ void readmod_visc_PSV(float **rho, float **pi, float **u, float **pqp,
                                 pi[jj][ii]=vp;
 				pqp[jj][ii]=qp;
 				pqs[jj][ii]=qs;
+				if (fluid) {
+				taus[jj][ii]=0.0f;
+				taup[jj][ii]=0.0f;
+				} else {
 				taus[jj][ii]=q_to_tau(qs, &q_mapping);
 				taup[jj][ii]=q_to_tau(qp, &q_mapping);
+				}
 				
 				}
 			}
@@ -133,6 +154,10 @@ void readmod_visc_PSV(float **rho, float **pi, float **u, float **pqp,
 
 
 
+
+	if (FLUID_CONTACT == 1) psv_fluid_contact_end();
+	if (vs0_cells > 0)
+		err(" PSV-P-5: the model has cells with vs = 0 (water) but record 184 FLUID_CONTACT = 0; the exact visco-PSV path needs FLUID_CONTACT = 1 for a fluid layer. ");
 
 	fclose(fp_vp);
 	fclose(fp_vs);
