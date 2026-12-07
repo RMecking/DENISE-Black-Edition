@@ -26,6 +26,8 @@ void visco_psv_exact_velocity(int j, int i, float x, float y) {
 void visco_psv_exact_strain(int j, int i, float xx, float yx, float xy, float yy) {
     (void)j; (void)i; (void)xx; (void)yx; (void)xy; (void)yy;
 }
+/* PSV-P-4: the hooks above never record here, so the FD8 bulk path stays on */
+int visco_psv_exact_hooks_live(void) { return 0; }
 
 static int fail(const char *message) {
     fprintf(stderr, "CUDA PSV B1 harness failure: %s\n", message);
