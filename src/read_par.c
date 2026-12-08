@@ -131,6 +131,7 @@ extern int DATA_WEIGHT;
 extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
 extern int NKK_SCOPE;
 extern float NKK_FLOOR;
+extern int FLUID_CONTACT;
 extern int RTM_WINDOW, LSRTM_CONTROL_STRIDE, RTM_QC_STRIDE;
 extern float RTM_OFFSET_MIN, RTM_OFFSET_MAX, RTM_OFFSET_TAPER;
 extern float RTM_SHIFT_SLOPE, RTM_SHIFT_KNEE, RTM_SHIFT_MAX;
@@ -718,7 +719,13 @@ int  c=0, lineno=0, l, nread, next;
 	   if(fscanf(fp_in,"%s =%f",s,&NKK_FLOOR)!=2)
 	      err(" SH-S4 record 177 NKK_FLOOR is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
-	 /* B4-W: optional, 0 if absent.  Records 178-186 are skipped here
+	 /* PSV-P-5: optional, 0 if absent.  Records 178-183 are skipped here
+	  * (default branch), so a file that sets 184 needs lines 175-183. */
+	 case 184 :
+	   if(fscanf(fp_in,"%s =%i",s,&FLUID_CONTACT)!=2)
+	      err(" PSV-P-5 record 184 FLUID_CONTACT is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 /* B4-W: optional, 0 if absent.  Records 185-186 are skipped here
 	  * (default branch), so a file that sets 187-195 needs lines up to 186. */
 	 case 187 :
 	   if(fscanf(fp_in,"%s =%i",s,&RTM_WINDOW)!=2)

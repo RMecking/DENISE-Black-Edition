@@ -21,7 +21,7 @@ void check_mode_phys(){
         extern int RFWI_ITER, RFWI_PARAM, RFWI_CGLS;
         extern float RFWI_SMOOTH, RFWI_STEP;
         extern int FREE_SURF_EXACT, FREE_SURF, L, FDORDER, BOUNDARY, FW;
-        extern int DATA_WEIGHT, NKK_SCOPE;
+        extern int DATA_WEIGHT, NKK_SCOPE, FLUID_CONTACT, READMOD;
         extern float NKK_FLOOR;
 
         if (MYID==0){
@@ -33,6 +33,18 @@ void check_mode_phys(){
 		if(FREE_SURF_EXACT==1 && !((PHYSICS==1)&&(MODE==0||MODE==1)&&(FREE_SURF==1)&&
 		   (L==1)&&(FDORDER==4||FDORDER==8)&&(INVMAT1==1)&&(BOUNDARY==0)&&(FW>0)))
 			err(" PSV-P-3 record 170 FREE_SURF_EXACT=1 requires PHYSICS=1, MODE=0 or 1, FREE_SURF=1, L=1, FDORDER=4 or 8, INVMAT1=1, BOUNDARY=0 and CPML (FW>0). ");
+
+		/* PSV-P-5 record 184: flat fluid/solid contact on the CPU visco-PSV
+		 * path; the CUDA backend is a follow-up and is refused here. */
+		if(FLUID_CONTACT!=0 && FLUID_CONTACT!=1)
+			err(" PSV-P-5 record 184 (FLUID_CONTACT) must be 0 or 1. ");
+		if(FLUID_CONTACT==1 && !((PHYSICS==1)&&(MODE==0||MODE==1)&&(L==1)&&
+		   (FDORDER==4||FDORDER==8)&&(INVMAT1==1)&&(READMOD==1)&&
+		   (FREE_SURF==0||MODE==1||FREE_SURF_EXACT==1)))
+			err(" PSV-P-5 record 184 FLUID_CONTACT=1 requires PHYSICS=1, MODE=0 or 1, L=1, FDORDER=4 or 8, INVMAT1=1, READMOD=1 and, with FREE_SURF=1 in MODE=0, FREE_SURF_EXACT=1. ");
+		if(FLUID_CONTACT==1 && getenv("DENISE_PSV_BACKEND") &&
+		   strcmp(getenv("DENISE_PSV_BACKEND"),"cuda")==0)
+			err(" PSV-P-5 record 184 FLUID_CONTACT=1 is not available on the CUDA backend (DENISE_PSV_BACKEND=cuda); use the CPU backend. ");
 
 		/* PSV-P-3b record 171 acts only in the exact visco-PSV FWI; the
 		 * value ranges are checked per stage by the exact driver. */

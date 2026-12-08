@@ -77,6 +77,7 @@ double obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct 
 		      (*acq).recpos_loc = splitrec((*acq).recpos,&ntr_loc, ntr, (*acq).recswitch);
 		      ntr_glob=ntr;
 		      ntr=ntr_loc;
+		      psv_fluid_contact_check_receivers((*acq).recpos, ntr_glob);
 		   }
 
 		   /* Memory for seismic data */

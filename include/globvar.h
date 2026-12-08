@@ -55,6 +55,9 @@ float DATA_WEIGHT_EPS = 0.01f, DATA_WEIGHT_POWER = 0.0f, DATA_WEIGHT_REF = 0.0f;
  * (0 = built-in 1e-3).  Record 175 is not used. */
 int NKK_SCOPE = 0;
 float NKK_FLOOR = 0.0f;
+/* PSV-P-5 record 184: flat fluid/solid contact, fluid <=> vs == 0 (0 off,
+ * default; 1 on).  Records 178-183 are not read by read_par.c. */
+int FLUID_CONTACT = 0;
 /* B4-W records 187-195: data window, control shots and QC gathers of the
  * M9 MODE=2 RTM/LSRTM (docs/abb_b4w_window.md), 0 = off. */
 int RTM_WINDOW = 0, LSRTM_CONTROL_STRIDE = 0, RTM_QC_STRIDE = 0;
