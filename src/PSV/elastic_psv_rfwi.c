@@ -505,6 +505,10 @@ int denise_elastic_psv_rfwi_create(const struct denise_elastic_psv_rfwi_backend 
     if (a->precondition && (!isfinite(a->kappa) || !(a->kappa > 0.0))) return rfwi_fail("A-3 LSRTM_PRECOND_EPS must be > 0");
     if (a->topmute != 0 && a->topmute != 1) return rfwi_fail("A-3 RTM_TOPMUTE must be 0 or 1");
     if (a->nt < 1 || !(a->dt > 0.0)) return rfwi_fail("A-3 needs NT and DT");
+    if (a->window || a->offset_min != 0.0 || a->offset_max != 0.0 || a->offset_taper != 0.0
+        || a->shift_slope != 0.0 || a->shift_knee != 0.0 || a->shift_max != 0.0
+        || a->control_stride || a->qc_stride)
+        return rfwi_fail("A-3 does not use the B4-W window, control shots or QC gathers (records 187-195 must be 0)");
     if (!o->lambda0 || !o->mu0 || !o->rho || o->nx < 1 || o->ny < 1 || !(o->dh > 0.0) || !(o->dt > 0.0))
         return rfwi_fail("A-3 needs the start model, grid, DH and DT");
     if ((size_t)o->nx * (size_t)o->ny != b->cells)

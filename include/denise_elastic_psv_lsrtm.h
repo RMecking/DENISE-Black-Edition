@@ -40,6 +40,9 @@ struct denise_elastic_psv_lsrtm_backend {
     /* Global eps = kappa * median(w) over the whole grid. */
     int (*epsilon)(void *state, const double *w, double kappa, double *eps);
     const char *(*error)(void *state);
+    /* B4-W: signed offset x_r - x_s in m of every local trace of the shot,
+     * in local data order. Needed only with the window (may be NULL). */
+    int (*trace_offsets)(void *state, int shot, double *offset);
 };
 
 struct denise_elastic_psv_lsrtm_options {
@@ -58,6 +61,29 @@ struct denise_elastic_psv_lsrtm_options {
     double mute_taper;       /* L >= 0 in s, sin^2 ramp */
     int nt;                  /* time samples per trace (for the mute) */
     double dt;               /* sample interval in s (for the mute) */
+    /* B4-W window (records 187-193, docs/abb_b4w_window.md). With window = 0
+     * the weight is exactly the top mute above. With window = 1 (needs
+     * topmute = 1) the weight of a trace with offset h becomes
+     *   W(t, h) = W_top(t; pick + shift(h), mute_taper) * W_off(|h|),
+     *   shift(h) = min(mute_shift + shift_slope * max(|h| - shift_knee, 0), shift_max),
+     * W_off = 1 on [offset_min, offset_max] with cos^2 ramps of length
+     * offset_taper outside (taper 0: hard band [min, max)); offset_max = 0
+     * means no upper limit, shift_max = 0 no cap. Applied wherever the mute
+     * acts (start residual, J and J^T steps, true residual). */
+    int window;
+    double offset_min;       /* m, >= 0 */
+    double offset_max;       /* m, 0 or > offset_min */
+    double offset_taper;     /* m, >= 0 */
+    double shift_slope;      /* s/m, >= 0 */
+    double shift_knee;       /* m, >= 0 */
+    double shift_max;        /* s, 0 or >= mute_shift */
+    /* Control shots (record 194): shot n (1-based) with n % stride == stride / 2
+     * is held out of J^T, J M p in the step and the illumination; its windowed
+     * residual is carried along. 0 = off; needs iterations > 0, stride >= 2. */
+    int control_stride;
+    /* QC gathers (record 195): for shot n with n % stride == 0 return the
+     * weight, F(m0) and J dm of the final image. 0 = off; needs iterations > 0. */
+    int qc_stride;
 };
 
 struct denise_elastic_psv_lsrtm_result {
@@ -73,6 +99,16 @@ struct denise_elastic_psv_lsrtm_result {
     double *adjoint_relative;  /* per iteration |<Jp,r> - <p,J^T r>| / max(|.|) */
     double true_misfit;        /* 1/2 ||d_refl - J delta m||^2 after the loop */
     int stopped;               /* 1: residual increased, loop halted */
+    /* B4-W control shots: iterations_done + 1 values 1/2 ||r_c||^2 over the
+     * held-out shots, r_c = W d_refl - W J dm_k, and the true value at the end. */
+    int control_shots;
+    double *control_misfit;
+    double control_true_misfit;
+    /* B4-W QC gathers: qc_count blocks of the shot's local data_count values,
+     * [t][r][vx,vy]; qc_shot holds the 0-based shot index. */
+    int qc_count;
+    int *qc_shot;
+    float **qc_weight, **qc_background, **qc_born;
 };
 
 const char *denise_elastic_psv_lsrtm_last_error(void);
@@ -92,6 +128,11 @@ int denise_elastic_psv_receiver_taper(
     int nx, int ny, double dh, int receiver_count,
     const int *receiver_i, const int *receiver_j,
     double radius, double floor_value, double *taper);
+
+/* B4-W trace offsets of a request shot: offset[k] = DH (receiver_i[k] - source_i)
+ * in m (grid positions, all receivers in request order). */
+int denise_elastic_psv_lsrtm_request_offsets(
+    const struct denise_elastic_psv_migration_request *request, int shot, double *offset);
 
 /* Serial CPU entry: same request as denise_elastic_psv_migrate(). */
 int denise_elastic_psv_lsrtm(

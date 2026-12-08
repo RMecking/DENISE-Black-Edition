@@ -568,6 +568,16 @@ struct a2_outputs {
     char (*temp_path)[1024];
 };
 
+/* B4-W records 187-195 (docs/abb_b4w_window.md); they act inside A-2. */
+static int b4w_enabled(void) {
+    extern int RTM_WINDOW, LSRTM_CONTROL_STRIDE, RTM_QC_STRIDE;
+    extern float RTM_OFFSET_MIN, RTM_OFFSET_MAX, RTM_OFFSET_TAPER;
+    extern float RTM_SHIFT_SLOPE, RTM_SHIFT_KNEE, RTM_SHIFT_MAX;
+    return RTM_WINDOW != 0 || LSRTM_CONTROL_STRIDE != 0 || RTM_QC_STRIDE != 0
+        || RTM_OFFSET_MIN != 0.0f || RTM_OFFSET_MAX != 0.0f || RTM_OFFSET_TAPER != 0.0f
+        || RTM_SHIFT_SLOPE != 0.0f || RTM_SHIFT_KNEE != 0.0f || RTM_SHIFT_MAX != 0.0f;
+}
+
 static int a2_enabled(void) {
     extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND, RTM_TOPMUTE;
     extern float LSRTM_RECTAPER_RADIUS, LSRTM_RECTAPER_FLOOR, LSRTM_PRECOND_EPS;
@@ -575,7 +585,7 @@ static int a2_enabled(void) {
     return LSRTM_ITER != 0 || RTM_DATA_RESIDUAL != 0 || LSRTM_PRECOND != 0
         || LSRTM_RECTAPER_RADIUS != 0.0f || LSRTM_RECTAPER_FLOOR != 0.0f
         || LSRTM_PRECOND_EPS != 0.0f || RTM_TOPMUTE != 0 || RTM_TOPMUTE_THRESHOLD != 0.0f
-        || RTM_TOPMUTE_SHIFT != 0.0f || RTM_TOPMUTE_TAPER != 0.0f;
+        || RTM_TOPMUTE_SHIFT != 0.0f || RTM_TOPMUTE_TAPER != 0.0f || b4w_enabled();
 }
 
 static int a2_validate(float dh) {
@@ -614,6 +624,36 @@ static int a2_validate(float dh) {
             return mode2_fail("A-2 RTM_TOPMUTE_SHIFT (record 162) must be finite and >= 0");
         if (RTM_TOPMUTE == 1 && (!isfinite(RTM_TOPMUTE_TAPER) || RTM_TOPMUTE_TAPER < 0.0f))
             return mode2_fail("A-2 RTM_TOPMUTE_TAPER (record 163) must be finite and >= 0");
+    }
+    {
+    extern int RTM_WINDOW, LSRTM_CONTROL_STRIDE, RTM_QC_STRIDE;
+    extern float RTM_OFFSET_MIN, RTM_OFFSET_MAX, RTM_OFFSET_TAPER;
+    extern float RTM_SHIFT_SLOPE, RTM_SHIFT_KNEE, RTM_SHIFT_MAX;
+        extern int RTM_TOPMUTE;
+        extern float RTM_TOPMUTE_SHIFT;
+        if (RTM_WINDOW != 0 && RTM_WINDOW != 1)
+            return mode2_fail("B4-W RTM_WINDOW (record 187) must be 0 or 1");
+        if (RTM_WINDOW == 1 && RTM_TOPMUTE != 1)
+            return mode2_fail("B4-W RTM_WINDOW (record 187) needs RTM_TOPMUTE (record 160) = 1");
+        if (RTM_WINDOW == 0 && (RTM_OFFSET_MIN != 0.0f || RTM_OFFSET_MAX != 0.0f || RTM_OFFSET_TAPER != 0.0f
+                                || RTM_SHIFT_SLOPE != 0.0f || RTM_SHIFT_KNEE != 0.0f || RTM_SHIFT_MAX != 0.0f))
+            return mode2_fail("B4-W records 188-193 must be 0 without RTM_WINDOW");
+        if (!isfinite(RTM_OFFSET_MIN) || RTM_OFFSET_MIN < 0.0f)
+            return mode2_fail("B4-W RTM_OFFSET_MIN (record 188) must be finite and >= 0");
+        if (!isfinite(RTM_OFFSET_MAX) || (RTM_OFFSET_MAX != 0.0f && !(RTM_OFFSET_MAX > RTM_OFFSET_MIN)))
+            return mode2_fail("B4-W RTM_OFFSET_MAX (record 189) must be 0 (no limit) or > RTM_OFFSET_MIN");
+        if (!isfinite(RTM_OFFSET_TAPER) || RTM_OFFSET_TAPER < 0.0f)
+            return mode2_fail("B4-W RTM_OFFSET_TAPER (record 190) must be finite and >= 0");
+        if (!isfinite(RTM_SHIFT_SLOPE) || RTM_SHIFT_SLOPE < 0.0f)
+            return mode2_fail("B4-W RTM_SHIFT_SLOPE (record 191) must be finite and >= 0");
+        if (!isfinite(RTM_SHIFT_KNEE) || RTM_SHIFT_KNEE < 0.0f)
+            return mode2_fail("B4-W RTM_SHIFT_KNEE (record 192) must be finite and >= 0");
+        if (!isfinite(RTM_SHIFT_MAX) || (RTM_SHIFT_MAX != 0.0f && !(RTM_SHIFT_MAX >= RTM_TOPMUTE_SHIFT)))
+            return mode2_fail("B4-W RTM_SHIFT_MAX (record 193) must be 0 (no cap) or >= RTM_TOPMUTE_SHIFT");
+        if (LSRTM_CONTROL_STRIDE != 0 && (LSRTM_CONTROL_STRIDE < 2 || LSRTM_ITER == 0))
+            return mode2_fail("B4-W LSRTM_CONTROL_STRIDE (record 194) must be 0 or >= 2, and needs LSRTM_ITER > 0");
+        if (RTM_QC_STRIDE < 0 || (RTM_QC_STRIDE != 0 && LSRTM_ITER == 0))
+            return mode2_fail("B4-W RTM_QC_STRIDE (record 195) must be 0 or >= 1, and needs LSRTM_ITER > 0");
     }
     return 0;
 }
@@ -689,6 +729,16 @@ static int a2_write_temps(const struct a2_outputs *o, const struct denise_elasti
         fprintf(text, "# RTM_TOPMUTE %d THRESHOLD %.9g SHIFT %.9g TAPER %.9g\n", RTM_TOPMUTE,
                 (double)RTM_TOPMUTE_THRESHOLD, (double)RTM_TOPMUTE_SHIFT, (double)RTM_TOPMUTE_TAPER);
     }
+    if (b4w_enabled()) {
+        extern int RTM_WINDOW, LSRTM_CONTROL_STRIDE, RTM_QC_STRIDE;
+        extern float RTM_OFFSET_MIN, RTM_OFFSET_MAX, RTM_OFFSET_TAPER;
+        extern float RTM_SHIFT_SLOPE, RTM_SHIFT_KNEE, RTM_SHIFT_MAX;
+        fprintf(text, "# RTM_WINDOW %d OFFSET_MIN %.9g OFFSET_MAX %.9g OFFSET_TAPER %.9g SHIFT_SLOPE %.9g "
+                      "SHIFT_KNEE %.9g SHIFT_MAX %.9g LSRTM_CONTROL_STRIDE %d RTM_QC_STRIDE %d\n",
+                RTM_WINDOW, (double)RTM_OFFSET_MIN, (double)RTM_OFFSET_MAX, (double)RTM_OFFSET_TAPER,
+                (double)RTM_SHIFT_SLOPE, (double)RTM_SHIFT_KNEE, (double)RTM_SHIFT_MAX,
+                LSRTM_CONTROL_STRIDE, RTM_QC_STRIDE);
+    }
     if (w) {
         double a, b, c;
         a2_stats(w, cells, &a, &b, &c);
@@ -706,6 +756,12 @@ static int a2_write_temps(const struct a2_outputs *o, const struct denise_elasti
     for (k = 0; k < done; ++k)
         fprintf(text, "%d %.17g %.6e\n", k + 1, r->misfit[k + 1], r->adjoint_relative[k]);
     fprintf(text, "# true half_squared_residual after the last iteration %.17g\n", r->true_misfit);
+    if (r->control_misfit) {
+        fprintf(text, "# B4-W control shots (held out): %d\n", r->control_shots);
+        fprintf(text, "# iteration control_half_squared_residual\n");
+        for (k = 0; k <= done; ++k) fprintf(text, "c%d %.17g\n", k, r->control_misfit[k]);
+        fprintf(text, "# control true half_squared_residual after the last iteration %.17g\n", r->control_true_misfit);
+    }
     if (fclose(text) != 0) return mode2_fail("A-2 close failed for %s", o->temp_path[o->count - 1]);
     return 0;
 }
@@ -723,7 +779,48 @@ static void a2_report(const struct a2_outputs *o, const struct denise_elastic_ps
     printf("  A-2 LSRTM: %d CGLS iterations; 1/2||r||^2:", r->iterations_done);
     if (r->misfit) for (k = 0; k <= r->iterations_done; ++k) printf(" %.6e", r->misfit[k]);
     printf("\n  A-2 true 1/2||d - J dm||^2 after the last iteration: %.6e\n", r->true_misfit);
+    if (r->control_misfit) {
+        printf("  B4-W %d control shots, 1/2||r||^2:", r->control_shots);
+        for (k = 0; k <= r->iterations_done; ++k) printf(" %.6e", r->control_misfit[k]);
+        printf("\n  B4-W control true 1/2||r||^2 after the last iteration: %.6e\n", r->control_true_misfit);
+    }
+    if (r->qc_count) printf("  B4-W QC gathers written for %d shots (*.lsrtm_qc.shot_<n>.*.bin)\n", r->qc_count);
     for (k = 0; k < o->count; ++k) printf("    %s\n", o->final_path[k]);
+}
+
+/* B4-W QC gathers (record 195): for one shot (1-based number) write the
+ * weight W, F(m0) and J dm of the final image from packed [t][r][vx,vy]
+ * global traces as float32 [t][r] files:
+ *   <prefix>.lsrtm_qc.shot_<n>.weight.bin (W, equal for vx and vy),
+ *   <prefix>.lsrtm_qc.shot_<n>.background.{vx,vy}.bin,
+ *   <prefix>.lsrtm_qc.shot_<n>.born.{vx,vy}.bin. */
+static int b4w_write_qc(const char *prefix, int shot, int nt, int nrec,
+                        const float *weight, const float *background, const float *born) {
+    static const char *const names[5] = {"weight", "background.vx", "background.vy", "born.vx", "born.vy"};
+    const float *packed[5];
+    float *trace = malloc((size_t)nt * (size_t)(nrec ? nrec : 1) * sizeof(float));
+    int f, t, r;
+    packed[0] = weight; packed[1] = background; packed[2] = background; packed[3] = born; packed[4] = born;
+    if (!trace) return mode2_fail("B4-W cannot allocate a QC gather");
+    for (f = 0; f < 5; ++f) {
+        char path[1024], format[96];
+        FILE *stream;
+        int c = (f == 2 || f == 4) ? 1 : 0;
+        size_t count = (size_t)nt * (size_t)nrec;
+        for (t = 0; t < nt; ++t)
+            for (r = 0; r < nrec; ++r)
+                trace[(size_t)t * nrec + r] = packed[f][((size_t)t * nrec + r) * 2 + c];
+        snprintf(format, sizeof(format), "%%s.lsrtm_qc.shot_%%d.%s.bin", names[f]);
+        if (make_path(path, sizeof(path), format, prefix, shot) != 0) { free(trace); return -1; }
+        stream = fopen(path, "wb");
+        if (!stream) { free(trace); return mode2_fail("B4-W cannot create %s: %s", path, strerror(errno)); }
+        if (count && fwrite(trace, sizeof(float), count, stream) != count) {
+            fclose(stream); free(trace); return mode2_fail("B4-W short write to %s", path);
+        }
+        if (fclose(stream) != 0) { free(trace); return mode2_fail("B4-W close failed for %s", path); }
+    }
+    free(trace);
+    return 0;
 }
 
 static int a2_options(struct denise_elastic_psv_lsrtm_options *opt, const float *mu_local,
@@ -747,6 +844,20 @@ static int a2_options(struct denise_elastic_psv_lsrtm_options *opt, const float 
         opt->mute_taper = (double)RTM_TOPMUTE_TAPER;
         opt->nt = NT;
         opt->dt = (double)DT;
+    }
+    {
+    extern int RTM_WINDOW, LSRTM_CONTROL_STRIDE, RTM_QC_STRIDE;
+    extern float RTM_OFFSET_MIN, RTM_OFFSET_MAX, RTM_OFFSET_TAPER;
+    extern float RTM_SHIFT_SLOPE, RTM_SHIFT_KNEE, RTM_SHIFT_MAX;
+        opt->window = RTM_WINDOW;
+        opt->offset_min = (double)RTM_OFFSET_MIN;
+        opt->offset_max = (double)RTM_OFFSET_MAX;
+        opt->offset_taper = (double)RTM_OFFSET_TAPER;
+        opt->shift_slope = (double)RTM_SHIFT_SLOPE;
+        opt->shift_knee = (double)RTM_SHIFT_KNEE;
+        opt->shift_max = (double)RTM_SHIFT_MAX;
+        opt->control_stride = LSRTM_CONTROL_STRIDE;
+        opt->qc_stride = RTM_QC_STRIDE;
     }
     return 0;
 }
@@ -1231,6 +1342,14 @@ shot_failure:
     if (a2_on && a2_write_temps(&a2, &lres, lres.iterate_lambda, lres.iterate_mu,
                                 illumination, lres.w_lambda, lres.w_mu, cells) != 0)
         goto failure;
+    if (a2_on) {
+        int q;
+        for (q = 0; q < lres.qc_count; ++q)
+            if (b4w_write_qc(MIGRATION_IMAGE_PREFIX, lres.qc_shot[q] + 1, NT,
+                             shots[lres.qc_shot[q]].receiver_count, lres.qc_weight[q],
+                             lres.qc_background[q], lres.qc_born[q]) != 0)
+                goto failure;
+    }
     if (rename(lambda_temp, lambda_final) != 0) {
         mode2_fail("M9c cannot publish %s: %s", lambda_final, strerror(errno));
         goto failure;
@@ -1377,6 +1496,22 @@ static int mode2_trace_scatter(float *global,float *local,int nt,int nrec,const 
     }
     free(buffer);return 0;
 }
+/* Inverse of mode2_trace_scatter: local packed traces to global order on rank 0. */
+static int mode2_trace_gather(const float *local,float *global,int nt,int nrec,const int *ri,const int *rj,int nx,int ny,int px,int size,int rank) {
+    float *buffer=NULL;int r,t,q,k,n;
+    if(rank==0)buffer=malloc((size_t)nt*nrec*2*sizeof(float));
+    if(mode2_collective(rank==0&&!buffer))return -1;
+    for(r=0;r<size;r++){
+        n=0;for(q=0;q<nrec;q++)if(ri[q]/nx+px*(rj[q]/ny)==r)n++;
+        if(r==0){if(rank==0)memcpy(buffer,local,(size_t)nt*n*2*sizeof(float));}
+        else {if(rank==r)MPI_Send((void *)local,nt*n*2,MPI_FLOAT,0,42,MPI_COMM_WORLD);if(rank==0)MPI_Recv(buffer,nt*n*2,MPI_FLOAT,r,42,MPI_COMM_WORLD,MPI_STATUS_IGNORE);}
+        if(rank==0){
+            int index=0;
+            for(t=0;t<nt;t++)for(q=0;q<nrec;q++)if(ri[q]/nx+px*(rj[q]/ny)==r)for(k=0;k<2;k++)global[((size_t)t*nrec+q)*2+k]=buffer[index++];
+        }
+    }
+    free(buffer);return 0;
+}
 static int mode2_image_gather(const double *local,double *global,int gx,int nx,int ny,int px,int size,int rank) {
     double *tiles=NULL;int r,j;
     if(rank==0)tiles=malloc((size_t)nx*ny*size*sizeof(double));
@@ -1520,6 +1655,20 @@ int denise_elastic_psv_migration_mode2_mpi(void) {
             if(mode2_collective(rank==0&&(!class_global[0]||!class_global[1])))goto failure;
             if(mode2_image_gather(lres.w_lambda,class_global[0],NX,nx,ny,NPROCX,size,rank)||mode2_image_gather(lres.w_mu,class_global[1],NX,nx,ny,NPROCX,size,rank))goto failure;
         }
+    }
+    if(a2_on&&lres.qc_count>0){
+        /* B4-W QC gathers: collect the local traces on rank 0 and write them there. */
+        float *g[3]={NULL,NULL,NULL};int q,f;
+        if(rank==0)for(f=0;f<3;f++)g[f]=malloc((size_t)NT*nrec*2*sizeof(float));
+        bad=rank==0&&(!g[0]||!g[1]||!g[2]);
+        for(q=0;!mode2_collective(bad)&&q<lres.qc_count;q++){
+            bad=mode2_trace_gather(lres.qc_weight[q],g[0],NT,nrec,ri,rj,nx,ny,NPROCX,size,rank)
+              ||mode2_trace_gather(lres.qc_background[q],g[1],NT,nrec,ri,rj,nx,ny,NPROCX,size,rank)
+              ||mode2_trace_gather(lres.qc_born[q],g[2],NT,nrec,ri,rj,nx,ny,NPROCX,size,rank);
+            if(!bad&&rank==0)bad=b4w_write_qc(MIGRATION_IMAGE_PREFIX,lres.qc_shot[q]+1,NT,nrec,g[0],g[1],g[2])!=0;
+        }
+        for(f=0;f<3;f++)free(g[f]);
+        if(mode2_collective(bad))goto failure;
     }
     MPI_Gather(&diagnostics,(int)sizeof(diagnostics),MPI_BYTE,all_diagnostics,(int)sizeof(diagnostics),MPI_BYTE,0,MPI_COMM_WORLD);
     /* All ranks have completed before root writes/publishes the pair. */

@@ -82,6 +82,11 @@ static int cuda_epsilon(void *state, const double *w, double kappa, double *eps)
     return status;
 }
 
+static int cuda_offsets(void *state, int shot, double *offset) {
+    struct cuda_backend *b = (struct cuda_backend *)state;
+    return denise_elastic_psv_lsrtm_request_offsets(b->request, shot, offset);
+}
+
 static const char *cuda_error(void *state) {
     struct cuda_backend *b = (struct cuda_backend *)state;
     return b->epsilon_failed ? denise_elastic_psv_image_conditioning_last_error()
@@ -109,7 +114,7 @@ int denise_cuda_m9_lsrtm(
     backend.data_count = cuda_data_count; backend.open = cuda_open;
     backend.apply_j = cuda_apply_j; backend.apply_jt = cuda_apply_jt;
     backend.illuminate = cuda_illuminate; backend.close = cuda_close; backend.sum = cuda_sum;
-    backend.epsilon = cuda_epsilon; backend.error = cuda_error;
+    backend.epsilon = cuda_epsilon; backend.error = cuda_error; backend.trace_offsets = cuda_offsets;
     status = denise_elastic_psv_lsrtm_run(&backend, data, options, result);
     if (state.context) denise_cuda_m9_destroy(&state.context);
     free(data);
