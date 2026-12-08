@@ -668,6 +668,14 @@ void assemble_gradPSV_exact(struct fwiPSV *fwiPSV, struct matPSV *matPSV,
 
 int visco_psv_exact_supported(void);
 int visco_psv_exact_free_surface(void);
+/* PSV-P-5 record 184: flat fluid/solid contact (psv_fluid_contact.c). */
+void psv_fluid_contact_begin(void);
+int psv_fluid_contact_cell(int i, int j, float vp, float vs, float rho,
+                           float qp, float qs);
+void psv_fluid_contact_end(void);
+int psv_fluid_contact_seafloor_row(void);
+int psv_fluid_contact_fluid_row(int gj);
+void psv_fluid_contact_check_receivers(int **recpos, int ntr);
 float visco_psv_exact_surface_weight(int r);
 float visco_psv_exact_surface_sum(const float *hc);
 float visco_psv_exact_surface_ey(float ex, float q_old, float f, float g,

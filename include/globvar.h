@@ -55,6 +55,9 @@ float DATA_WEIGHT_EPS = 0.01f, DATA_WEIGHT_POWER = 0.0f, DATA_WEIGHT_REF = 0.0f;
  * (0 = built-in 1e-3).  Record 175 is not used. */
 int NKK_SCOPE = 0;
 float NKK_FLOOR = 0.0f;
+/* PSV-P-5 record 184: flat fluid/solid contact, fluid <=> vs == 0 (0 off,
+ * default; 1 on).  Records 178-183 are not read by read_par.c. */
+int FLUID_CONTACT = 0;
 float ANGLE;
 float REFREC[4] = {0.0, 0.0, 0.0, 0.0}, FPML;
 int SEISMO, NDT, NSRC = 1, SEIS_FORMAT, FREE_SURF, READMOD, READREC, SRCREC, FW = 0;

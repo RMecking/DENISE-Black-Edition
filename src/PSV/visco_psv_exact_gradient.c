@@ -1481,10 +1481,15 @@ void visco_psv_exact_finish(
             {
                 double local_rho=mat->prho[cy][cx], local_vs=mat->pu[cy][cx];
                 double local_M=local_rho*local_vs*local_vs;
-                double weight=gH*H*H/(4.0*local_M*local_M);
                 int q=cell(cy,cx);
+                /* PSV-P-5: a corner touching a fluid cell (mu = 0) has H = 0;
+                 * dH/dM = H^2/(4 M^2) is 0 for its solid cells, and the fluid
+                 * cell has dM/dvs = 2 rho vs = 0, so the term vanishes. */
+                if (H != 0.0) {
+                double weight=gH*H*H/(4.0*local_M*local_M);
                 physical[1][q]+=weight*2.0*local_rho*local_vs;
                 physical[2][q]+=weight*local_vs*local_vs;
+                }
                 physical[4][q]+=0.25*gT;
             }
         }
@@ -1500,6 +1505,12 @@ void visco_psv_exact_finish(
     for (j=1;j<=NY;j++) for (i=1;i<=NX;i++) {
         double qp,qs;
         p=cell(j,i);
+        /* PSV-P-5: water is lossless with Q fixed (tau = 0); no Q gradient. */
+        if (psv_fluid_contact_fluid_row(POS[2]*NY+j)) {
+            physical[3][p]=0.0;
+            physical[4][p]=0.0;
+            continue;
+        }
         if (mapping.mode == Q_PARAMETERIZATION_LEGACY) {
             qp=2.0/mat->ptaup[j][i]; qs=2.0/mat->ptaus[j][i];
         } else {
