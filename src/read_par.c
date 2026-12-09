@@ -132,6 +132,9 @@ extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
 extern int NKK_SCOPE;
 extern float NKK_FLOOR;
 extern int FLUID_CONTACT;
+extern int RTM_WINDOW, LSRTM_CONTROL_STRIDE, RTM_QC_STRIDE;
+extern float RTM_OFFSET_MIN, RTM_OFFSET_MAX, RTM_OFFSET_TAPER;
+extern float RTM_SHIFT_SLOPE, RTM_SHIFT_KNEE, RTM_SHIFT_MAX;
 
 /* definition of local variables */
 char s[120];
@@ -721,6 +724,44 @@ int  c=0, lineno=0, l, nread, next;
 	 case 184 :
 	   if(fscanf(fp_in,"%s =%i",s,&FLUID_CONTACT)!=2)
 	      err(" PSV-P-5 record 184 FLUID_CONTACT is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 /* B4-W: optional, 0 if absent.  Records 185-186 are skipped here
+	  * (default branch), so a file that sets 187-195 needs lines up to 186. */
+	 case 187 :
+	   if(fscanf(fp_in,"%s =%i",s,&RTM_WINDOW)!=2)
+	      err(" B4-W record 187 RTM_WINDOW is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 188 :
+	   if(fscanf(fp_in,"%s =%f",s,&RTM_OFFSET_MIN)!=2)
+	      err(" B4-W record 188 RTM_OFFSET_MIN is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 189 :
+	   if(fscanf(fp_in,"%s =%f",s,&RTM_OFFSET_MAX)!=2)
+	      err(" B4-W record 189 RTM_OFFSET_MAX is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 190 :
+	   if(fscanf(fp_in,"%s =%f",s,&RTM_OFFSET_TAPER)!=2)
+	      err(" B4-W record 190 RTM_OFFSET_TAPER is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 191 :
+	   if(fscanf(fp_in,"%s =%f",s,&RTM_SHIFT_SLOPE)!=2)
+	      err(" B4-W record 191 RTM_SHIFT_SLOPE is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 192 :
+	   if(fscanf(fp_in,"%s =%f",s,&RTM_SHIFT_KNEE)!=2)
+	      err(" B4-W record 192 RTM_SHIFT_KNEE is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 193 :
+	   if(fscanf(fp_in,"%s =%f",s,&RTM_SHIFT_MAX)!=2)
+	      err(" B4-W record 193 RTM_SHIFT_MAX is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 194 :
+	   if(fscanf(fp_in,"%s =%i",s,&LSRTM_CONTROL_STRIDE)!=2)
+	      err(" B4-W record 194 LSRTM_CONTROL_STRIDE is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 195 :
+	   if(fscanf(fp_in,"%s =%i",s,&RTM_QC_STRIDE)!=2)
+	      err(" B4-W record 195 RTM_QC_STRIDE is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
 	 default:
 	    break;

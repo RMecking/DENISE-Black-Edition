@@ -33,6 +33,16 @@ void denise_elastic_psv_lsrtm_result_destroy(struct denise_elastic_psv_lsrtm_res
     free(r->w_common); free(r->w_lambda); free(r->w_mu);
     free(r->iterate_lambda); free(r->iterate_mu);
     free(r->misfit); free(r->adjoint_relative);
+    free(r->control_misfit);
+    if (r->qc_weight || r->qc_background || r->qc_born) {
+        int k;
+        for (k = 0; k < r->qc_count; ++k) {
+            if (r->qc_weight) free(r->qc_weight[k]);
+            if (r->qc_background) free(r->qc_background[k]);
+            if (r->qc_born) free(r->qc_born[k]);
+        }
+    }
+    free(r->qc_shot); free(r->qc_weight); free(r->qc_background); free(r->qc_born);
     memset(r, 0, sizeof(*r));
 }
 
@@ -118,6 +128,57 @@ static void apply_mute(float *buf, size_t nrec, int nt, const double *pick, doub
         }
 }
 
+/* B4-W offset band: 1 on [min, max], cos^2 ramps of length L outside;
+ * L = 0 gives the half-open band [min, max) so offset classes partition. */
+static double window_band(double h, const struct denise_elastic_psv_lsrtm_options *o) {
+    const double pi = 3.14159265358979323846;
+    double a = fabs(h), L = o->offset_taper, u;
+    if (a < o->offset_min) {
+        if (!(L > 0.0) || a <= o->offset_min - L) return 0.0;
+        u = cos(pi * (o->offset_min - a) / (2.0 * L));
+        return u * u;
+    }
+    if (o->offset_max > 0.0 && (L > 0.0 ? a > o->offset_max : a >= o->offset_max)) {
+        if (!(L > 0.0) || a >= o->offset_max + L) return 0.0;
+        u = cos(pi * (a - o->offset_max) / (2.0 * L));
+        return u * u;
+    }
+    return 1.0;
+}
+
+/* B4-W mute shift growing with offset beyond the knee, optionally capped. */
+static double window_shift(double h, const struct denise_elastic_psv_lsrtm_options *o) {
+    double a = fabs(h), s = o->mute_shift;
+    if (o->shift_slope > 0.0 && a > o->shift_knee) s += o->shift_slope * (a - o->shift_knee);
+    if (o->shift_max > 0.0 && s > o->shift_max) s = o->shift_max;
+    return s;
+}
+
+/* The data weight: the plain top mute (window off, unchanged arithmetic)
+ * or the B4-W window. */
+static void apply_weight(float *buf, size_t nrec, const double *pick, const double *offset,
+                         const struct denise_elastic_psv_lsrtm_options *o) {
+    size_t r;
+    int k;
+    if (!o->window) { apply_mute(buf, nrec, o->nt, pick, o->dt, o->mute_shift, o->mute_taper); return; }
+    for (k = 0; k < o->nt; ++k)
+        for (r = 0; r < nrec; ++r) {
+            double w = mute_weight((double)(k + 1) * o->dt, pick[r], window_shift(offset[r], o), o->mute_taper)
+                       * window_band(offset[r], o);
+            size_t i = ((size_t)k * nrec + r) * 2;
+            buf[i] = (float)((double)buf[i] * w);
+            buf[i + 1] = (float)((double)buf[i + 1] * w);
+        }
+}
+
+static int is_control(const struct denise_elastic_psv_lsrtm_options *o, int s) {
+    return o->control_stride > 0 && (s + 1) % o->control_stride == o->control_stride / 2;
+}
+
+static int is_qc(const struct denise_elastic_psv_lsrtm_options *o, int s) {
+    return o->qc_stride > 0 && (s + 1) % o->qc_stride == 0;
+}
+
 static double local_dot_f(const float *a, const float *b, size_t n) {
     double s = 0.0;
     size_t i;
@@ -137,8 +198,8 @@ int denise_elastic_psv_lsrtm_run(
     double *yl = NULL, *ym = NULL;
     float *fbuf = NULL, *tmp = NULL, *dl = NULL, *dm = NULL;
     float **r = NULL, **q = NULL;
-    double **pick = NULL;
-    int mute = o ? o->topmute : 0, need_f;
+    double **pick = NULL, **offset = NULL;
+    int mute = o ? o->topmute : 0, need_f, control = 0, qc = 0;
     double gamma = 0.0, sums[3];
     lsrtm_error[0] = '\0';
     if (!res) return lsrtm_fail("A-2 LSRTM result is null");
@@ -162,7 +223,29 @@ int denise_elastic_psv_lsrtm_run(
                  || !isfinite(o->mute_shift) || o->mute_shift < 0.0 || !isfinite(o->mute_taper)
                  || o->mute_taper < 0.0 || o->nt < 1 || !isfinite(o->dt) || !(o->dt > 0.0)))
         return lsrtm_fail("A-2 top mute needs 0 < a < 1, shift >= 0, taper >= 0, NT >= 1 and DT > 0");
-    need_f = o->data_residual || mute;
+    if (o->window != 0 && o->window != 1) return lsrtm_fail("B4-W RTM_WINDOW must be 0 or 1");
+    if (o->window && (!mute || !b->trace_offsets))
+        return lsrtm_fail("B4-W window needs the top mute (RTM_TOPMUTE = 1) and trace offsets");
+    if (o->window && (!isfinite(o->offset_min) || o->offset_min < 0.0 || !isfinite(o->offset_max)
+                      || (o->offset_max != 0.0 && !(o->offset_max > o->offset_min))
+                      || !isfinite(o->offset_taper) || o->offset_taper < 0.0
+                      || !isfinite(o->shift_slope) || o->shift_slope < 0.0
+                      || !isfinite(o->shift_knee) || o->shift_knee < 0.0
+                      || !isfinite(o->shift_max) || (o->shift_max != 0.0 && !(o->shift_max >= o->mute_shift))))
+        return lsrtm_fail("B4-W window needs offset_min >= 0, offset_max 0 or > offset_min, offset_taper >= 0, "
+                          "shift_slope >= 0, shift_knee >= 0 and shift_max 0 or >= the mute shift");
+    if (!o->window && (o->offset_min != 0.0 || o->offset_max != 0.0 || o->offset_taper != 0.0
+                       || o->shift_slope != 0.0 || o->shift_knee != 0.0 || o->shift_max != 0.0))
+        return lsrtm_fail("B4-W window settings must be 0 without RTM_WINDOW");
+    if (o->control_stride != 0 && (o->control_stride < 2 || N < 1))
+        return lsrtm_fail("B4-W LSRTM_CONTROL_STRIDE must be 0 or >= 2, and needs LSRTM_ITER > 0");
+    if (o->qc_stride < 0 || (o->qc_stride > 0 && N < 1))
+        return lsrtm_fail("B4-W RTM_QC_STRIDE must be 0 or >= 1, and needs LSRTM_ITER > 0");
+    for (s = 0; s < b->shot_count; ++s) {
+        if (is_control(o, s)) ++control;
+        if (is_qc(o, s)) ++qc;
+    }
+    need_f = o->data_residual || mute || qc > 0;
     need_common = o->want_common_map || (N > 0 && o->precondition == 1);
     need_class = N > 0 && o->precondition == 2;
     res->cells = cells;
@@ -190,6 +273,42 @@ int denise_elastic_psv_lsrtm_run(
             if (!pick[s]) bad = 1;
         }
         if (agree_failure(b, bad)) { lsrtm_fail("A-2 cannot allocate mute picks"); goto done; }
+    }
+    if (o->window) {
+        int bad = 0;
+        offset = calloc((size_t)b->shot_count, sizeof(double *));
+        if (!offset) bad = 1;
+        for (s = 0; !bad && s < b->shot_count; ++s) {
+            size_t nrec = b->data_count(b->state, s) / (2u * (size_t)o->nt);
+            offset[s] = malloc((nrec ? nrec : 1) * sizeof(double));
+            if (!offset[s] || b->trace_offsets(b->state, s, offset[s]) != 0) bad = 1;
+        }
+        if (agree_failure(b, bad)) { lsrtm_fail("B4-W cannot set up the trace offsets"); goto done; }
+    }
+    res->control_shots = control;
+    if (control) {
+        res->control_misfit = calloc((size_t)N + 1, sizeof(double));
+        if (agree_failure(b, !res->control_misfit)) { lsrtm_fail("B4-W cannot allocate the control misfit"); goto done; }
+    }
+    if (qc) {
+        int bad = 0, i = 0;
+        res->qc_count = qc;
+        res->qc_shot = calloc((size_t)qc, sizeof(int));
+        res->qc_weight = calloc((size_t)qc, sizeof(float *));
+        res->qc_background = calloc((size_t)qc, sizeof(float *));
+        res->qc_born = calloc((size_t)qc, sizeof(float *));
+        if (!res->qc_shot || !res->qc_weight || !res->qc_background || !res->qc_born) bad = 1;
+        for (s = 0; !bad && s < b->shot_count; ++s) {
+            if (!is_qc(o, s)) continue;
+            n = b->data_count(b->state, s);
+            res->qc_shot[i] = s;
+            res->qc_weight[i] = malloc((n ? n : 1) * sizeof(float));
+            res->qc_background[i] = malloc((n ? n : 1) * sizeof(float));
+            res->qc_born[i] = malloc((n ? n : 1) * sizeof(float));
+            if (!res->qc_weight[i] || !res->qc_background[i] || !res->qc_born[i]) bad = 1;
+            ++i;
+        }
+        if (agree_failure(b, bad)) { lsrtm_fail("B4-W cannot allocate the QC gathers"); goto done; }
     }
     if (need_common) {
         res->w_common = calloc(cells, sizeof(double));
@@ -232,11 +351,16 @@ int denise_elastic_psv_lsrtm_run(
         }
         if (mute) {
             size_t nrec = n / (2u * (size_t)o->nt);
+            const double *h = offset ? offset[s] : NULL;
             mute_picks(fbuf, nrec, o->nt, o->mute_threshold, o->dt, pick[s]);
-            apply_mute(dst, nrec, o->nt, pick[s], o->dt, o->mute_shift, o->mute_taper);  /* r0 = W d_refl */
+            apply_weight(dst, nrec, pick[s], h, o);   /* r0 = W d_refl */
             if (dst != tmp) memcpy(tmp, dst, n * sizeof(float));
-            apply_mute(tmp, nrec, o->nt, pick[s], o->dt, o->mute_shift, o->mute_taper);  /* W^2 d_refl */
+            apply_weight(tmp, nrec, pick[s], h, o);   /* W^2 d_refl */
             input = tmp;
+        }
+        if (is_control(o, s)) {   /* held out: residual only */
+            if (b->close(b->state) != 0) { backend_fail(b, "context release", s); goto done; }
+            continue;
         }
         if (b->apply_jt(b->state, input, gl, gm) != 0) { backend_fail(b, "J^T", s); b->close(b->state); goto done; }
         for (p = 0; p < cells; ++p) {
@@ -297,10 +421,17 @@ int denise_elastic_psv_lsrtm_run(
     sums[0] = 0.0; sums[1] = 0.0;
     for (p = 0; p < cells; ++p) sums[0] += sl[p] * sl[p] + sm[p] * sm[p];
     for (s = 0; s < b->shot_count; ++s)
-        sums[1] += local_dot_f(r[s], r[s], b->data_count(b->state, s));
+        if (!is_control(o, s)) sums[1] += local_dot_f(r[s], r[s], b->data_count(b->state, s));
     if (b->sum(b->state, sums, 2) != 0) { lsrtm_fail("A-2 global reduction failed"); goto done; }
     gamma = sums[0];
     res->misfit[0] = 0.5 * sums[1];
+    if (control) {
+        double c = 0.0;
+        for (s = 0; s < b->shot_count; ++s)
+            if (is_control(o, s)) c += local_dot_f(r[s], r[s], b->data_count(b->state, s));
+        if (b->sum(b->state, &c, 1) != 0) { lsrtm_fail("A-2 global reduction failed"); goto done; }
+        res->control_misfit[0] = 0.5 * c;
+    }
     if (!(gamma > 0.0)) { lsrtm_fail("A-2 preconditioned gradient is zero; nothing to invert"); goto done; }
 
     for (k = 0; k < N; ++k) {
@@ -312,7 +443,8 @@ int denise_elastic_psv_lsrtm_run(
             if (b->open(b->state, s, NULL) != 0) { backend_fail(b, "background preparation", s); goto done; }
             if (b->apply_j(b->state, dl, dm, q[s]) != 0) { backend_fail(b, "J", s); b->close(b->state); goto done; }
             if (b->close(b->state) != 0) { backend_fail(b, "context release", s); goto done; }
-            if (mute) apply_mute(q[s], n / (2u * (size_t)o->nt), o->nt, pick[s], o->dt, o->mute_shift, o->mute_taper);
+            if (mute) apply_weight(q[s], n / (2u * (size_t)o->nt), pick[s], offset ? offset[s] : NULL, o);
+            if (is_control(o, s)) continue;
             sums[0] += local_dot_f(q[s], q[s], n);
             sums[1] += local_dot_f(q[s], r[s], n);
         }
@@ -323,12 +455,20 @@ int denise_elastic_psv_lsrtm_run(
         res->adjoint_relative[k] = fabs(a - bb) / fmax(fabs(a), fabs(bb));
         alpha = gamma / delta;
         for (p = 0; p < cells; ++p) { yl[p] += alpha * pl[p]; ym[p] += alpha * pm[p]; }
-        for (s = 0; s < b->shot_count; ++s) {
-            n = b->data_count(b->state, s);
-            for (p = 0; p < n; ++p) r[s][p] = (float)((double)r[s][p] - alpha * (double)q[s][p]);
-            misfit += local_dot_f(r[s], r[s], n);
+        {
+            double cmis = 0.0;
+            for (s = 0; s < b->shot_count; ++s) {
+                n = b->data_count(b->state, s);
+                for (p = 0; p < n; ++p) r[s][p] = (float)((double)r[s][p] - alpha * (double)q[s][p]);
+                if (is_control(o, s)) cmis += local_dot_f(r[s], r[s], n);
+                else misfit += local_dot_f(r[s], r[s], n);
+            }
+            if (b->sum(b->state, &misfit, 1) != 0) { lsrtm_fail("A-2 global reduction failed"); goto done; }
+            if (control) {
+                if (b->sum(b->state, &cmis, 1) != 0) { lsrtm_fail("A-2 global reduction failed"); goto done; }
+                res->control_misfit[k + 1] = 0.5 * cmis;
+            }
         }
-        if (b->sum(b->state, &misfit, 1) != 0) { lsrtm_fail("A-2 global reduction failed"); goto done; }
         res->misfit[k + 1] = 0.5 * misfit;
         for (p = 0; p < cells; ++p) {
             res->iterate_lambda[(size_t)k * cells + p] = ml[p] * yl[p];
@@ -340,12 +480,13 @@ int denise_elastic_psv_lsrtm_run(
         /* s = M J^T r, p = s + beta p */
         memset(sl, 0, cells * sizeof(double)); memset(sm, 0, cells * sizeof(double));
         for (s = 0; s < b->shot_count; ++s) {
+            if (is_control(o, s)) continue;
             if (b->open(b->state, s, NULL) != 0) { backend_fail(b, "background preparation", s); goto done; }
             const float *rin = r[s];
             if (mute) {
                 n = b->data_count(b->state, s);
                 memcpy(tmp, r[s], n * sizeof(float));
-                apply_mute(tmp, n / (2u * (size_t)o->nt), o->nt, pick[s], o->dt, o->mute_shift, o->mute_taper);
+                apply_weight(tmp, n / (2u * (size_t)o->nt), pick[s], offset ? offset[s] : NULL, o);
                 rin = tmp;
             }
             if (b->apply_jt(b->state, rin, gl, gm) != 0) { backend_fail(b, "J^T", s); b->close(b->state); goto done; }
@@ -365,27 +506,43 @@ int denise_elastic_psv_lsrtm_run(
 
     /* True residual of the final image against the input data. */
     {
-        double truth = 0.0;
+        double truth = 0.0, ctruth = 0.0;
+        int iq = 0;
         size_t last = (size_t)(res->iterations_done - 1) * cells;
         for (p = 0; p < cells; ++p) {
             dl[p] = (float)res->iterate_lambda[last + p];
             dm[p] = (float)res->iterate_mu[last + p];
         }
         for (s = 0; s < b->shot_count; ++s) {
+            int want_qc = is_qc(o, s);
+            size_t nrec;
             n = b->data_count(b->state, s);
-            if (b->open(b->state, s, o->data_residual ? fbuf : NULL) != 0) { backend_fail(b, "background preparation", s); goto done; }
+            nrec = n / (2u * (size_t)o->nt);
+            if (b->open(b->state, s, (o->data_residual || want_qc) ? fbuf : NULL) != 0) { backend_fail(b, "background preparation", s); goto done; }
             if (b->apply_j(b->state, dl, dm, tmp) != 0) { backend_fail(b, "J", s); b->close(b->state); goto done; }
             if (b->close(b->state) != 0) { backend_fail(b, "context release", s); goto done; }
+            if (want_qc) {
+                memcpy(res->qc_background[iq], fbuf, n * sizeof(float));
+                memcpy(res->qc_born[iq], tmp, n * sizeof(float));
+                for (p = 0; p < n; ++p) res->qc_weight[iq][p] = 1.0f;
+                if (mute) apply_weight(res->qc_weight[iq], nrec, pick[s], offset ? offset[s] : NULL, o);
+                ++iq;
+            }
             for (p = 0; p < n; ++p) {
                 /* d_refl exactly as in pass 0 (FP32 subtraction). */
                 float d_used = o->data_residual ? data[s][p] - fbuf[p] : data[s][p];
                 tmp[p] = (float)((double)d_used - (double)tmp[p]);
             }
-            if (mute) apply_mute(tmp, n / (2u * (size_t)o->nt), o->nt, pick[s], o->dt, o->mute_shift, o->mute_taper);
-            truth += local_dot_f(tmp, tmp, n);
+            if (mute) apply_weight(tmp, nrec, pick[s], offset ? offset[s] : NULL, o);
+            if (is_control(o, s)) ctruth += local_dot_f(tmp, tmp, n);
+            else truth += local_dot_f(tmp, tmp, n);
         }
         if (b->sum(b->state, &truth, 1) != 0) { lsrtm_fail("A-2 global reduction failed"); goto done; }
         res->true_misfit = 0.5 * truth;
+        if (control) {
+            if (b->sum(b->state, &ctruth, 1) != 0) { lsrtm_fail("A-2 global reduction failed"); goto done; }
+            res->control_true_misfit = 0.5 * ctruth;
+        }
     }
     status = 0;
 
@@ -393,7 +550,8 @@ done:
     if (r) for (s = 0; s < b->shot_count; ++s) free(r[s]);
     if (q) for (s = 0; s < b->shot_count; ++s) free(q[s]);
     if (pick) for (s = 0; s < b->shot_count; ++s) free(pick[s]);
-    free(r); free(q); free(pick);
+    if (offset) for (s = 0; s < b->shot_count; ++s) free(offset[s]);
+    free(r); free(q); free(pick); free(offset);
     free(gl); free(gm); free(sw); free(swl); free(swm);
     free(ml); free(mm); free(pl); free(pm); free(sl); free(sm); free(yl); free(ym);
     free(fbuf); free(tmp); free(dl); free(dm);
@@ -485,6 +643,22 @@ static int serial_epsilon(void *state, const double *w, double kappa, double *ep
     return status;
 }
 
+int denise_elastic_psv_lsrtm_request_offsets(
+        const struct denise_elastic_psv_migration_request *q, int shot, double *offset) {
+    const struct denise_elastic_psv_migration_shot *s;
+    int k;
+    if (!q || !offset || shot < 0 || shot >= q->shot_count) return -1;
+    s = &q->shots[shot];
+    for (k = 0; k < s->receiver_count; ++k)
+        offset[k] = (double)q->dh * (double)(s->receiver_i[k] - s->source_i);
+    return 0;
+}
+
+static int serial_offsets(void *state, int shot, double *offset) {
+    struct serial_backend *b = (struct serial_backend *)state;
+    return denise_elastic_psv_lsrtm_request_offsets(b->request, shot, offset);
+}
+
 static const char *serial_error(void *state) {
     struct serial_backend *b = (struct serial_backend *)state;
     return b->epsilon_failed ? denise_elastic_psv_image_conditioning_last_error()
@@ -516,6 +690,7 @@ int denise_elastic_psv_lsrtm(
     backend.apply_j = serial_apply_j; backend.apply_jt = serial_apply_jt;
     backend.illuminate = serial_illuminate; backend.close = serial_close;
     backend.sum = serial_sum; backend.epsilon = serial_epsilon; backend.error = serial_error;
+    backend.trace_offsets = serial_offsets;
     status = denise_elastic_psv_lsrtm_run(&backend, data, options, result);
     denise_elastic_psv_born_destroy(&state.context);
     free(data);

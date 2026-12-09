@@ -107,6 +107,17 @@ static int mpi_epsilon(void *state, const double *w, double kappa, double *eps) 
     return b->epsilon_failed ? -1 : 0;
 }
 
+/* Local traces in the order of the trace scatter: receivers of this tile. */
+static int mpi_offsets(void *state, int shot, double *offset) {
+    struct mpi_backend *b = (struct mpi_backend *)state;
+    const struct denise_elastic_psv_migration_shot *s = &b->request->shots[shot];
+    int k, n = 0;
+    for (k = 0; k < s->receiver_count; ++k)
+        if (s->receiver_i[k] / b->local_nx + b->px * (s->receiver_j[k] / b->local_ny) == b->rank)
+            offset[n++] = (double)b->request->dh * (double)(s->receiver_i[k] - s->source_i);
+    return n == b->local_receivers ? 0 : -1;
+}
+
 static const char *mpi_error(void *state) {
     struct mpi_backend *b = (struct mpi_backend *)state;
     return b->epsilon_failed ? "illumination epsilon (kappa * median W) is not finite and positive"
@@ -145,7 +156,7 @@ int denise_elastic_psv_lsrtm_mpi(
     backend.shot_count = q->shot_count; backend.data_count = mpi_data_count;
     backend.open = mpi_open; backend.apply_j = mpi_apply_j; backend.apply_jt = mpi_apply_jt;
     backend.illuminate = mpi_illuminate; backend.close = mpi_close; backend.sum = mpi_sum;
-    backend.epsilon = mpi_epsilon; backend.error = mpi_error;
+    backend.epsilon = mpi_epsilon; backend.error = mpi_error; backend.trace_offsets = mpi_offsets;
     status = denise_elastic_psv_lsrtm_run(&backend, data, options, result);
     denise_elastic_psv_born_mpi_destroy(&state.context);
     free(data);

@@ -58,6 +58,11 @@ float NKK_FLOOR = 0.0f;
 /* PSV-P-5 record 184: flat fluid/solid contact, fluid <=> vs == 0 (0 off,
  * default; 1 on).  Records 178-183 are not read by read_par.c. */
 int FLUID_CONTACT = 0;
+/* B4-W records 187-195: data window, control shots and QC gathers of the
+ * M9 MODE=2 RTM/LSRTM (docs/abb_b4w_window.md), 0 = off. */
+int RTM_WINDOW = 0, LSRTM_CONTROL_STRIDE = 0, RTM_QC_STRIDE = 0;
+float RTM_OFFSET_MIN = 0.0f, RTM_OFFSET_MAX = 0.0f, RTM_OFFSET_TAPER = 0.0f;
+float RTM_SHIFT_SLOPE = 0.0f, RTM_SHIFT_KNEE = 0.0f, RTM_SHIFT_MAX = 0.0f;
 float ANGLE;
 float REFREC[4] = {0.0, 0.0, 0.0, 0.0}, FPML;
 int SEISMO, NDT, NSRC = 1, SEIS_FORMAT, FREE_SURF, READMOD, READREC, SRCREC, FW = 0;

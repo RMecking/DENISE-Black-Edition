@@ -28,7 +28,11 @@ class Options(C.Structure):
     _fields_ = [('iterations', C.c_int), ('data_residual', C.c_int), ('precondition', C.c_int),
                 ('kappa', C.c_double), ('taper', D), ('mu', F), ('want_common_map', C.c_int),
                 ('topmute', C.c_int), ('mute_threshold', C.c_double), ('mute_shift', C.c_double),
-                ('mute_taper', C.c_double), ('nt', C.c_int), ('dt', C.c_double)]
+                ('mute_taper', C.c_double), ('nt', C.c_int), ('dt', C.c_double),
+                # B4-W (records 187-195), 0 = off
+                ('window', C.c_int), ('offset_min', C.c_double), ('offset_max', C.c_double),
+                ('offset_taper', C.c_double), ('shift_slope', C.c_double), ('shift_knee', C.c_double),
+                ('shift_max', C.c_double), ('control_stride', C.c_int), ('qc_stride', C.c_int)]
 
 
 class Result(C.Structure):
@@ -36,7 +40,11 @@ class Result(C.Structure):
                 ('w_common', D), ('w_lambda', D), ('w_mu', D),
                 ('eps_common', C.c_double), ('eps_lambda', C.c_double), ('eps_mu', C.c_double),
                 ('iterations_done', C.c_int), ('iterate_lambda', D), ('iterate_mu', D),
-                ('misfit', D), ('adjoint_relative', D), ('true_misfit', C.c_double), ('stopped', C.c_int)]
+                ('misfit', D), ('adjoint_relative', D), ('true_misfit', C.c_double), ('stopped', C.c_int),
+                # B4-W control shots and QC gathers
+                ('control_shots', C.c_int), ('control_misfit', D), ('control_true_misfit', C.c_double),
+                ('qc_count', C.c_int), ('qc_shot', C.POINTER(C.c_int)), ('qc_weight', C.POINTER(F)),
+                ('qc_background', C.POINTER(F)), ('qc_born', C.POINTER(F))]
 
 
 @pytest.fixture(scope='session')
