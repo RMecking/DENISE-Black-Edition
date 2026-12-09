@@ -160,8 +160,8 @@ void sh_visc_with_material_trajectory(struct waveSH *waveSH, struct waveSH_PML *
 
 	/* SH-CUDA-01: the CUDA backend runs the forward modes 0 and 2 on the
 	 * device (docs/sh_cuda_01_contract.md); the exact gradient forward keeps
-	 * its history on the device and is dispatched in
-	 * grad_obj_sh_visc_exact_shot.c, so a host trajectory stays on the CPU. */
+	 * its history on the device and is dispatched by the exact-shot gradient
+	 * driver, so a host trajectory stays on the CPU. */
 	if((trajectory==NULL)&&denise_sh_backend_cuda()){
 	   denise_sh_cuda_forward(waveSH,waveSH_PML,matSH,seisSH,acq,hc,ishot,nshots,nsrc_loc,
 	         ntr,Ws,DTINV_help,mode,0);
