@@ -376,6 +376,8 @@ int visco_sh_reverse_material_plan_create(
         struct visco_sh_reverse_material_plan **plan);
 void visco_sh_reverse_material_plan_free(
         struct visco_sh_reverse_material_plan *plan);
+const double *visco_sh_reverse_material_plan_coefficients(
+        const struct visco_sh_reverse_material_plan *plan, int *stride);
 
 /* Physical-timestep-major storage.  C7 initially requires dtinv == 1. */
 struct visco_sh_material_observable_trajectory {
@@ -1382,6 +1384,35 @@ int visco_sh_reverse_time_adjoint_material(
         struct visco_sh_full_state *scratch,
         double *bar_signal_series,
         const struct visco_sh_reverse_time_material_context *material);
+
+/* SH-CUDA-01: gradient tail for shot sums formed on the CUDA device. */
+int visco_sh_reverse_time_material_from_sums(
+        const struct visco_sh_full_step_config *base_config, int nsteps,
+        const struct visco_sh_reverse_time_material_context *material,
+        struct visco_sh_native_material_gradient_fields *sum_native);
+
+/* SH-CUDA-01 backend selection DENISE_SH_BACKEND (src/SH/sh_backend.c;
+ * the plain denise rejects cuda, denise_cuda builds it with
+ * DENISE_ENABLE_CUDA_SH).  docs/sh_cuda_01_contract.md
+ * The definitions are declared weak, as the SH-K8 shot-group hooks below:
+ * standalone unit harnesses that link single SH files without
+ * sh_backend.c stay on the CPU path.  The program links them (src/Makefile). */
+void denise_sh_backend_preflight_impl(void) __attribute__((weak));
+int denise_sh_backend_cuda_impl(void) __attribute__((weak));
+void denise_sh_cuda_history_plan(int ntr, int nsrc) __attribute__((weak));
+void denise_sh_cuda_forward(struct waveSH *waveSH, struct waveSH_PML *waveSH_PML,
+        struct matSH *matSH, struct seisSH *seisSH, struct acq *acq, float *hc,
+        int ishot, int nshots, int nsrc_loc, int ntr, float **Ws, int *DTINV_help,
+        int mode, int keep_history) __attribute__((weak));
+int denise_sh_cuda_gradient_reverse(const struct visco_sh_full_step_config *cfg,
+        const double *bar_receiver,
+        const struct visco_sh_reverse_time_material_context *material) __attribute__((weak));
+static inline void denise_sh_backend_preflight(void) {
+   if (denise_sh_backend_preflight_impl) denise_sh_backend_preflight_impl();
+}
+static inline int denise_sh_backend_cuda(void) {
+   return denise_sh_backend_cuda_impl ? denise_sh_backend_cuda_impl() : 0;
+}
 
 int visco_sh_exact_objective_gradient_shot(
         const struct visco_sh_exact_shot_request *request,

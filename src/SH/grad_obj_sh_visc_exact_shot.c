@@ -138,12 +138,28 @@ int visco_sh_exact_objective_gradient_shot(
     status = exact_sh_collective_status(denise_sh_group_comm(), "gradient shot preflight",
             result == NULL ? -1 : exact_shot_preflight(request));
     if (status != 0) return status;
-    status = visco_sh_material_observable_trajectory_init(
-            &trajectory, NX, NY, NT, 1, FW, FREE_SURF, BOUNDARY, NPROCX, NPROCY);
-    trajectory_ready = status == 0;
+    if (denise_sh_backend_cuda()) {
+        /* SH-CUDA-01: the history stays on the device; the host trajectory
+         * only carries its sizes for the gradient tail. */
+        trajectory.nx = NX; trajectory.ny = NY;
+        trajectory.nsteps = NT; trajectory.dtinv = 1;
+        status = 0;
+    } else {
+        status = visco_sh_material_observable_trajectory_init(
+                &trajectory, NX, NY, NT, 1, FW, FREE_SURF, BOUNDARY, NPROCX, NPROCY);
+        trajectory_ready = status == 0;
+    }
     status = exact_sh_collective_status(denise_sh_group_comm(), "trajectory allocation", status);
     if (status != 0) goto cleanup;
 
+    if (denise_sh_backend_cuda())
+        denise_sh_cuda_forward(
+                request->wave, request->pml, request->material,
+                request->seismogram, request->acquisition, request->hc,
+                request->ishot, request->nshots, request->nsrc_local,
+                request->nrec_local, request->source_energy,
+                request->dtinv_help, 0, 1);
+    else
     sh_visc_with_material_trajectory(
             request->wave, request->pml, request->material, request->fwi,
             request->mpi, request->seismogram,
@@ -287,6 +303,12 @@ reconcile_reverse_inputs:
     material_context.grad_rho = request->grad_rho;
     material_context.grad_q = request->grad_q;
 
+    if (denise_sh_backend_cuda()) {
+        status = denise_sh_cuda_gradient_reverse(&config, bar_receiver, &material_context);
+        status = exact_sh_collective_status(denise_sh_group_comm(), "CUDA reverse", status);
+        if (status == 0) result->objective = global_objective;
+        goto cleanup;
+    }
     if ((exact_shot_allocate_workspace(
                  &terminal, NX, NY, FDORDER, L, FW) != 0) ||
             (exact_shot_allocate_workspace(

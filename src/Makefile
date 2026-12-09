@@ -64,6 +64,10 @@ CUDA_PSV_EXACT_FWI_OBJ = $(CUDA_BUILD_DIR)/psv_cuda_exact_fwi.o
 CUDA_PSV_SOLVER_OBJ = $(CUDA_BUILD_DIR)/psv_cuda_solver.o
 CUDA_FORWARD_HARNESS_OBJ = $(CUDA_BUILD_DIR)/cuda_psv_forward_harness.o
 CUDA_DENISE_BIN ?= $(EXEC)/denise_cuda
+# SH-CUDA-01: exact viscoelastic SH on the device, always without contraction
+# (docs/sh_cuda_01_contract.md); sh_backend.c is rebuilt with the CUDA path.
+CUDA_SH_OBJ = $(CUDA_BUILD_DIR)/sh_visc_exact.o
+CUDA_SH_BACKEND_OBJ = $(CUDA_BUILD_DIR)/sh_backend_cuda.o
 CUDA_FORWARD_BIN ?= $(EXEC)/denise_cuda_psv_forward
 MPI_LINK_FLAGS = $(shell $(CC) --showme:link 2>/dev/null)
 
@@ -258,6 +262,7 @@ DENISE += ac.c \
 
 # add SH source files
 DENISE += alloc_fwiSH.c \
+	  sh_backend.c \
 	  assemble_gradSH_exact.c \
 	  alloc_matSH.c \
 	  alloc_seisSH.c \
@@ -358,7 +363,8 @@ DENISE += alloc_fwiSH.c \
 SNAPMERGE_OBJ = $(SNAPMERGE_SCR:.c=.o)
 DENISE_OBJ = $(DENISE:.c=.o)      
 M9_CUDA_BUILD_DIR ?= .cuda/m9
-CUDA_DENISE_OBJ = $(filter-out psv.o elastic_psv_migration_mode2.o,$(DENISE_OBJ)) \
+CUDA_DENISE_OBJ = $(filter-out psv.o elastic_psv_migration_mode2.o sh_backend.o,$(DENISE_OBJ)) \
+	$(CUDA_SH_BACKEND_OBJ) $(CUDA_SH_OBJ) \
 	$(CUDA_PSV_SOLVER_OBJ) $(CUDA_PSV_DISPATCH_OBJ) $(CUDA_PSV_EXACT_FWI_OBJ) \
 	$(CUDA_BACKEND_OBJ) $(CUDA_PSV_OBJ) $(CUDA_BUILD_DIR)/m9_mode2.o \
 	$(M9_CUDA_BUILD_DIR)/migration.o $(M9_CUDA_BUILD_DIR)/forward.o $(M9_CUDA_BUILD_DIR)/host.o \
@@ -432,6 +438,12 @@ $(CUDA_PSV_DISPATCH_OBJ): PSV/psv_cuda_dispatch.c ../include/denise_cuda_psv_dis
 
 $(CUDA_PSV_EXACT_FWI_OBJ): PSV/psv_cuda_exact_fwi.c ../include/denise_cuda_psv_exact_fwi.h ../include/denise_cuda_psv_forward.h | $(CUDA_BUILD_DIR)
 	$(CC) $(CFLAGS) -std=c99 $(IFLAGS) -c $< -o $@
+
+$(CUDA_SH_OBJ): CUDA/sh_visc_exact.cu ../include/denise_cuda_sh.h | $(CUDA_BUILD_DIR)
+	$(NVCC) $(CUDA_CXXFLAGS) $(CUDA_GENCODE) --fmad=false -I./../include -c $< -o $@
+
+$(CUDA_SH_BACKEND_OBJ): SH/sh_backend.c ../include/denise_cuda_sh.h ../include/fd.h | $(CUDA_BUILD_DIR)
+	$(CC) $(CFLAGS) -DDENISE_ENABLE_CUDA_SH $(IFLAGS) -c $< -o $@
 
 $(CUDA_PSV_SOLVER_OBJ): PSV/psv.c ../include/denise_cuda_psv_dispatch.h | $(CUDA_BUILD_DIR)
 	$(CC) $(CFLAGS) -std=c99 -DDENISE_ENABLE_CUDA_PSV $(IFLAGS) -c $< -o $@

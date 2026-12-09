@@ -671,7 +671,11 @@ alloc_matSH(&exact_trial_material);
  * a node is summed in double precision (no int overflow) and compared with
  * the node's physical memory; the run stops collectively with a pointer to
  * SH_EXACT_SEGMENTS instead of failing or overflowing later. */
-{
+if(denise_sh_backend_cuda()){
+    /* SH-CUDA-01: the history lives on the CUDA device; its memory plan is
+       chosen and checked here, before iteration 1. */
+    denise_sh_cuda_history_plan(ntr,1);
+} else {
     extern int SH_EXACT_SEGMENTS;
     int k5_segments, k5_local_ranks = 1, k5_fail;
     double k5_need, k5_full, k5_node_need = 0.0, k5_phys, k5_process;
