@@ -112,7 +112,13 @@ Every CPU output stays bytewise that of the base.
 ## 4. Evidence
 
 **Internal checkpoints:**
-- **H1** (small, laptop GPU): CPU against GPU, FD4 and FD8, with free surface; dot-product and central-difference gradient checks through the existing driver tests on the CUDA backend.
+- **H1** (small, laptop GPU): CPU against GPU, FD4 and FD8, with free surface; central-difference gradient checks through the existing driver tests on the CUDA backend.
+
+**Forward/adjoint consistency (J/JT).** No dot-product test runs on the GPU pair itself. Owner decision 2026-12-10 (review requirement A-2): consistency is covered indirectly, by two pieces of evidence:
+- The GPU forward and reverse steps reproduce the CPU K-7 pair. In every case compared they were bitwise equal: H1, H3, the independent review, test G1, and L1 with traces bitwise and gradients within 2e-7. The building blocks of that CPU pair have their own VJP and dot-product tests (`tests/test_m63c_full_state_step_vjp.py`, `test_m63c_local_gsls_vjp.py`, `test_m63c_stress_cpml_vjp.py`, `test_m63c_material_gradient_assembly.py` and the other `test_m63c_*` VJP tests).
+- The GPU gradient passes the central-difference checks of the driver tests on the CUDA backend. S-2 passed 7 of 7, with the largest deviation 3.3e-4 as recomputed by the review, and S-4 passed D1.
+
+A separate GPU dot-product harness would need a test entry point into the device functions, which is a production change. Such a change gets its own package and review.
 - **H2:** full storage, A and B bitwise equal; repetition bitwise equal; three mutation probes detected.
 - **H3:** small multi-shot FWI (S-2/S-4 decks, L-BFGS, stages), CPU against GPU.
 - **H4:** viscoelastic rheology reference (`tests/physics/test_sh_viscoelastic_rheology.py`) on the CUDA backend.
