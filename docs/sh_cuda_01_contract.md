@@ -97,7 +97,7 @@ The forward history is kept on the device. It consists of checkpoints (one full 
 
 **CPU pre-study.** The rounding spread of FP32 with against without FMA on the CPU was measured before any GPU output:
 - small case (2026-12-09): traces 4.6e-7 / 3.9e-7 (FD4 / FD8); J 5.8e-6 / 1.19e-5; gradients ≤ 2.3e-5;
-- B2 single shot: pending.
+- B2 single shot (2026-12-10, Rechner 4, training shot 9, V3 start model, 4 ranks): traces 6.6e-7; J equal in all 7 logged digits (below about 3e-7); gradients ≤ 3.7e-7. The condition for the L1 J limit 1e-4 holds.
 
 **CPU path.** Two internal refactors only:
 - the gradient tail moved into a shared function;
@@ -116,10 +116,31 @@ Every CPU output stays bytewise that of the base.
 - **H2:** full storage, A and B bitwise equal; repetition bitwise equal; three mutation probes detected.
 - **H3:** small multi-shot FWI (S-2/S-4 decks, L-BFGS, stages), CPU against GPU.
 - **H4:** viscoelastic rheology reference (`tests/physics/test_sh_viscoelastic_rheology.py`) on the CUDA backend.
-- **H5:** full local CI selection with the CPU build, bytewise unchanged; CUDA tests optional.
+- **H5:** full local CI selection with the CPU build, bytewise unchanged.
+
+**Durable tests:**
+- `tests/test_sh_cuda_01_wiring.py` (no GPU, no compiled DENISE):
+  - the SH kernel is compiled with `--fmad=false` and without fast math;
+  - both `denise` and `denise_cuda` link the SH backend;
+  - the router below sends exactly the released configurations to CUDA.
+- `tests/physics/test_sh_cuda_01_backend.py`:
+  - without a GPU (hosted CI): the plain `denise` stops on `cuda`; an unknown value stops; `cpu` is bytewise equal to unset;
+  - with `denise_cuda` and exactly one visible device (optional prerequisite, skipped otherwise; `DENISE_CUDA_ARCHS` selects the architecture, default 86):
+    - GPU against CPU with one process on the 32 × 32 driver case, FD4 with free surface and FD8 with CPML, within the limits of section 3 (bitwise equality is printed as a diagnosis);
+    - full storage = plan A (automatic and 7 segments) = plan B = repetition, bytewise;
+    - two processes are rejected.
+
+**Running the SH driver tests on the GPU.** `tests/utilities/sh_cuda_route.sh` is a drop-in DENISE executable for the test suite. It runs every invocation that the CUDA preflight releases on `denise_cuda` with `DENISE_SH_BACKEND=cuda` and everything else on the CPU `denise`, and logs each decision:
+
+```
+ROUTE_CPU=$PWD/bin/denise ROUTE_CUDA=$PWD/bin/denise_cuda ROUTE_LOG=/tmp/route.log \
+  python3 -m pytest tests/test_sh_s2_data_operators.py --denise-bin tests/utilities/sh_cuda_route.sh
+```
+
+Tests that check CPU K-5 log lines (section 3) or call the plain `denise` with `cuda` on purpose fail under the router by design.
 
 **Ladder** (needs Owner permits):
-- **L1:** B2, V3 start model, training shot 9, one gradient evaluation, GPU against CPU (4 ranks).
+- **L1:** B2, V3 start model, training shot 9, one gradient evaluation, GPU against CPU (4 ranks). Passed on 2026-12-10 (Rechner 4): traces bitwise equal, J equal in all 7 logged digits, gradients Vs/ρ/Q 1.9e-7 / 1.2e-8 / 1.3e-7.
 - **L2:** end-to-end time per shot-iteration in L3 ≤ 198 s, which is at least 5× faster than 987.6 s.
 - **L3:** V3 rerun on the GPU (16 shots × 8 iterations) against the stored CPU V3 results.
 
