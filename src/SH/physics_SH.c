@@ -14,6 +14,9 @@ void physics_SH(){
 	/* global variables */
 	extern int MODE;
 
+	/* SH-CUDA-01: DENISE_SH_BACKEND (cpu by default; cuda only in denise_cuda) */
+	denise_sh_backend_preflight();
+
 	/* 2D SH Forward Problem */
 	if(MODE==0){
 	   FD_SH();

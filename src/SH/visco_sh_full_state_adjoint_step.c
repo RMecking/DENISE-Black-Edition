@@ -346,6 +346,14 @@ int visco_sh_reverse_material_plan_create(
     return 0;
 }
 
+/* SH-CUDA-01: the plan's coefficients, owned cells row by row, stride 4 + 4L. */
+const double *visco_sh_reverse_material_plan_coefficients(
+        const struct visco_sh_reverse_material_plan *plan, int *stride) {
+    if (plan == NULL) return NULL;
+    if (stride != NULL) *stride = plan->stride;
+    return plan->coef;
+}
+
 static int plan_matches(
         const struct visco_sh_reverse_material_plan *plan,
         const struct visco_sh_full_step_config *cfg,

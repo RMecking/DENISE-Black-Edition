@@ -65,13 +65,16 @@ static void c7cb2_field_release(struct c7cb2_double_field *field) {
     free(field->row);
 }
 
+/* SH-CUDA-01: device_history != 0 when the forward history lives on the
+ * CUDA device (the host trajectory then only carries nx, ny, nsteps, dtinv). */
 static int c7cb2_material_preflight(
         const struct visco_sh_full_step_config *cfg, int nsteps,
-        const struct visco_sh_reverse_time_material_context *material) {
+        const struct visco_sh_reverse_time_material_context *material,
+        int device_history) {
     extern int NX, NY;
     int i, j, l, n;
     if ((material == NULL) || (material->trajectory == NULL) ||
-            (material->trajectory->steps == NULL) ||
+            (!device_history && (material->trajectory->steps == NULL)) ||
             (material->trajectory->nsteps != nsteps) ||
             (material->trajectory->nx != cfg->nx) ||
             (material->trajectory->ny != cfg->ny) ||
@@ -91,7 +94,8 @@ static int c7cb2_material_preflight(
     for (l = 1; l <= cfg->mechanisms; ++l)
         if (!isfinite(material->eta_x[l]) ||
                 !isfinite(material->eta_y[l])) return -1;
-    if (!visco_sh_material_observable_is_segmented(material->trajectory))
+    if (!device_history &&
+            !visco_sh_material_observable_is_segmented(material->trajectory))
     for (n = 0; n < nsteps; ++n)
         if ((material->trajectory->steps[n].qsum == NULL) ||
                 (material->trajectory->steps[n].strain_x == NULL) ||
@@ -109,6 +113,13 @@ static int c7cb2_material_preflight(
                         material->owned_q[j][i], material->mapping))) return -1;
     return 0;
 }
+
+static int material_tail(
+        const struct visco_sh_full_step_config *base_config,
+        const struct visco_sh_reverse_time_material_context *material,
+        struct visco_sh_native_material_gradient_fields *sum_native_ptr,
+        struct visco_sh_material_timestep_vjp_output *unweighted,
+        struct visco_sh_material_timestep_vjp_output *weighted);
 
 int visco_sh_reverse_time_adjoint_material(
         const struct visco_sh_full_step_config *base_config,
@@ -143,7 +154,7 @@ int visco_sh_reverse_time_adjoint_material(
             !states_distinct_for_material_driver(
                 bar_initial, scratch, base_config->fw)) status = -1;
     else if (unsupported_cpml_overlap_material(base_config)) status = -2;
-    else status = c7cb2_material_preflight(base_config, nsteps, material);
+    else status = c7cb2_material_preflight(base_config, nsteps, material, 0);
     status = exact_sh_collective_status(denise_sh_group_comm(), "material reverse preflight", status);
     if (status != 0) return status;
 
@@ -222,7 +233,56 @@ int visco_sh_reverse_time_adjoint_material(
         if (status != 0) goto cleanup;
         current = previous;
     }
+    status = material_tail(base_config, material, &sum_native, unweighted, weighted);
 
+cleanup:
+    visco_sh_reverse_material_plan_free(plan);
+    free(unweighted);
+    free(weighted);
+    for (channel = 0; channel < 5; ++channel)
+        c7cb2_field_release(&sum_fields[channel]);
+    return status;
+}
+
+/* SH-CUDA-01: the same tail for shot sums formed on a CUDA device (the
+ * forward history stayed there; the host trajectory carries the sizes). */
+int visco_sh_reverse_time_material_from_sums(
+        const struct visco_sh_full_step_config *base_config, int nsteps,
+        const struct visco_sh_reverse_time_material_context *material,
+        struct visco_sh_native_material_gradient_fields *sum_native) {
+    struct visco_sh_material_timestep_vjp_output *unweighted = NULL;
+    struct visco_sh_material_timestep_vjp_output *weighted = NULL;
+    int points, status;
+
+    if ((base_config == NULL) || (nsteps < 1) || (sum_native == NULL)) status = -1;
+    else if (unsupported_cpml_overlap_material(base_config)) status = -2;
+    else status = c7cb2_material_preflight(base_config, nsteps, material, 1);
+    status = exact_sh_collective_status(denise_sh_group_comm(), "material reverse preflight", status);
+    if (status != 0) return status;
+    points = base_config->nx * base_config->ny;
+    unweighted = (struct visco_sh_material_timestep_vjp_output *)calloc(
+            (size_t)points, sizeof(*unweighted));
+    weighted = (struct visco_sh_material_timestep_vjp_output *)calloc(
+            (size_t)points, sizeof(*weighted));
+    status = ((unweighted == NULL) || (weighted == NULL)) ? MPI_ERR_NO_MEM : 0;
+    status = exact_sh_collective_status(denise_sh_group_comm(), "material reverse allocation", status);
+    if (status == 0)
+        status = material_tail(base_config, material, sum_native, unweighted, weighted);
+    free(unweighted);
+    free(weighted);
+    return status;
+}
+
+static int material_tail(
+        const struct visco_sh_full_step_config *base_config,
+        const struct visco_sh_reverse_time_material_context *material,
+        struct visco_sh_native_material_gradient_fields *sum_native_ptr,
+        struct visco_sh_material_timestep_vjp_output *unweighted,
+        struct visco_sh_material_timestep_vjp_output *weighted) {
+    struct visco_sh_native_material_gradient_fields sum_native = *sum_native_ptr;
+    int i, j, point, points, status;
+
+    points = base_config->nx * base_config->ny;
     for (j = 1; j <= base_config->ny; ++j)
         for (i = 1; i <= base_config->nx; ++i) {
             point = (j - 1) * base_config->nx + i - 1;
@@ -236,7 +296,7 @@ int visco_sh_reverse_time_adjoint_material(
             1, points, material->trajectory->dtinv,
             unweighted, weighted);
     status = exact_sh_collective_status(denise_sh_group_comm(), "temporal gradient accumulation", status);
-    if (status != 0) goto cleanup;
+    if (status != 0) return status;
     for (j = 1; j <= base_config->ny; ++j)
         for (i = 1; i <= base_config->nx; ++i) {
             point = (j - 1) * base_config->nx + i - 1;
@@ -246,16 +306,8 @@ int visco_sh_reverse_time_adjoint_material(
             sum_native.g_tau_x[j][i] = weighted[point].g_tau_x;
             sum_native.g_tau_y[j][i] = weighted[point].g_tau_y;
         }
-    status = visco_sh_distributed_material_gradient_vjp(
+    return visco_sh_distributed_material_gradient_vjp(
             material->invmat1, material->mapping, material->primary_post,
             material->rho_post, material->owned_q, &sum_native,
             material->grad_primary, material->grad_rho, material->grad_q);
-
-cleanup:
-    visco_sh_reverse_material_plan_free(plan);
-    free(unweighted);
-    free(weighted);
-    for (channel = 0; channel < 5; ++channel)
-        c7cb2_field_release(&sum_fields[channel]);
-    return status;
 }

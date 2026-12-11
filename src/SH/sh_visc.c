@@ -158,6 +158,16 @@ void sh_visc_with_material_trajectory(struct waveSH *waveSH, struct waveSH_PML *
 
         nd = FDORDER/2 + 1;
 
+	/* SH-CUDA-01: the CUDA backend runs the forward modes 0 and 2 on the
+	 * device (docs/sh_cuda_01_contract.md); the exact gradient forward keeps
+	 * its history on the device and is dispatched by the exact-shot gradient
+	 * driver, so a host trajectory stays on the CPU. */
+	if((trajectory==NULL)&&denise_sh_backend_cuda()){
+	   denise_sh_cuda_forward(waveSH,waveSH_PML,matSH,seisSH,acq,hc,ishot,nshots,nsrc_loc,
+	         ntr,Ws,DTINV_help,mode,0);
+	   return;
+	}
+
 	/* C8b2-a exposes the already locked C7a capture hooks only for the
 	 * physical forward trajectory on which their time indexing was verified. */
 	if(trajectory!=NULL){
