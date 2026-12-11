@@ -147,7 +147,7 @@ int visco_psv_exact_lbfgs_step(
     double ss=0.0,yy=0.0,sy=0.0,gd=0.0,gDg=0.0,dDd=0.0,raw=0.0;
     double local[3],global[3],local_ratio=0.0,ratio=0.0;
     float *s_new,*y_new;
-    int c,i,j,k,bad=0;
+    int c,i,j,k,bad=0,handled=0;
     size_t e;
 
     if(!request || !report) return -41;
@@ -289,6 +289,51 @@ int visco_psv_exact_lbfgs_step(
         if(gDg>0.0 && dDd>0.0 && isfinite(gd/sqrt(gDg*dDd)))
             out.descent=gd/sqrt(gDg*dDd);
         if(isfinite(gd) && gDg>0.0 && dDd>0.0 && gd>1e-8*sqrt(gDg*dDd) &&
+           isfinite(raw) && raw>0.0 && request->per_class_kappa){
+            /* PSV-OPT-WERKZEUGE-01 W4: max|step_c|/model_max_c = 1 per class;
+             * a class without a non-zero entry keeps a zero step */
+            double local_class[2*CLASSES],global_class[2*CLASSES];
+            double ratio_class[CLASSES],scaled_raw=0.0;
+            for(c=0;c<2*CLASSES;c++) local_class[c]=0.0;
+            for(c=0;c<CLASSES;c++) for(j=1;j<=lb.ny;j++) for(i=1;i<=lb.nx;i++){
+                double value;
+                if(request->mask[j][i]==0.0f) continue;
+                value=fabs(lb.scale[entry(c,j,i)]*lb.r[entry(c,j,i)])/request->model_max[c];
+                if(value>local_class[c]) local_class[c]=value;
+            }
+            if(MPI_Allreduce(local_class,global_class,CLASSES,MPI_DOUBLE,MPI_MAX,comm)
+               !=MPI_SUCCESS) return -49;
+            /* raw descent per class, for the descent test of the per-class
+             * scaled step: sum_c kappa_c * raw_c > 0 */
+            for(c=0;c<CLASSES;c++) for(j=1;j<=lb.ny;j++) for(i=1;i<=lb.nx;i++){
+                if(!free_entry(request,c,j,i)) continue;
+                e=entry(c,j,i);
+                local_class[CLASSES+c]+=(double)request->raw[c][j][i]*lb.scale[e]*lb.r[e];
+            }
+            if(MPI_Allreduce(local_class+CLASSES,global_class+CLASSES,CLASSES,
+                             MPI_DOUBLE,MPI_SUM,comm)!=MPI_SUCCESS) return -49;
+            for(c=0;c<CLASSES;c++){
+                ratio_class[c]=global_class[c];
+                if(!isfinite(ratio_class[c])){ ratio=NAN; break; }
+                if(ratio_class[c]>ratio) ratio=ratio_class[c];
+                if(ratio_class[c]>0.0)
+                    scaled_raw+=global_class[CLASSES+c]/ratio_class[c];
+            }
+            if(ratio>0.0 && isfinite(ratio) && isfinite(scaled_raw) && scaled_raw>0.0){
+                out.action=VISCO_PSV_EXACT_LBFGS_DIRECTION;
+                out.kappa=1.0/ratio;
+                for(c=0;c<CLASSES;c++)
+                    out.kappa_class[c]=ratio_class[c]>0.0?1.0/ratio_class[c]:0.0;
+                for(c=0;c<CLASSES;c++) for(j=1;j<=lb.ny;j++) for(i=1;i<=lb.nx;i++)
+                    request->step[c][j][i]=(request->mask[j][i]==0.0f)?0.0f:
+                        (float)(lb.scale[entry(c,j,i)]*out.kappa_class[c]*lb.r[entry(c,j,i)]);
+            } else {
+                out.action=VISCO_PSV_EXACT_LBFGS_SD_FALLBACK;
+                lb.pairs=0;
+            }
+            handled=1;   /* the joint branch below is not taken */
+        } else
+        if(isfinite(gd) && gDg>0.0 && dDd>0.0 && gd>1e-8*sqrt(gDg*dDd) &&
            isfinite(raw) && raw>0.0){
             for(c=0;c<CLASSES;c++) for(j=1;j<=lb.ny;j++) for(i=1;i<=lb.nx;i++){
                 double value;
@@ -299,6 +344,9 @@ int visco_psv_exact_lbfgs_step(
             if(MPI_Allreduce(&local_ratio,&ratio,1,MPI_DOUBLE,MPI_MAX,comm)!=MPI_SUCCESS)
                 return -49;
         }
+        if(handled){
+            /* W4 handled above */
+        } else
         if(ratio>0.0 && isfinite(ratio)){
             out.action=VISCO_PSV_EXACT_LBFGS_DIRECTION;
             out.kappa=1.0/ratio;

@@ -6,7 +6,10 @@
 #include "visco_psv_exact_lbfgs.h"
 #include "visco_psv_exact_bounds.h"
 #include "visco_psv_exact_linesearch.h"
+#include "visco_psv_exact_opt_tools.h"
 #include <limits.h>
+#include <stdlib.h>
+#include <string.h>
 
 extern int NX, NY, NXG, NYG, FW, POS[3], MYID_SHOT, ITERMAX, READREC;
 extern int INV_VP_ITER, INV_VS_ITER, INV_RHO_ITER, INV_QS_ITER;
@@ -20,6 +23,7 @@ extern float SRTRADIUS;
 extern int OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, SWS_TAPER_GRAD_TOPO;
 extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
 extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
+extern int OPT_LS_PARABOLA;   /* PSV-OPT-WERKZEUGE-01 record 199 */
 extern float VPLOWERLIM, VPUPPERLIM, VSLOWERLIM, VSUPPERLIM;
 extern char JACOBIAN[STRING_SIZE];
 extern MPI_Comm SHOT_COMM;
@@ -32,9 +36,14 @@ static const char *p2_name[P2_FIELDS]={"vp","vs","rho","qp","qs"};
  * FILTSIZE in its legacy meaning.  On this path the taper shapes the field
  * the search direction is built from; the gradient is not modified. */
 #define P2_TAPER (SWS_TAPER_CIRCULAR_PER_SHOT==1)
+/* PSV-OPT-WERKZEUGE-01 (docs/psv_opt_werkzeuge_01.md): W4 is the local
+ * parameter scaling of OPT_STEP_SCALING = 3 with a step limit per class;
+ * W1 the depth weight below the top of the solid (records 141-145). */
+#define P2_SCALED (OPT_STEP_SCALING==3 || OPT_STEP_SCALING==4)
+#define P2_W1 (SWS_TAPER_GRAD_TOPO==1)
 
 int visco_psv_exact_direction_enabled(void){
-    return OPT_STEP_SCALING==2 || OPT_STEP_SCALING==3;
+    return OPT_STEP_SCALING==2 || OPT_STEP_SCALING==3 || OPT_STEP_SCALING==4;
 }
 
 /* Section 5 of the contract: collective configuration aborts.  Every rank
@@ -45,8 +54,9 @@ void visco_psv_exact_direction_check_config(void){
         err(" Exact visco PSV FWI: SWS_TAPER_GRAD_VERT, SWS_TAPER_GRAD_HOR, SWS_TAPER_GRAD_SOURCES and SWS_TAPER_FILE are not implemented on the exact path and must be 0; the source taper is SWS_TAPER_CIRCULAR_PER_SHOT. ");
     if(SWS_TAPER_CIRCULAR_PER_SHOT!=0 && SWS_TAPER_CIRCULAR_PER_SHOT!=1)
         err(" Exact visco PSV FWI: SWS_TAPER_CIRCULAR_PER_SHOT must be 0 or 1. ");
-    if(OPT_STEP_SCALING!=0 && OPT_STEP_SCALING!=2 && OPT_STEP_SCALING!=3)
-        err(" Exact visco PSV FWI: OPT_STEP_SCALING must be 0, 2 or 3. ");
+    if(OPT_STEP_SCALING!=0 && OPT_STEP_SCALING!=2 && OPT_STEP_SCALING!=3 &&
+       OPT_STEP_SCALING!=4)
+        err(" Exact visco PSV FWI: OPT_STEP_SCALING must be 0, 2, 3 or 4. ");
     if(OPT_PRECOND!=0 && OPT_PRECOND!=2)
         err(" Exact visco PSV FWI: OPT_PRECOND must be 0 or 2. ");
     if(OPT_LBFGS!=0 && OPT_LBFGS!=1)
@@ -61,12 +71,41 @@ void visco_psv_exact_direction_check_config(void){
         err(" Exact visco PSV FWI: OPT_ALPHA_ADAPT must be 0 or 1. ");
     if(OPT_LS_FAIL_NEXT_STAGE!=0 && OPT_LS_FAIL_NEXT_STAGE!=1)
         err(" Exact visco PSV FWI: OPT_LS_FAIL_NEXT_STAGE must be 0 or 1. ");
-    /* SH-PRECOND-TOPO-01: records 138-145 exist only on the exact SH path. */
-    if(OPT_PRECOND_REC_TERM!=0 || SWS_TAPER_GRAD_RECEIVERS!=0 ||
-       SWS_TAPER_GRAD_TOPO!=0 || RECTAPER_RADIUS!=0.0f ||
-       RECTAPER_FLOOR!=0.0f || TOPOTAPER_LENGTH!=0.0f ||
-       TOPOTAPER_EXP!=0.0f || TOPOTAPER_CLIP!=0.0f)
-        err(" Exact visco PSV FWI: records 138-145 (OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, RECTAPER_RADIUS, RECTAPER_FLOOR, SWS_TAPER_GRAD_TOPO, TOPOTAPER_LENGTH, TOPOTAPER_EXP, TOPOTAPER_CLIP) must be 0; they exist only on the exact visco-SH FWI path. ");
+    /* SH-PRECOND-TOPO-01 records 139-140 (receiver taper) exist only on the
+     * exact SH path.  PSV-OPT-WERKZEUGE-01 (Owner acceptance 2026-12-11):
+     * record 138 (W2) and records 141-145 (W1) are qualified on PSV too. */
+    if(SWS_TAPER_GRAD_RECEIVERS!=0 || RECTAPER_RADIUS!=0.0f)
+        err(" Exact visco PSV FWI: records 139-140 (SWS_TAPER_GRAD_RECEIVERS, RECTAPER_RADIUS) must be 0; the receiver taper exists only on the exact visco-SH FWI path. ");
+    if(OPT_PRECOND_REC_TERM<0 || OPT_PRECOND_REC_TERM>2)
+        err(" Exact visco PSV FWI: OPT_PRECOND_REC_TERM (record 138) must be 0 or 1 (receiver-sum term) or 2 (receiver-line term). ");
+    if(OPT_PRECOND_REC_TERM!=0 && OPT_PRECOND!=2)
+        err(" Exact visco PSV FWI: OPT_PRECOND_REC_TERM (record 138) != 0 requires OPT_PRECOND = 2. ");
+    if(SWS_TAPER_GRAD_TOPO!=0 && SWS_TAPER_GRAD_TOPO!=1)
+        err(" Exact visco PSV FWI: SWS_TAPER_GRAD_TOPO (record 142) must be 0 or 1. ");
+    if(SWS_TAPER_GRAD_TOPO==0 && (RECTAPER_FLOOR!=0.0f || TOPOTAPER_LENGTH!=0.0f ||
+       TOPOTAPER_EXP!=0.0f || TOPOTAPER_CLIP!=0.0f))
+        err(" Exact visco PSV FWI: records 141 and 143-145 (RECTAPER_FLOOR, TOPOTAPER_LENGTH, TOPOTAPER_EXP, TOPOTAPER_CLIP) must be 0 unless SWS_TAPER_GRAD_TOPO = 1. ");
+    if(P2_W1){
+        if(!visco_psv_exact_direction_enabled())
+            err(" Exact visco PSV FWI: SWS_TAPER_GRAD_TOPO = 1 requires OPT_STEP_SCALING = 2, 3 or 4. ");
+        if(!isfinite(TOPOTAPER_LENGTH) || TOPOTAPER_LENGTH<DH)
+            err(" Exact visco PSV FWI: TOPOTAPER_LENGTH (record 143) must be finite and >= DH. ");
+        if(!isfinite(RECTAPER_FLOOR) || !(RECTAPER_FLOOR>0.0f) || !(RECTAPER_FLOOR<1.0f))
+            err(" Exact visco PSV FWI: RECTAPER_FLOOR (record 141) must be finite, > 0 and < 1 (the zone below the top of the solid is damped, not masked). ");
+        if(!isfinite(TOPOTAPER_EXP) || TOPOTAPER_EXP<0.0f)
+            err(" Exact visco PSV FWI: TOPOTAPER_EXP (record 144) must be finite and >= 0 (0 = no depth gain). ");
+        if(TOPOTAPER_EXP>0.0f && (!isfinite(TOPOTAPER_CLIP) || !(TOPOTAPER_CLIP>=TOPOTAPER_LENGTH)))
+            err(" Exact visco PSV FWI: TOPOTAPER_CLIP (record 145) must be finite and >= TOPOTAPER_LENGTH. ");
+        if(TOPOTAPER_EXP==0.0f && TOPOTAPER_CLIP!=0.0f)
+            err(" Exact visco PSV FWI: TOPOTAPER_CLIP (record 145) must be 0 when TOPOTAPER_EXP = 0. ");
+    }
+    if(OPT_LS_PARABOLA!=0 && OPT_LS_PARABOLA!=1)
+        err(" Exact visco PSV FWI: OPT_LS_PARABOLA (record 199) must be 0 or 1. ");
+    if(OPT_LS_PARABOLA==1 && OPT_BOUNDS!=1)
+        err(" Exact visco PSV FWI: OPT_LS_PARABOLA = 1 requires OPT_BOUNDS = 1 (projected line search). ");
+    if((OPT_STEP_SCALING==4 || OPT_PRECOND_REC_TERM!=0 || P2_W1 || OPT_LS_PARABOLA!=0) &&
+       getenv("DENISE_PSV_BACKEND") && strcmp(getenv("DENISE_PSV_BACKEND"),"cuda")==0)
+        err(" Exact visco PSV FWI: OPT_STEP_SCALING = 4 and records 138, 141-145 and 199 (PSV-OPT-WERKZEUGE-01) are not qualified on the CUDA backend (DENISE_PSV_BACKEND=cuda); use the CPU backend. ");
     if((OPT_PRECOND!=0 || OPT_LBFGS!=0 || P2_TAPER || OPT_DIAG_OUT!=0 ||
         OPT_BOUNDS!=0) && !visco_psv_exact_direction_enabled())
         err(" Exact visco PSV FWI: OPT_PRECOND, OPT_LBFGS, SWS_TAPER_CIRCULAR_PER_SHOT, OPT_DIAG_OUT and OPT_BOUNDS require OPT_STEP_SCALING = 2 or 3. ");
@@ -251,6 +290,24 @@ static void p2_build_precond(const struct acq *acq,int nsrc,int ntr_glob){
     int i,j,k,bad=0,any_bad=0;
     double local_max=0.0,w_max=0.0;
     if(ntr_glob<1) err(" Exact visco PSV FWI: OPT_PRECOND = 2 needs receivers. ");
+    if(p2_receiver_count!=ntr_glob && OPT_PRECOND_REC_TERM==2){
+        /* PSV-OPT-WERKZEUGE-01 W2: receiver-line term of SH-PRECOND-01 mode 2
+         * (legacy EPRECOND = 3 structure) over the receiver columns */
+        double x_min=(double)acq->recpos[1][1],x_max=(double)acq->recpos[1][1];
+        for(k=2;k<=ntr_glob;k++){
+            if((double)acq->recpos[1][k]<x_min) x_min=(double)acq->recpos[1][k];
+            if((double)acq->recpos[1][k]>x_max) x_max=(double)acq->recpos[1][k];
+        }
+        if(!(x_min<x_max))
+            err(" Exact visco PSV FWI: OPT_PRECOND_REC_TERM = 2 requires at least two distinct receiver columns. ");
+        for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
+            p2_receiver[(size_t)(j-1)*NX+(i-1)]=(double)visco_psv_exact_receiver_line_term(
+                    i+POS[1]*NX,j+POS[2]*NY,x_min,x_max);
+        p2_receiver_count=ntr_glob;
+        if(MYID_SHOT==0)
+            printf("Exact PSV receiver term: OPT_PRECOND_REC_TERM 2 (line) receivers %d x_min %.1f x_max %.1f\n",
+                   ntr_glob,x_min,x_max);
+    }
     if(p2_receiver_count!=ntr_glob){
         for(j=1;j<=NY;j++) for(i=1;i<=NX;i++){
             double sum=0.0;
@@ -286,6 +343,45 @@ static void p2_build_precond(const struct acq *acq,int nsrc,int ntr_glob){
     }
 }
 
+/* PSV-OPT-WERKZEUGE-01 W1: depth weight below the top of the solid, the
+ * first cell of each column with update mask 1 (below the fluid rows with
+ * record 184, below the CPML without, row 1 with a free surface).  Built once
+ * per run; collective over SHOT_COMM (column tops). */
+static float **p2_topo=NULL;
+static float **p2_metric=NULL;   /* W1 with L-BFGS: P * W, or W */
+
+static void p2_build_topo(void){
+    const int none=INT_MAX;
+    int *top_local,*top,i,j,bad=0,any_bad=0;
+    if(p2_topo) return;
+    top_local=malloc((size_t)NXG*sizeof(int));
+    top=malloc((size_t)NXG*sizeof(int));
+    if(!top_local || !top) err(" Exact visco PSV FWI: depth-weight allocation failed. ");
+    for(i=0;i<NXG;i++) top_local[i]=none;
+    for(i=1;i<=NX;i++) for(j=1;j<=NY;j++)
+        if(p2_mask(j,i)==1.0f){ top_local[POS[1]*NX+i-1]=POS[2]*NY+j; break; }
+    MPI_Allreduce(top_local,top,NXG,MPI_INT,MPI_MIN,SHOT_COMM);
+    p2_topo=matrix(1,NY,1,NX);
+    for(j=1;j<=NY;j++) for(i=1;i<=NX;i++){
+        int jtop=top[POS[1]*NX+i-1],depth;
+        float w;
+        if(jtop==none){ p2_topo[j][i]=1.0f; continue; }
+        depth=POS[2]*NY+j-jtop;
+        if(depth<0) depth=0;
+        w=visco_psv_exact_topo_weight((double)DH*(double)depth,(double)TOPOTAPER_LENGTH,
+                (double)RECTAPER_FLOOR,(double)TOPOTAPER_EXP,(double)TOPOTAPER_CLIP);
+        if(!(w>0.0f) || !isfinite(w)) bad=1;
+        p2_topo[j][i]=w;
+    }
+    MPI_Allreduce(&bad,&any_bad,1,MPI_INT,MPI_MAX,SHOT_COMM);
+    free(top_local); free(top);
+    if(any_bad) err(" Exact visco PSV FWI: depth weight (records 141-145) is not finite and > 0. ");
+    if(MYID_SHOT==0)
+        printf("Exact PSV depth weight: SWS_TAPER_GRAD_TOPO 1 TOPOTAPER_LENGTH %e RECTAPER_FLOOR %e TOPOTAPER_EXP %e TOPOTAPER_CLIP %e\n",
+               (double)TOPOTAPER_LENGTH,(double)RECTAPER_FLOOR,(double)TOPOTAPER_EXP,
+               (double)TOPOTAPER_CLIP);
+}
+
 /* P-2b.3: blocked cells of this iteration (vp, vs), 1.0f or 0.0f, and the
  * residence counters of the diagnostics (cells x 2 classes). */
 static float **p2_blocked[2]={NULL,NULL};
@@ -313,7 +409,7 @@ static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
     stage_base[0]=base[P2_VP]; stage_base[1]=base[P2_VS];
     if(request->iter==1 || request->stage!=p2_lbfgs_stage){
         status=visco_psv_exact_lbfgs_begin_stage_scaled(SHOT_COMM,NX,NY,
-                OPT_LBFGS_M,stage_base,p2_mask_field,OPT_STEP_SCALING==3);
+                OPT_LBFGS_M,stage_base,p2_mask_field,P2_SCALED);
         if(status!=0) err(" Exact visco PSV FWI: L-BFGS stage start failed. ");
         p2_lbfgs_stage=request->stage;
         p2_restarts=0;
@@ -322,6 +418,15 @@ static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
     step.comm=SHOT_COMM; step.nx=NX; step.ny=NY;
     step.mask=p2_mask_field;
     step.precond=(OPT_PRECOND==2)?p2_precond:NULL;
+    if(P2_W1){   /* PSV-OPT-WERKZEUGE-01 W1: H0 = gamma * P * W */
+        if(!p2_metric) p2_metric=matrix(1,NY,1,NX);
+        for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
+            p2_metric[j][i]=(OPT_PRECOND==2)
+                ? (float)((double)p2_precond[j][i]*(double)p2_topo[j][i])
+                : p2_topo[j][i];
+        step.precond=p2_metric;
+    }
+    step.per_class_kappa=(OPT_STEP_SCALING==4);   /* W4 */
     for(c=0;c<VISCO_PSV_EXACT_LBFGS_CLASSES;c++){
         int k=(c==0)?P2_VP:P2_VS;
         step.base[c]=base[k];
@@ -347,6 +452,12 @@ static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
     report->lbfgs_descent=result.descent;
     report->lbfgs_raw_descent=result.raw_descent;
     report->lbfgs_kappa=result.kappa;
+    report->lbfgs_kappa_class[0]=result.kappa_class[0];
+    report->lbfgs_kappa_class[1]=result.kappa_class[1];
+    if(MYID_SHOT==0 && OPT_STEP_SCALING==4 &&
+       result.action==VISCO_PSV_EXACT_LBFGS_DIRECTION)
+        printf("Exact PSV L-BFGS per-class scaling: stage %d iteration %d kappa vp %.9e vs %.9e\n",
+               request->stage,request->iter,result.kappa_class[0],result.kappa_class[1]);
     if(MYID_SHOT==0)
         printf("Exact PSV L-BFGS: stage %d iteration %d action %s pair %s pairs %d curvature %.9e gamma %.9e descent %.9e raw %.9e kappa %.9e sigma %.9e %.9e\n",
                request->stage,request->iter,action_name[result.action],
@@ -498,7 +609,7 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         const int *active,float ***direction,
         const struct visco_psv_exact_fwi_request *request,
         struct visco_psv_exact_direction_report *report){
-    double local_gp=0.0,local_ratio=0.0;
+    double local_gp=0.0,local_ratio=0.0,local_class[2]={0.0,0.0};
     int i,j,k,stage=request->stage,iter=request->iter;
     float **work=NULL;
 
@@ -510,7 +621,7 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
     memset(report,0,sizeof(*report));
     if(P2_TAPER && !p2_tapered[0])
         err(" Exact visco PSV FWI: tapered shot sum is missing. ");
-    if(OPT_STEP_SCALING==3 && (iter==1 || stage!=p2_stage_model_stage)){
+    if(P2_SCALED && (iter==1 || stage!=p2_stage_model_stage)){
         for(k=0;k<2;k++){
             if(!p2_stage_model[k]) p2_stage_model[k]=matrix(1,NY,1,NX);
             for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
@@ -524,12 +635,19 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         p2_energy_end_shot();
         p2_build_precond(request->acquisition,request->nsrc,request->ntr_glob);
     }
-    if(OPT_PRECOND==2 || OPT_BOUNDS==1) work=matrix(1,NY,1,NX);
+    if(P2_W1) p2_build_topo();
+    if(OPT_PRECOND==2 || OPT_BOUNDS==1 || P2_W1) work=matrix(1,NY,1,NX);
     for(k=0;k<P2_FIELDS;k++){
         float **q=(P2_TAPER)?p2_tapered[k]:gradient[k];
         if(active[k] && OPT_PRECOND==2){
             for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
                 work[j][i]=(float)((double)p2_precond[j][i]*(double)q[j][i]);
+            q=work;
+        }
+        if(active[k] && P2_W1){
+            /* PSV-OPT-WERKZEUGE-01 W1: diagonal depth weight of the metric */
+            for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
+                work[j][i]=(float)((double)p2_topo[j][i]*(double)q[j][i]);
             q=work;
         }
         if(active[k] && OPT_BOUNDS==1){
@@ -556,8 +674,9 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
             p2c_direction_stop(request,report,VISCO_PSV_EXACT_STAGE_NUMERICAL_ERROR,
                 VISCO_PSV_EXACT_STOP_NONFINITE,
                 " Exact visco PSV FWI: masked search-direction or model maximum is zero or non-finite. ");
-        if(OPT_STEP_SCALING==3){
-            /* parameter scaling x = m/m_s: u = M m_s^2 q, scaled jointly below */
+        if(P2_SCALED){
+            /* parameter scaling x = m/m_s: u = M m_s^2 q, scaled jointly below
+             * (W4, OPT_STEP_SCALING = 4: per class) */
             float **ms=p2_stage_model[k==P2_VS?1:0];
             for(j=1;j<=NY;j++) for(i=1;i<=NX;i++){
                 double u=0.0;
@@ -565,6 +684,8 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
                     u=(double)ms[j][i]*(double)ms[j][i]*(double)q[j][i];
                     if(fabs(u)/report->model_max[k]>local_ratio)
                         local_ratio=fabs(u)/report->model_max[k];
+                    if(fabs(u)/report->model_max[k]>local_class[k==P2_VS?1:0])
+                        local_class[k==P2_VS?1:0]=fabs(u)/report->model_max[k];
                 }
                 direction[k][j][i]=(float)u;
             }
@@ -575,7 +696,7 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
                 ? (float)((double)q[j][i]*report->model_max[k]/
                           report->field_max[k]) : 0.0f;
     }
-    if(OPT_STEP_SCALING==3){
+    if(P2_SCALED){
         /* step limitation: one common factor, max_c max|u_c|/modelmax_c = 1
          * (the kappa rule of L-BFGS); not a cell-wise relative bound */
         double ratio=0.0;
@@ -591,6 +712,21 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
             p2c_direction_stop(request,report,VISCO_PSV_EXACT_STAGE_NUMERICAL_ERROR,
                 VISCO_PSV_EXACT_STOP_NONFINITE,
                 " Exact visco PSV FWI: joint search direction is zero or non-finite. ");
+        if(OPT_STEP_SCALING==4){
+            /* PSV-OPT-WERKZEUGE-01 W4: max|u_c|/modelmax_c = 1 per class; a
+             * class whose field is zero everywhere keeps its zero direction */
+            double class_ratio[2];
+            MPI_Allreduce(local_class,class_ratio,2,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
+            report->class_ratio[0]=class_ratio[0];
+            report->class_ratio[1]=class_ratio[1];
+            for(k=0;k<P2_FIELDS;k++) if(active[k] && class_ratio[k==P2_VS?1:0]>0.0)
+                for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
+                    direction[k][j][i]=(float)((double)direction[k][j][i]/
+                                               class_ratio[k==P2_VS?1:0]);
+            if(MYID_SHOT==0 && OPT_DIAG_OUT==1)
+                printf("Exact PSV per-class scaling: stage %d iteration %d ratio vp %.9e vs %.9e\n",
+                       stage,iter,class_ratio[0],class_ratio[1]);
+        } else
         for(k=0;k<P2_FIELDS;k++) if(active[k])
             for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
                 direction[k][j][i]=(float)((double)direction[k][j][i]/ratio);
@@ -613,6 +749,7 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
             p2_write_field("energy","all",stage,iter,work);
             p2_write_field("precond","all",stage,iter,p2_precond);
         }
+        if(P2_W1) p2_write_field("topo","all",stage,iter,p2_topo);
     }
     if(work) free_matrix(work,1,NY,1,NX);
     if(OPT_BOUNDS==1 && report->gp==0.0){

@@ -28,6 +28,9 @@ struct visco_psv_exact_lbfgs_request {
    float **blocked[VISCO_PSV_EXACT_LBFGS_CLASSES];    /* 1.0f: cell blocked
                                                           this iteration; or NULL */
    int raw_pairs;                                     /* y from raw, not G */
+   /* PSV-OPT-WERKZEUGE-01 W4: 0 = one output scaling kappa for both classes
+    * (P-2); 1 = kappa_c per class, max|step_c| / model_max_c = 1 each */
+   int per_class_kappa;
 };
 
 struct visco_psv_exact_lbfgs_report {
@@ -39,6 +42,7 @@ struct visco_psv_exact_lbfgs_report {
    double kappa;         /* output scaling; 1/kappa is the natural step */
    double sigma[VISCO_PSV_EXACT_LBFGS_CLASSES];
    long blocked_entries; /* P-2b.3: entries removed from q and r */
+   double kappa_class[VISCO_PSV_EXACT_LBFGS_CLASSES];  /* W4; 0 if unused */
 };
 
 int visco_psv_exact_lbfgs_begin_stage(MPI_Comm comm, int nx, int ny, int memory,

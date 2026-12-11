@@ -1,7 +1,12 @@
-"""SH-PRECOND-TOPO-01 (docs/sh_precond_topo_01_contract.md, section 2):
-records 138-145 exist only on the exact visco-SH FWI path; the exact
-visco-PSV FWI rejects every one of them that is not 0 before the first
-iteration, and accepts them all at 0."""
+"""SH-PRECOND-TOPO-01 (docs/sh_precond_topo_01_contract.md, section 2) as
+changed by PSV-OPT-WERKZEUGE-01 (docs/psv_opt_werkzeuge_01.md, Owner
+acceptance 2026-12-11): records 139-140 (receiver taper) exist only on the
+exact visco-SH FWI path and the exact visco-PSV FWI rejects them if not 0;
+records 138 and 141-145 are qualified on PSV (W2, W1), and the parameters
+141 and 143-145 of the depth weight are rejected while its switch 142 is
+off.  All records at 0 are accepted.  The new uses are tested in
+tests/physics/test_psv_opt_werkzeuge_01.py.
+"""
 from __future__ import annotations
 
 
@@ -14,9 +19,10 @@ from tests.utilities.runner import result_summary, run_denise
 
 pytestmark = pytest.mark.integration
 
-MESSAGE = ("Exact visco PSV FWI: records 138-145 (OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, "
-           "RECTAPER_RADIUS, RECTAPER_FLOOR, SWS_TAPER_GRAD_TOPO, TOPOTAPER_LENGTH, "
-           "TOPOTAPER_EXP, TOPOTAPER_CLIP) must be 0")
+MESSAGE = ("Exact visco PSV FWI: records 139-140 (SWS_TAPER_GRAD_RECEIVERS, RECTAPER_RADIUS) "
+           "must be 0")
+MESSAGE_TOPO_OFF = ("Exact visco PSV FWI: records 141 and 143-145 (RECTAPER_FLOOR, TOPOTAPER_LENGTH, "
+                    "TOPOTAPER_EXP, TOPOTAPER_CLIP) must be 0 unless SWS_TAPER_GRAD_TOPO = 1")
 RECORDS = (("OPT_PRECOND_REC_TERM", 0), ("SWS_TAPER_GRAD_RECEIVERS", 0),
            ("RECTAPER_RADIUS", 0.0), ("RECTAPER_FLOOR", 0.0), ("SWS_TAPER_GRAD_TOPO", 0),
            ("TOPOTAPER_LENGTH", 0.0), ("TOPOTAPER_EXP", 0.0), ("TOPOTAPER_CLIP", 0.0))
@@ -42,19 +48,26 @@ def _run(e, name: str, updates: dict):
         run.stderr_path.read_text(errors="replace")
 
 
-@pytest.mark.parametrize("key,value", [("OPT_PRECOND_REC_TERM", 1),
-                                       ("SWS_TAPER_GRAD_RECEIVERS", 1),
-                                       ("RECTAPER_RADIUS", 5.0), ("RECTAPER_FLOOR", 0.2),
-                                       ("SWS_TAPER_GRAD_TOPO", 1), ("TOPOTAPER_LENGTH", 5.0),
-                                       ("TOPOTAPER_EXP", 2.0), ("TOPOTAPER_CLIP", 50.0)])
-def test_exact_psv_rejects_records_138_to_145(experiment, key: str, value) -> None:
+@pytest.mark.parametrize("key,value", [("SWS_TAPER_GRAD_RECEIVERS", 1),
+                                       ("RECTAPER_RADIUS", 5.0)])
+def test_exact_psv_rejects_records_139_and_140(experiment, key: str, value) -> None:
     run, text = _run(experiment, f"topo_guard_{key.lower()}", {key: value})
     assert run.returncode != 0, result_summary(run)
     assert MESSAGE in text, result_summary(run)
     assert "TDFWI ITERATION" not in text
 
 
+@pytest.mark.parametrize("key,value", [("RECTAPER_FLOOR", 0.2), ("TOPOTAPER_LENGTH", 5.0),
+                                       ("TOPOTAPER_EXP", 2.0), ("TOPOTAPER_CLIP", 50.0)])
+def test_exact_psv_rejects_depth_weight_parameters_without_switch(experiment, key: str,
+                                                                  value) -> None:
+    run, text = _run(experiment, f"topo_guard_off_{key.lower()}", {key: value})
+    assert run.returncode != 0, result_summary(run)
+    assert MESSAGE_TOPO_OFF in text, result_summary(run)
+    assert "TDFWI ITERATION" not in text
+
+
 def test_exact_psv_accepts_records_138_to_145_at_zero(experiment) -> None:
     run, text = _run(experiment, "topo_guard_zero", {})
     assert run.returncode == 0, result_summary(run)
-    assert MESSAGE not in text
+    assert MESSAGE not in text and MESSAGE_TOPO_OFF not in text

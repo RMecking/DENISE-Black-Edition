@@ -2,6 +2,7 @@
 #include "fd.h"
 #include "visco_psv_exact_bounds.h"
 #include "visco_psv_exact_linesearch.h"
+#include "visco_psv_exact_opt_tools.h"
 #include <limits.h>
 
 extern int NX, NY, MYID_SHOT, POS[3], STEPMAX, NPROCX, NPROCY;
@@ -19,6 +20,8 @@ extern float SRTRADIUS;
 /* PSV-P-2c (docs/psv_p2c.md) */
 extern int OPT_ALPHA_ADAPT, OPT_LS_FAIL_NEXT_STAGE, ITERMAX;
 extern float OPT_ALPHA_ADAPT_FACTOR;
+/* PSV-OPT-WERKZEUGE-01 W3 (record 199) */
+extern int OPT_LS_PARABOLA, OPT_STEP_SCALING;
 
 
 enum { EXACT_VP, EXACT_VS, EXACT_RHO, EXACT_QP, EXACT_QS, EXACT_FIELDS };
@@ -373,6 +376,17 @@ void visco_psv_exact_stage_summary(int stagemax){
     }
 }
 
+/* PSV-OPT-WERKZEUGE-01 W3: records the trial in the parabola state and
+ * sets the next alpha; 0 if the search ends. */
+static int w3_step(struct visco_psv_exact_ls_parabola *w3,double *alpha,
+                   int evaluated,double objective,int accepted){
+    double next=0.0;
+    if(!visco_psv_exact_ls_parabola_next(w3,*alpha,evaluated,objective,
+                                         accepted,&next)) return 0;
+    *alpha=next;
+    return 1;
+}
+
 double visco_psv_exact_active_step(
         const struct visco_psv_exact_fwi_request *request){
     struct matPSV *material=request->material;
@@ -407,6 +421,9 @@ double visco_psv_exact_active_step(
     int p2c=visco_psv_exact_p2c_active();
     int stage_end=VISCO_PSV_EXACT_STAGE_RUNNING,stop_sub=0,abort_after=0;
     double alpha_start,local_rel[2]={0.0,0.0},max_rel[2]={0.0,0.0};
+    /* PSV-OPT-WERKZEUGE-01 W3 */
+    struct visco_psv_exact_ls_parabola w3;
+    int w3_on=(OPT_LS_PARABOLA==1);
 
     if(!request || !visco_psv_exact_supported())
         err(" Exact visco PSV active step called outside its verified configuration. ");
@@ -490,6 +507,7 @@ double visco_psv_exact_active_step(
                                                request->iter,p2c_previous_alpha);
     alpha_start=alpha;
     divisor=SCALEFAC>1.0?SCALEFAC:2.0;
+    if(w3_on) visco_psv_exact_ls_parabola_begin(&w3,base_max,divisor);
     for(k=0;k<max_trials && !stage_end;k++){
         MPI_Allreduce(&alpha,&alpha_min,1,MPI_DOUBLE,MPI_MIN,SHOT_COMM);
         MPI_Allreduce(&alpha,&alpha_max,1,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
@@ -518,6 +536,7 @@ double visco_psv_exact_active_step(
                 err(" Exact visco PSV invalid-trial decision consensus failed. ");
             trial_objective[trial_count]=-1.0;
             trial_count++;
+            if(w3_on){ if(!w3_step(&w3,&alpha,0,0.0,0)) break; continue; }
             alpha/=divisor;
             continue;
         }
@@ -538,6 +557,7 @@ double visco_psv_exact_active_step(
             if(i!=VISCO_PSV_EXACT_BOUNDS_EVALUATE){
                 trial_objective[trial_count]=-1.0;
                 trial_count++;
+                if(w3_on){ if(!w3_step(&w3,&alpha,0,0.0,0)) break; continue; }
                 alpha/=divisor;
                 continue;
             }
@@ -577,12 +597,34 @@ double visco_psv_exact_active_step(
             err(" Exact visco PSV acceptance-decision consensus failed. ");
         trial_decision[trial_count]=decision_min;
         trial_count++;
+        if(w3_on){
+            /* W3: an accepted trial does not end the search by itself */
+            if(!w3_step(&w3,&alpha,finite_min,objective,decision_min)) break;
+            continue;
+        }
         if(decision_min){
             accepted=1;
             accepted_objective=objective;
             break;
         }
         alpha/=divisor;
+    }
+    if(w3_on && !stage_end && w3.best>=0){
+        /* W3: the accepted trial with the smallest objective.  Its model is
+         * built again from the base with the same rule (deterministic). */
+        alpha=w3.alpha[w3.best];
+        accepted=1;
+        accepted_objective=w3.objective[w3.best];
+        local_valid=trial_projected(material,base,direction,raw_active,alpha,
+                                    &local_gts,&local_changed,&local_clamped,
+                                    &local_vpvs);
+        MPI_Allreduce(&local_valid,&global_valid,1,MPI_INT,MPI_MIN,SHOT_COMM);
+        if(!global_valid)
+            err(" Exact visco PSV FWI: the selected trial of the parabolic line search could not be rebuilt. ");
+        if(MYID_SHOT==0)
+            printf("Exact PSV parabolic line search: stage %d iteration %d trials %d selected %d alpha %.9e objective %.17g vertex trial %d\n",
+                   request->stage,request->iter,w3.count,w3.best+1,alpha,
+                   accepted_objective,w3.vertex_index>=0?w3.vertex_index+1:0);
     }
     if(!accepted && !stage_end){
         restore_base(material,base,&mapping);
@@ -683,6 +725,16 @@ double visco_psv_exact_active_step(
                             k+1<trial_count?", ":"");
                 fprintf(report,"], \"vpvs_rejected_trials\": %d},\n",vpvs_trials);
             }
+            if(w3_on)
+                fprintf(report,"  \"w3_parabola\": {\"trials\": %d, \"selected_trial\": %d, \"vertex_trial\": %d, \"enlargement_factor\": %.17g},\n",
+                        w3.count,w3.best>=0?w3.best+1:0,
+                        w3.vertex_index>=0?w3.vertex_index+1:0,divisor);
+            if(OPT_STEP_SCALING==4)
+                fprintf(report,"  \"w4_class_ratio\": {\"vp\": %.17g, \"vs\": %.17g},\n",
+                        p2.class_ratio[0],p2.class_ratio[1]);
+            if(p2.lbfgs && OPT_STEP_SCALING==4)
+                fprintf(report,"  \"w4_lbfgs_kappa\": {\"vp\": %.17g, \"vs\": %.17g},\n",
+                        p2.lbfgs_kappa_class[0],p2.lbfgs_kappa_class[1]);
             if(p2.lbfgs)
                 fprintf(report,"  \"p2_lbfgs\": {\"action\": %d, \"pair\": %d, \"pairs_used\": %d, \"curvature\": %.17g, \"gamma\": %.17g, \"descent\": %.17g, \"raw_descent\": %.17g, \"kappa\": %.17g},\n",
                         p2.lbfgs_action,p2.lbfgs_pair,p2.lbfgs_pairs_used,
