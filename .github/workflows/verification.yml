@@ -19,6 +19,33 @@ jobs:
           # Provenance regression tests intentionally inspect historical commits.
           fetch-depth: 0
 
+      - name: Classify changed paths
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # A pull request that changes only documentation (paths under docs/
+        # and Markdown files) cannot change the physics results, so the
+        # physics step is skipped for it. Builds and the non-physics tests,
+        # which include the documentation contracts, always run. Any doubt
+        # (manual dispatch, empty or failed diff) selects the full run.
+        run: |
+          docs_only=false
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+            if changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA") && [ -n "$changed" ]; then
+              docs_only=true
+              while IFS= read -r path; do
+                case "$path" in
+                  docs/*|*.md) ;;
+                  *) docs_only=false ;;
+                esac
+              done <<< "$changed"
+            fi
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "Documentation-only change: $docs_only"
+
       - name: Install build and test dependencies
         run: |
           sudo apt-get update
@@ -38,7 +65,7 @@ jobs:
 
       - name: Run mandatory DENISE physics verification
         id: physics
-        if: ${{ !cancelled() && steps.build_libcseife.outcome == 'success' && steps.build_denise.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build_libcseife.outcome == 'success' && steps.build_denise.outcome == 'success' && steps.scope.outputs.docs_only != 'true' }}
         env:
           MPIEXEC_FLAGS: --oversubscribe
         # Only the sealed external-artifact suite is excluded. Public FD8 smoke
@@ -58,6 +85,7 @@ jobs:
           PHYSICS_OUTCOME: ${{ steps.physics.outcome }}
           MOMENT_OUTCOME: ${{ steps.taylor8_moments.outcome }}
           PHYSICS_JUNIT: ${{ runner.temp }}/denise-physics.xml
+          DOCS_ONLY: ${{ steps.scope.outputs.docs_only }}
         run: |
           python3 - <<'PY'
           import os
@@ -77,8 +105,14 @@ jobs:
           failed = any(case.find(tag) is not None for case in cases
                        for tag in ("error", "failure", "skipped"))
           smoke_pass = len(names) == 4 and set(names) == expected and not failed
-          ordinary = "EXECUTED — PASS" if all(value == "success" for value in outcomes.values()) else repr(outcomes)
+          docs_only = os.environ.get("DOCS_ONLY") == "true" and outcomes["PHYSICS"] == "skipped"
+          required = {name: value for name, value in outcomes.items()
+                      if not (docs_only and name == "PHYSICS")}
+          ordinary = "EXECUTED — PASS" if all(value == "success" for value in required.values()) else repr(outcomes)
           smoke = "EXECUTED — PASS (4/4)" if smoke_pass else "NOT PASS (observed %d/4 cases)" % len(cases)
+          if docs_only:
+              ordinary += " (physics step NOT RUN: documentation-only change)"
+              smoke = "NOT RUN (documentation-only change)"
           moment = os.environ["MOMENT_OUTCOME"]
           moment = "EXECUTED — PASS" if moment == "success" else moment.upper()
           with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:

@@ -469,6 +469,12 @@ this changes process placement only, not the DENISE model or decomposition.
 Missing dependencies, build failures, skipped integration tests, and physics
 assertion failures therefore fail the job.
 
+A pull request that changes only documentation (paths under `docs/` and
+Markdown files) skips the physics step, because such a change cannot alter the
+physics results. The builds and the pure-Python tests, which include the
+documentation contracts, still run. Any other changed path, and every manual
+dispatch, selects the full run.
+
 ## M4 viscoelastic Q-input verification (review stop)
 
 M4 begins with input sensitivity rather than fitting an assumed constant-Q
