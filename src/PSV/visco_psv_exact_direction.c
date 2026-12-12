@@ -108,7 +108,7 @@ void visco_psv_exact_direction_check_config(void){
         err(" Exact visco PSV FWI: OPT_STEP_SCALING = 4 and records 138, 141-145 and 199 (PSV-OPT-WERKZEUGE-01) are not qualified on the CUDA backend (DENISE_PSV_BACKEND=cuda); use the CPU backend. ");
     if((OPT_PRECOND!=0 || OPT_LBFGS!=0 || P2_TAPER || OPT_DIAG_OUT!=0 ||
         OPT_BOUNDS!=0) && !visco_psv_exact_direction_enabled())
-        err(" Exact visco PSV FWI: OPT_PRECOND, OPT_LBFGS, SWS_TAPER_CIRCULAR_PER_SHOT, OPT_DIAG_OUT and OPT_BOUNDS require OPT_STEP_SCALING = 2 or 3. ");
+        err(" Exact visco PSV FWI: OPT_PRECOND, OPT_LBFGS, SWS_TAPER_CIRCULAR_PER_SHOT, OPT_DIAG_OUT and OPT_BOUNDS require OPT_STEP_SCALING = 2 or 3, or 4 (per-class scaling). ");
     /* PSV-P-2c (Owner decision 2026-11-29): records 130/131 with the SH
      * meaning and record 137, only on the projected line search */
     if((OPT_ALPHA_ADAPT==1 || OPT_LS_FAIL_NEXT_STAGE==1) && OPT_BOUNDS!=1)
@@ -139,7 +139,7 @@ void visco_psv_exact_direction_check_config(void){
     if(visco_psv_exact_direction_enabled() &&
        (INV_VP_ITER>1 || INV_VS_ITER>1 || INV_RHO_ITER<=ITERMAX ||
         INV_QS_ITER<=ITERMAX))
-        err(" Exact visco PSV FWI: OPT_STEP_SCALING = 2 or 3 is qualified only for vp and vs active from the first iteration with rho and Q fixed (INV_VP_ITER, INV_VS_ITER <= 1; INV_RHO_ITER, INV_QS_ITER > ITERMAX). ");
+        err(" Exact visco PSV FWI: OPT_STEP_SCALING = 2, 3 or 4 is qualified only for vp and vs active from the first iteration with rho and Q fixed (INV_VP_ITER, INV_VS_ITER <= 1; INV_RHO_ITER, INV_QS_ITER > ITERMAX). ");
     if(OPT_PRECOND==2 && READREC==2)
         err(" Exact visco PSV FWI: OPT_PRECOND = 2 requires one receiver file for all shots (READREC != 2). ");
 }
@@ -617,7 +617,7 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         err(" Exact visco PSV direction builder called outside its configuration. ");
     if(!active[P2_VP] || !active[P2_VS] || active[P2_RHO] ||
        active[P2_QP] || active[P2_QS])
-        err(" Exact visco PSV FWI: OPT_STEP_SCALING = 2 or 3 requires exactly vp and vs active. ");
+        err(" Exact visco PSV FWI: OPT_STEP_SCALING = 2, 3 or 4 requires exactly vp and vs active. ");
     memset(report,0,sizeof(*report));
     if(P2_TAPER && !p2_tapered[0])
         err(" Exact visco PSV FWI: tapered shot sum is missing. ");

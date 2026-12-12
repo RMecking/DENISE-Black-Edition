@@ -44,10 +44,11 @@ end the run.
     or `SWS_TAPER_FILE` non-zero ("not implemented on the exact path");
   - 74 not in {0, 1};
   - 74 = 1 with `SRTSHAPE` ≠ 3, `SRTRADIUS` < `DH` or `FILTSIZE` < 0;
-  - `OPT_STEP_SCALING` not in {0, 2, 3};
+  - `OPT_STEP_SCALING` not in {0, 2, 3, 4} (4: per-class scaling,
+    `docs/psv_opt_werkzeuge_01.md`);
   - `OPT_BOUNDS` not in {0, 1};
   - 74, `OPT_PRECOND`, `OPT_LBFGS`, `OPT_DIAG_OUT` or `OPT_BOUNDS` on while
-    `OPT_STEP_SCALING` is not 2 or 3.
+    `OPT_STEP_SCALING` is not 2, 3 or 4.
 
   The tested combinations of P-2 apply unchanged, with 74 in place of
   `OPT_TAPER_SRC`.

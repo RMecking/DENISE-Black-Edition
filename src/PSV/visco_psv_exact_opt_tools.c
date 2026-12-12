@@ -73,6 +73,12 @@ void visco_psv_exact_ls_parabola_begin(struct visco_psv_exact_ls_parabola *s,
     s->vertex_index = -1;
 }
 
+int visco_psv_exact_ls_parabola_vertex_trial(
+        const struct visco_psv_exact_ls_parabola *s){
+    if(!s || s->vertex_index < 0 || s->vertex_index >= s->count) return 0;
+    return s->vertex_index + 1;
+}
+
 static int ls_end(struct visco_psv_exact_ls_parabola *s){
     s->phase = VISCO_PSV_EXACT_LS_PHASE_DONE;
     return 0;

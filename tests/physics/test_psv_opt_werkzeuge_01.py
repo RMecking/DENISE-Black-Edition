@@ -453,6 +453,36 @@ def test_parabolic_line_search_follows_its_rules(experiment):
     assert "Exact PSV parabolic line search:" in result["stdout"]
 
 
+VP_LIMIT = 3040.0    # just above the start model (3030.5): the trials clamp differently
+
+
+def test_budget_before_the_vertex_trial_is_reported(experiment):
+    """Review findings 1 and 2: if STEPMAX ends the search before the vertex
+    trial, no vertex trial is reported, and the P-2c diagnostics describe the
+    selected trial, not the last one."""
+    e = experiment
+    records = dict(PROJECTED, OPT_ALPHA_ADAPT=1, OPT_ALPHA_ADAPT_FACTOR=2.0)
+    _, full = active(e, "w3_budget_full", records=records, high=dict(OPT_LS_PARABOLA=1),
+                     parameters=dict(STEPMAX=8, VPUPPERLIM=VP_LIMIT))
+    vertex = full["lifecycle"]["w3_parabola"]["vertex_trial"]
+    assert vertex >= 3                           # else the case tests nothing
+    assert vertex == len(full["lifecycle"]["trials"])
+    _, cut = active(e, "w3_budget_cut", records=records, high=dict(OPT_LS_PARABOLA=1),
+                    parameters=dict(STEPMAX=vertex - 2, VPUPPERLIM=VP_LIMIT))
+    differs = False
+    for life in (full["lifecycle"], cut["lifecycle"]):
+        projected = life["p2b_projected_line_search"]["trials"]
+        selected = life["w3_parabola"]["selected_trial"]
+        assert life["p2c"]["clamped_values"] == projected[selected - 1]["clamped_values"]
+        differs |= projected[selected - 1]["clamped_values"] != projected[-1]["clamped_values"]
+    assert differs                               # else finding 1 is not covered
+    life = cut["lifecycle"]
+    assert life["trials"] == full["lifecycle"]["trials"][:vertex - 1]
+    assert life["w3_parabola"]["trials"] == vertex - 1
+    assert life["w3_parabola"]["vertex_trial"] == 0
+    assert "vertex trial 0" in cut["stdout"]
+
+
 def test_parabolic_line_search_is_off_by_default_bitwise(experiment):
     """Record 199 = 0 on the projected path: the P-2b line search byte for byte."""
     e = experiment
@@ -548,6 +578,23 @@ def test_inadmissible_settings_are_rejected(experiment, name, settings, message)
     run, text = run_raw(experiment, f"reject_{name}", **settings)
     assert run.returncode != 0, result_summary(run)
     assert message in text, result_summary(run)
+    assert "TDFWI ITERATION" not in text
+
+
+@pytest.mark.parametrize("name,records,high", [
+    ("w1", "PRECONDITIONED", W1_ZONE),
+    ("w2", "PRECONDITIONED", dict(OPT_PRECOND_REC_TERM=2)),
+    ("w3", "PROJECTED", dict(OPT_LS_PARABOLA=1)),
+    ("w4", "SCALED", {}),
+])
+def test_tools_are_rejected_on_the_cuda_backend(experiment, name, records, high):
+    """The check runs before any backend is opened, so no GPU is needed."""
+    table = dict(PRECONDITIONED=PRECONDITIONED, PROJECTED=PROJECTED,
+                 SCALED=dict(OPT_STEP_SCALING=4))
+    run, text = run_raw(experiment, f"reject_cuda_{name}", records=table[records], high=high,
+                        backend="cuda")
+    assert run.returncode != 0, result_summary(run)
+    assert "are not qualified on the CUDA backend" in text, result_summary(run)
     assert "TDFWI ITERATION" not in text
 
 

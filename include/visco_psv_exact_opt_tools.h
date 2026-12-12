@@ -80,4 +80,9 @@ int visco_psv_exact_ls_parabola_next(struct visco_psv_exact_ls_parabola *s,
                                      double objective, int accepted,
                                      double *next_alpha);
 
+/* 1-based number of the vertex trial for the reports; 0 if none ran, also
+ * when the caller's trial budget ended the search before it. */
+int visco_psv_exact_ls_parabola_vertex_trial(
+        const struct visco_psv_exact_ls_parabola *s);
+
 #endif

@@ -108,9 +108,11 @@ Let J0 be the base objective and s = `SCALEFAC` (> 1, else 2).
 The vertex is used only if the parabola is convex, the vertex lies strictly
 inside the bracket and differs from its three abscissae by more than
 1e-6 * the middle abscissa; it is rounded to binary32 like every other trial
-step, because the objective is not bitwise across decompositions in y (order
-of the residual sum, already on the base), so that the rounding keeps the
-vertex step equal there.  The number of trials stays bounded by
+step.  The objective is not bitwise across decompositions in y (order of the
+residual sum, already on the base); the rounding makes an equal vertex step
+there very likely, but does not guarantee it.  Bitwise equality of W3 across
+decompositions is an observation on the tested cases (section 7), not a
+property of the rule.  The number of trials stays bounded by
 `STEPMAX` + 1.  The step taken is the accepted trial with the smallest
 objective (the first on ties); its model is rebuilt from the base with the
 same rule.  If no trial is accepted, the P-2b/P-2c failure handling applies.
@@ -118,7 +120,8 @@ same rule.  If no trial is accepted, the P-2b/P-2c failure handling applies.
 
 Lifecycle report: `"w3_parabola": {"trials", "selected_trial",
 "vertex_trial", "enlargement_factor"}`; every trial keeps its own
-`"accepted"` flag.  Log line `Exact PSV parabolic line search: ...`.
+`"accepted"` flag.  `"vertex_trial"` is 0 if no vertex trial ran, also when
+the trial budget ended the search before it.  Log line `Exact PSV parabolic line search: ...`.
 
 ## 6. W4: per-class step scaling
 
@@ -155,7 +158,9 @@ experiment):
 * W4 direction against the closed form; per-class L-BFGS against the reference;
 * W3 trial sequence replayed independently, selected trial and persisted model;
 * all tools together: 1x1 against 2x1, 1x2 and 2x2 byte-identical;
-* rejections of every inadmissible setting.
+* W3 report when the trial budget ends before the vertex trial;
+* rejections of every inadmissible setting, including each tool on the CUDA
+  backend.
 
 Changed existing tests (interface change accepted by the Owner):
 `tests/physics/test_sh_precond_topo_01_psv_guard.py` (139-140 still rejected,

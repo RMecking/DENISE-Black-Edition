@@ -624,7 +624,7 @@ double visco_psv_exact_active_step(
         if(MYID_SHOT==0)
             printf("Exact PSV parabolic line search: stage %d iteration %d trials %d selected %d alpha %.9e objective %.17g vertex trial %d\n",
                    request->stage,request->iter,w3.count,w3.best+1,alpha,
-                   accepted_objective,w3.vertex_index>=0?w3.vertex_index+1:0);
+                   accepted_objective,visco_psv_exact_ls_parabola_vertex_trial(&w3));
     }
     if(!accepted && !stage_end){
         restore_base(material,base,&mapping);
@@ -728,7 +728,7 @@ double visco_psv_exact_active_step(
             if(w3_on)
                 fprintf(report,"  \"w3_parabola\": {\"trials\": %d, \"selected_trial\": %d, \"vertex_trial\": %d, \"enlargement_factor\": %.17g},\n",
                         w3.count,w3.best>=0?w3.best+1:0,
-                        w3.vertex_index>=0?w3.vertex_index+1:0,divisor);
+                        visco_psv_exact_ls_parabola_vertex_trial(&w3),divisor);
             if(OPT_STEP_SCALING==4)
                 fprintf(report,"  \"w4_class_ratio\": {\"vp\": %.17g, \"vs\": %.17g},\n",
                         p2.class_ratio[0],p2.class_ratio[1]);
@@ -765,7 +765,7 @@ double visco_psv_exact_active_step(
                     trial_count,forward_max,vpvs_trials);
             if(accepted)
                 fprintf(report,"\"clamped_values\": %ld, \"max_relative_change\": {\"vp\": %.17g, \"vs\": %.17g}, ",
-                        trial_clamped[trial_count-1],max_rel[0],max_rel[1]);
+                        trial_clamped[w3_on?w3.best:trial_count-1],max_rel[0],max_rel[1]);
             else
                 fprintf(report,"\"clamped_values\": null, \"max_relative_change\": null, ");
             fprintf(report,"\"lbfgs_pairs_stored\": %ld, \"lbfgs_pairs_skipped\": %ld, \"lbfgs_fallbacks\": %ld, ",
