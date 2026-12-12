@@ -1107,6 +1107,7 @@ if(ITERMAX==0){
        evaluation is the one of the line search trials. */
     int exact_only_shots=RUN_MULTIPLE_SHOTS ? nsrc : 1;
     double *exact_only_values=(double *)malloc((size_t)exact_only_shots*sizeof(double));
+    char exact_only_message[STRING_SIZE2];
     exact_sh_require_collective_success(exact_only_values==NULL,
             "Exact SH objective only: memory allocation failed.");
     exact_status=visco_sh_exact_prepare_visco_material(&exact_material_request);
@@ -1135,6 +1136,15 @@ if(ITERMAX==0){
             &exact_objective_result,exact_only_values);
     exact_sh_require_collective_success(exact_status,
             "Exact SH objective only: objective evaluation failed.");
+    /* as the FWI, which stops on a non-finite objective */
+    for(exact_k=1;exact_k<=exact_only_shots;exact_k++){
+        if(!isfinite(exact_only_values[exact_k-1])) break;
+    }
+    if(exact_k>exact_only_shots && !isfinite(exact_objective_result.objective)) exact_k=0;
+    snprintf(exact_only_message,sizeof(exact_only_message),
+             "Exact SH objective only: the objective of stage %d is not finite (first at shot %d; 0 = only the sum). "
+             "Check the observed data and the model.",nstage,exact_k);
+    exact_sh_require_collective_success(exact_k<=exact_only_shots,exact_only_message);
     exact_sh_require_collective_success(
             MYID==0 ? exact_sh_write_objective(exact_only_values,exact_only_shots,
                     exact_objective_result.objective,nstage) : 0,

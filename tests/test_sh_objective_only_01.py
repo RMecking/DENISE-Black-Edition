@@ -5,7 +5,7 @@ Driver level on the 32x32 cases of SH-K8 (five shots, observed data of a
 MODE-0 run):
 
 N1  the sum row equals the objective of the first FWI gradient evaluation
-    (L2t[1]) in every bit: L2, normalized cross-correlation per trace and per
+    (L2t[1]) in every bit, and the shot rows its shot values: L2, normalized cross-correlation per trace and per
     shot, stage filter with window and mute, estimated source signal, per-shot
     receivers, INVMAT1 3, a simultaneous source.  The FWI value is taken with
     all digits from a copy of the program that is linked with
@@ -17,7 +17,7 @@ N3  no gradient, model, step or source-signal file, no misfit log; every file
 N4  (optional, DENISE_OO_BASE_BINARY) FWI runs are bytewise equal to the base;
 N5  a deck whose line search fails has no misfit row in the FWI and a value
     here;
-N6  rejections, and ITERMAX > 0 writes no objective file;
+N6  rejections, non-finite values, and ITERMAX > 0 writes no objective file;
 G1  (optional, DENISE_OO_CUDA_BINARY) CUDA against CPU within 1e-3.
 """
 
@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 
 import pytest
@@ -41,6 +42,7 @@ from tests.utilities.psv_p3_records import records_text
 HEADER = ["# DENISE SH objective only, format 1",
           "# stage fc_low_Hz fc_high_Hz lnorm shot objective"]
 PROBE = re.compile(r"^OO-PROBE gradient status 0 objective (\S+)$", re.M)
+SHOT_PROBE = re.compile(r"^OO-PROBE shot (\d+) status 0 objective (\S+)$", re.M)
 COMBINED = dict(time_filt=1, fc_high=12.0, order=4, timewin=1, gamma=2000.0, twm=0.01,
                 twp=0.02, mute=1, offsetc=65.0)
 STAGES = {
@@ -51,6 +53,9 @@ STAGES = {
     "ncc_combined": dict(lnorm=5, **COMBINED),
     "l2_stf1": dict(lnorm=2, inv_stf=1, **COMBINED),
     "ncc_stf3": dict(lnorm=5, inv_stf=3, **COMBINED),
+    # two stages in a row with a fixed signal: each stage estimates its own
+    "l2_stf3": dict(lnorm=2, inv_stf=3, **COMBINED),
+    "l2_stf3_high": dict(lnorm=2, inv_stf=3, **{**COMBINED, "fc_high": 18.0}),
 }
 
 
@@ -72,6 +77,7 @@ def probe_binary(tmp_path_factory: pytest.TempPathFactory, repository_root: Path
             ["make", "-C", str(tree / "libcseife")],
             ["make", "-j4", "-C", str(tree / "src"), "denise",
              f"LFLAGS={probe} -Wl,--wrap=visco_sh_exact_objective_gradient "
+             "-Wl,--wrap=visco_sh_exact_objective_gradient_shot "
              "-lm -lcseife -lfftw3 -lstdc++"]):
         done = subprocess.run(command, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT)
@@ -191,8 +197,19 @@ def test_n1_every_stage_equals_the_fwi_start_value(case: dict, probe_binary: Pat
         print(f"OO-N1 scope={scope} {name}: objective only {table[k]['sum']:.17g} "
               f"FWI {value:.17g} log {logged}")
         assert table[k]["sum"] == value
+        # every value stands at its own shot (with INV_STF and LNORM 2 the FWI
+        # takes the value of the source estimation, which the probe cannot see)
+        if settings["lnorm"] == 5 or not settings.get("inv_stf"):
+            shots = [(int(n), float(v)) for n, v in SHOT_PROBE.findall(fwi.stdout)]
+            assert shots == list(enumerate(table[k]["shots"], start=1))
+            assert len(set(table[k]["shots"])) == NSHOTS
         assert f"{table[k]['sum']:e}" == logged
-    assert len({s["sum"] for s in table}) == len(names)      # every stage has its own operators
+    # every stage has its own operators; only the first estimate of a fixed
+    # signal (INV_STF 3) is the one of INV_STF 1 by definition
+    sums = {name: stage["sum"] for name, stage in zip(names, table)}
+    if scope == 0:
+        assert sums.pop("l2_stf3") == sums["l2_stf1"]
+    assert len(set(sums.values())) == len(sums)
 
 
 @pytest.mark.integration
@@ -339,11 +356,33 @@ def test_n6_rejections_before_the_first_shot(case: dict) -> None:
     assert run.returncode != 0 or "MPI_ABORT was invoked" in run.stdout
     assert "LNORM=7 at stage 1" in run.stdout
     assert not _objective_path(case).exists()
-    # an output file that cannot be written stops the run
-    run = _run(case, "n6_path", [_row(**STAGES["l2"])], 0,
+    # an output file that cannot be written stops the run before any stage
+    run = _run(case, "n6_path", [_row(**STAGES["l2_combined"])], 0,
                legacy={"MISFIT_LOG_FILE": "missing_folder/misfit"})
     assert run.returncode != 0 or "MPI_ABORT was invoked" in run.stdout
     assert "<MISFIT_LOG_FILE>.objective cannot be written" in run.stdout
+    assert "Exact SH data operators: stage 1" not in run.stdout
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("value", ["nan", "inf"])
+def test_n6_a_non_finite_value_is_an_error(case: dict, ranks: int, value: str) -> None:
+    """One bad sample in the observed data of shot 3: the run stops and names
+    the shot; no row of that stage is written."""
+    root = case["root"]
+    for k in range(1, NSHOTS + 1):
+        shutil.copyfile(root / f"su/observed_y.su.shot{k}", root / f"su/bad_y.su.shot{k}")
+    bad = root / "su/bad_y.su.shot3"
+    raw = bytearray(bad.read_bytes())
+    struct.pack_into("=f", raw, 240 + 4 * 200, float(value))      # trace 1, sample 201
+    bad.write_bytes(raw)
+    run = _run(case, f"n6_{value}_{ranks}", [_row(**STAGES["l2"])], 0, ranks=ranks,
+               legacy={"DATA_DIR": "su/bad"})
+    assert run.returncode != 0 or "MPI_ABORT was invoked" in run.stdout
+    assert "the objective of stage 1 is not finite (first at shot 3" in run.stdout, \
+        run.stdout[-3000:]
+    assert _objective_path(case).read_text(encoding="ascii").splitlines() == HEADER
 
 
 # G1 --------------------------------------------------------------------------
