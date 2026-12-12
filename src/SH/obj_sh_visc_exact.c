@@ -232,9 +232,12 @@ static void exact_objective_multi_shot(
     head[0] = (double)shot_status;
 }
 
-int visco_sh_exact_objective(
+/* shot_objectives: NULL, or an array of result->shot_count values that takes
+ * the objective of every shot in shot order (FWI-OBJECTIVE-ONLY-01). */
+int visco_sh_exact_objective_shots(
         const struct visco_sh_exact_multi_shot_request *request,
-        struct visco_sh_exact_multi_shot_result *result) {
+        struct visco_sh_exact_multi_shot_result *result,
+        double *shot_objectives) {
     extern int RUN_MULTIPLE_SHOTS, READREC;
     MPI_Comm group = denise_sh_group_comm();
     int nshots, first, g, groups, source_columns, shot_status;
@@ -275,6 +278,8 @@ int visco_sh_exact_objective(
                 return shot_status;
             }
             objective += heads[2 * g + 1];
+            if (shot_objectives != NULL)
+                shot_objectives[first + g - 1] = heads[2 * g + 1];
         }
     }
     free(heads);
@@ -282,4 +287,10 @@ int visco_sh_exact_objective(
     result->objective = objective;
     result->shot_count = nshots;
     return 0;
+}
+
+int visco_sh_exact_objective(
+        const struct visco_sh_exact_multi_shot_request *request,
+        struct visco_sh_exact_multi_shot_result *result) {
+    return visco_sh_exact_objective_shots(request, result, NULL);
 }

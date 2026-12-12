@@ -1430,6 +1430,13 @@ int visco_sh_exact_objective(
         const struct visco_sh_exact_multi_shot_request *request,
         struct visco_sh_exact_multi_shot_result *result);
 
+/* FWI-OBJECTIVE-ONLY-01: the same evaluation; shot_objectives (NULL or one
+ * value per shot) takes the shot objectives in shot order. */
+int visco_sh_exact_objective_shots(
+        const struct visco_sh_exact_multi_shot_request *request,
+        struct visco_sh_exact_multi_shot_result *result,
+        double *shot_objectives);
+
 /* SH-K8 shot groups (docs/sh_k8_shot_parallel_contract.md).  The exact SH
  * path computes every model-space quantity redundantly in each group on the
  * group communicator (Koehn's SHOT_COMM, congruent to MPI_COMM_WORLD with one
