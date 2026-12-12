@@ -90,6 +90,37 @@ static void exact_sh_write_diag_field(float **field, const char *suffix,
     remove(modfile);
 }
 
+/* FWI-OBJECTIVE-ONLY-01 (docs/sh_objective_only_01_contract.md): output file
+   <MISFIT_LOG_FILE>.objective, written by MYID 0.  With shots==NULL the file
+   is created with its header, otherwise the rows of one stage are appended,
+   so that finished stages survive a later abort.  Returns 0 on success. */
+static int exact_sh_write_objective(const double *shots, int nshots,
+        double sum, int stage){
+    extern char MISFIT_LOG_FILE[STRING_SIZE];
+    extern int TIME_FILT, LNORM;
+    extern float FC_START, FC_END;
+    char name[STRING_SIZE2];
+    double fc_low=TIME_FILT ? (double)FC_START : 0.0;
+    double fc_high=TIME_FILT ? (double)FC_END : 0.0;
+    FILE *fp;
+    int k, failed=0;
+    snprintf(name,sizeof(name),"%s.objective",MISFIT_LOG_FILE);
+    fp=fopen(name,shots==NULL ? "w" : "a");
+    if(fp==NULL) return -1;
+    if(shots==NULL){
+        failed=fprintf(fp,"# DENISE SH objective only, format 1\n"
+                "# stage fc_low_Hz fc_high_Hz lnorm shot objective\n")<0;
+    } else {
+        for(k=0;k<nshots;k++)
+            failed|=fprintf(fp,"%d %g %g %d %d %.17g\n",stage,fc_low,fc_high,
+                    LNORM,k+1,shots[k])<0;
+        failed|=fprintf(fp,"%d %g %g %d sum %.17g\n",stage,fc_low,fc_high,
+                LNORM,sum)<0;
+    }
+    failed|=(fclose(fp)!=0);
+    return failed ? -1 : 0;
+}
+
 static void exact_sh_free_material(struct matSH *material, int nd,
         int nx, int ny, int mechanisms){
     free_matrix(material->prho,-nd+1,ny+nd,-nd+1,nx+nd);
@@ -995,6 +1026,17 @@ if(GRAVITY==1 || GRAVITY==2){
       
 iter_true=1;
 
+if(ITERMAX==0){
+    /* FWI-OBJECTIVE-ONLY-01: zero iterations, the loaded model is evaluated. */
+    if(MYID==0){
+        printf("Exact SH objective only: ITERMAX 0, no gradient, no line search, "
+               "no model update; output %s.objective\n",MISFIT_LOG_FILE);
+    }
+    exact_sh_require_collective_success(
+            MYID==0 ? exact_sh_write_objective(NULL,0,0.0,0) : 0,
+            "Exact SH objective only: the output file <MISFIT_LOG_FILE>.objective cannot be written.");
+}
+
 /* Begin of FWI-workflow */
 for(nstage=1;nstage<=stagemax;nstage++){
 
@@ -1058,6 +1100,61 @@ if(OPT_LBFGS==1){
         printf("Exact SH L-BFGS: stage %d sigma %e %e %e\n",nstage,
                exact_lbfgs_sigma[0],exact_lbfgs_sigma[1],exact_lbfgs_sigma[2]);
     }
+}
+if(ITERMAX==0){
+    /* FWI-OBJECTIVE-ONLY-01: objective of every shot at the loaded model with
+       the data operators, source handling and misfit of this stage; the
+       evaluation is the one of the line search trials. */
+    int exact_only_shots=RUN_MULTIPLE_SHOTS ? nsrc : 1;
+    double *exact_only_values=(double *)malloc((size_t)exact_only_shots*sizeof(double));
+    char exact_only_message[STRING_SIZE2];
+    exact_sh_require_collective_success(exact_only_values==NULL,
+            "Exact SH objective only: memory allocation failed.");
+    exact_status=visco_sh_exact_prepare_visco_material(&exact_material_request);
+    exact_sh_require_collective_success(exact_status,
+            "Exact SH Base material preparation failed.");
+    memset(&exact_objective_request,0,sizeof(exact_objective_request));
+    exact_objective_request.wave=&waveSH;
+    exact_objective_request.pml=&waveSH_PML;
+    exact_objective_request.material=&matSH;
+    exact_objective_request.fwi=&fwiSH;
+    exact_objective_request.mpi=&mpiPSV;
+    exact_objective_request.seismogram=&seisSH;
+    exact_objective_request.legacy_fwi_seismogram=&seisSHfwi;
+    exact_objective_request.acquisition=&acq;
+    exact_objective_request.hc=hc;
+    exact_objective_request.iter=iter;
+    exact_objective_request.nsrc=nsrc;
+    exact_objective_request.ns=ns;
+    exact_objective_request.nrec_local=ntr;
+    exact_objective_request.nrec_global=ntr_glob;
+    exact_objective_request.hin=1;
+    exact_objective_request.dtinv_help=DTINV_help;
+    exact_objective_request.request_send=req_send;
+    exact_objective_request.request_receive=req_rec;
+    exact_status=visco_sh_exact_objective_shots(&exact_objective_request,
+            &exact_objective_result,exact_only_values);
+    exact_sh_require_collective_success(exact_status,
+            "Exact SH objective only: objective evaluation failed.");
+    /* as the FWI, which stops on a non-finite objective */
+    for(exact_k=1;exact_k<=exact_only_shots;exact_k++){
+        if(!isfinite(exact_only_values[exact_k-1])) break;
+    }
+    if(exact_k>exact_only_shots && !isfinite(exact_objective_result.objective)) exact_k=0;
+    snprintf(exact_only_message,sizeof(exact_only_message),
+             "Exact SH objective only: the objective of stage %d is not finite (first at shot %d; 0 = only the sum). "
+             "Check the observed data and the model.",nstage,exact_k);
+    exact_sh_require_collective_success(exact_k<=exact_only_shots,exact_only_message);
+    exact_sh_require_collective_success(
+            MYID==0 ? exact_sh_write_objective(exact_only_values,exact_only_shots,
+                    exact_objective_result.objective,nstage) : 0,
+            "Exact SH objective only: the output file <MISFIT_LOG_FILE>.objective cannot be written.");
+    if(MYID==0){
+        printf("Exact SH objective only: stage %d shots %d objective %.17g\n",nstage,
+               exact_only_shots,exact_objective_result.objective);
+    }
+    free(exact_only_values);
+    continue;   /* next stage */
 }
 /* --------------------------------------
  * Begin of Full Waveform iteration loop

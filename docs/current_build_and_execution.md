@@ -63,6 +63,12 @@ mpirun -np 15 ../bin/denise DENISE_marm_OBC.inp FWI_workflow_marmousi.inp
 FD-based gradient path. `PHYSICS` selects 1 isotropic P/SV, 2 acoustic, 3 VTI,
 4 TTI, or 5 isotropic SH. Thus the M0 case uses `MODE=0` and `PHYSICS=5`.
 
+To evaluate only the objective of a given model on the viscoelastic SH path
+(`MODE=1`, `PHYSICS=5`, `L > 0`), set `ITERMAX = 0` in an FWI parameter file.
+The program then writes one value per shot and their sum for every workflow
+stage to `<MISFIT_LOG_FILE>.objective`, without gradient, line search or model
+update; see `docs/sh_objective_only_01_contract.md`.
+
 ## Inputs and outputs
 
 The main input file is parsed positionally by `read_par.c`: the order of its
