@@ -53,6 +53,13 @@ Further rules (collective configuration aborts before stage 1):
   are rejected on the CUDA backend (`DENISE_PSV_BACKEND=cuda`): the CUDA code
   is not changed and the tools are not qualified there.
 
+Limit of the parser (independent audit 16): `read_par.c` reads record 199
+for every physics, but only the exact P/SV FWI checks and uses it.  On the
+SH path (and on the historical P/SV and acoustic paths) a deck with record
+199 = 1 runs without a message and without the parabolic search.  The rules
+above therefore hold only where the exact P/SV FWI is active; no global
+contract for record 199 is claimed.
+
 ## 3. W1: depth weight below the top of the solid
 
 For every column the top is the first row with update mask 1 (below the fluid
