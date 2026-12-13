@@ -42,9 +42,8 @@ the base, and records 140, 141, 143 and 145 are not validated.
 | 144 | `TOPOTAPER_EXP` | float | 0: no depth gain; > 0: exponent p of the depth gain (section 5a) |
 | 145 | `TOPOTAPER_CLIP` | float | clip depth of the gain in metres below the topography |
 
-Other paths: the exact visco-PSV FWI rejects records 139 and 140 that are not
-0; since PSV-OPT-WERKZEUGE-01 it uses records 138 and 141-145 with its own
-rules (`docs/psv_opt_werkzeuge_01.md`). The legacy paths ignore them. The legacy records
+Other paths: the exact visco-PSV FWI rejects any of records 138-145 that is
+not 0. The legacy paths ignore them. The legacy records
 `SWS_TAPER_GRAD_VERT`, `SWS_TAPER_GRAD_HOR`, `SRTSHAPE` and `FILTSIZE` keep
 their meaning.
 
