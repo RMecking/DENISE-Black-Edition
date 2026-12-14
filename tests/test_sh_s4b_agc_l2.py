@@ -202,8 +202,9 @@ def test_base(s4_k8_case, norm, groups):
         files = s4.k8_outputs(case, tag)
         assert any(k.endswith(".stf") for k in files)
         (case["root"] / f"{tag}.stdout").write_text(run.stdout)
-        lines = [ln for ln in run.stdout.splitlines() if ln.startswith("Exact SH")]
-        # K-8 shot roots can print their STF lines in either order.
+        # K-8 shot roots can print their STF lines in either order, and the
+        # interleaved MPI output can carry a leading blank on either line.
+        lines = [ln.strip() for ln in run.stdout.splitlines() if ln.strip().startswith("Exact SH")]
         snapshots.append((files, s4.k8_lines(run.stdout), sorted(lines)))
         s4._ok(oo._run(case, tag, rows, 0, ranks=groups, binary=binary))
         files["objective"] = oo._objective_path(case).read_bytes()
