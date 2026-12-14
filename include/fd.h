@@ -400,13 +400,13 @@ struct visco_sh_reverse_time_material_context {
    float **grad_primary, **grad_rho, **grad_q;
 };
 
-/* Inactive C8c objective-only bridge for one prepared production shot. */
 /* Stage constants used only by exact SH LNORM 8/16. */
 struct visco_sh_agc {
    int half_samples;
    double floor_rel;
 };
 
+/* Inactive C8c objective-only bridge for one prepared production shot. */
 struct visco_sh_exact_objective_shot_request {
    struct waveSH *wave;
    struct waveSH_PML *pml;
