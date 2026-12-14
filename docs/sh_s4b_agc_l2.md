@@ -57,7 +57,18 @@ with an independent 10-sample half-window and floor ratio 0.025 at 1e-5 relative
 
 Use the S-2 small fixture and fourth-order central differences for each
 raw Vs, density and Qs derivative with fixed stage source, filter, window
-and mute (relative limit 5e-3). Check the same objective at full precision
+and mute (relative limit 5e-3). Vs and density use steps 0.2 and 0.1 of the
+S-2 direction. Qs alone uses steps 0.8 and 0.4 of the S-2 direction and
+0.32 and 0.16 of the S-3 Q-only direction (both max ΔQ 6.4 and 3.2); the
+error curve down to a quarter of these steps is recorded. Reason (Owner
+decision 2026-12-14): the stage signal fitted to the start model leaves a
+residual nearly orthogonal to the trace change of a smooth Q perturbation,
+so the Qs derivative is about 3e-3 of J, while the binary32 noise of the
+forward is about 1e-5 of J in every operator setup. Below these steps the
+differences resolve noise, not the derivative; the same holds for the base
+binary with LNORM 2. This follows the S-3 Q steps (Owner decision
+2026-11-23). At the graded Qs steps the Q gradient scaled by 1.05 must fail
+the same limit. Check the same objective at full precision
 for ITERMAX 0 and initial gradient, and accepted trial against next gradient
 at logged precision. Compare 2 and 5 bytewise with the base including K-8.
 No new physical wave oracle since propagation, material and boundary stay fixed.

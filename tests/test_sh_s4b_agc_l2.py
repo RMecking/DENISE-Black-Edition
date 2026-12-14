@@ -82,23 +82,37 @@ def test_fixed_source(s4_case, norm):
 
     assert math.isclose(value("model/start"), j, rel_tol=1e-6)
     from tests.test_sh_s3_stf import _q_only_direction
+    # (recorded steps, graded steps). Qs alone is graded at max dQ 6.4 and 3.2
+    # (S-2 direction 0.8/0.4, S-3 direction 0.32/0.16): with the fixed STF3
+    # signal the Qs derivative is about 3e-3 of J, so the binary32 noise of
+    # the forward (about 1e-5 of J) dominates below these steps, as for the
+    # S-3 Q steps (Owner decision 2026-11-23). See docs/sh_s4b_agc_l2.md.
+    steps = {"vs": ((0.2, 0.1), (0.2, 0.1)), "rho": ((0.2, 0.1), (0.2, 0.1)),
+             "qs": ((0.8, 0.4, 0.2, 0.1), (0.8, 0.4)),
+             "qs_s3": ((0.32, 0.16, 0.08, 0.04), (0.32, 0.16))}
     failures = []
     for label, direction in [*s4._direction().items(), ("qs_s3", _q_only_direction()["qs"])]:
         field = label.split("_")[0]
         ad = math.fsum(g*d for g, d in zip(grad[field], direction))
         assert ad != 0
+        recorded, graded = steps[label]
         values = {}
-        for step in ((-16, -8, -4, -2, -1, 1, 2, 4, 8, 16) if field == "qs" else (-4, -2, -1, 1, 2, 4)):
-            for name, x in base.items():
-                y = [b + 0.1*step*d for b, d in zip(x, direction)] if name == field else x
+        for x in sorted({round(s*m*h, 6) for h in recorded for m in (1, 2) for s in (1, -1)}):
+            for name, b0 in base.items():
+                y = [b + x*d for b, d in zip(b0, direction)] if name == field else b0
                 s4._write_model(root / f"model/probe.{name}", y)
-            values[step] = value("model/probe")
-        for k in ((8, 4, 2, 1) if field == "qs" else (2, 1)):
-            fd = (8*(values[k]-values[-k]) - (values[2*k]-values[-2*k])) / (1.2*k)
+            values[x] = value("model/probe")
+        for h in recorded:
+            v = {m: values[round(m*h, 6)] for m in (1, -1, 2, -2)}
+            fd = (8*(v[1]-v[-1]) - (v[2]-v[-2])) / (12*h)
             error = abs(fd-ad)/abs(ad)
-            print("AGC FD", norm, label, k/10, ad, fd, error)
-            if k in ((4, 2) if label == "qs_s3" else (2, 1)) and error > 5e-3:
-                failures.append((label, k/10, error))
+            # Falsification: the Q gradient scaled by 1.05 must fail at the graded steps.
+            blunt = abs(fd-1.05*ad)/abs(1.05*ad)
+            print("AGC FD", norm, label, h, ad, fd, error, "x1.05", blunt)
+            if h in graded and error > 5e-3:
+                failures.append((label, h, error))
+            if h in graded and field == "qs" and blunt <= 5e-3:
+                failures.append((label, h, "x1.05 not detected", blunt))
     assert not failures, failures
 
 
