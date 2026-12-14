@@ -1,0 +1,63 @@
+# SH-S4b · Fixed observed AGC for exact viscoelastic SH
+
+Owner choice 2026-12-13, implementation base a3e04d52. Workflow LNORM 8
+and 16 extend the S-4 menu for MODE 1, PHYSICS 5, L > 0. No other path
+changes. B2 with an AGC block and CUDA parity remain separate checks.
+
+## Stage definition
+
+Apply the SH-S2 stage filter B to the source and observed data. For
+s = F(m; Bu), a = Ws, b = W(Bd), use samples 2..NT with positive W
+(time window, offset mute, last sample excluded with TIME_FILT 1).
+Leave out traces with identically zero b, including from the sample count.
+An empty shot contributes zero value and zero cotangent.
+
+* Record 178 AGC_HALF_WINDOW in seconds. Zero or absent selects
+  2/(FC_low + FC_high) seconds and requires TIME_FILT 1 for AGC.
+  Round seconds/DT to nearest (ties up), clamp to [1, NT−1].
+* Record 179 AGC_FLOOR_REL. Zero or absent selects 0.001.
+  Both positional records must be finite and nonnegative, zero outside
+  exact visco-SH FWI. Supply all preceding records including placeholder
+  175 and S-4 controls 176/177. Record 180 stays free.
+* ε = effective relative floor × sqrt(Σ b² / count), over all kept samples
+  in this shot across its subdomains. Reduce energy and count on the K-8
+  group communicator, including ranks with no receivers.
+* g² = mean(b²) + ε². The mean is per trace over valid samples within
+  ±half_samples of the center, clipped at both ends. Include individual
+  zero values on live traces. Direct double sums avoid prefix cancellation.
+* p = 1 for 8 and 2 for 16. J = ½ Σ (a−b)²/g^p. The receiver cotangent
+  is W(a−b)/g^p since W and g are fixed. A common amplitude factor c
+  scales J by |c| for 8 and leaves it invariant for 16 (c nonzero).
+  Soft tapering can be partly cancelled by the local normalization.
+* NORMALIZE must be zero. INV_STF 0 uses the supplied source. With 3,
+  SH-S3 still estimates the signal by weighted L2 once per stage and shot.
+  Its diagnostics describe the estimator. Gradient, line-search trials
+  and ITERMAX 0 all evaluate AGC with the fixed signal. Reject 1 because
+  stationarity of the L2 estimator does not imply stationarity for AGC.
+
+| Item | Legacy calc_res.c | Exact SH-S4b |
+| --- | --- | --- |
+| Weight in value and derivative | 1/g | 8 preserves this power, 16 uses 1/g² |
+| Window | square root of sum | RMS keeps constant amplitude at clipped edges |
+| Low energy | absolute cutoff | smooth relative floor, dead traces omitted |
+| Time window | separate treatment of reversed residual | W inside value and scale, W transpose in cotangent |
+
+## Checks fixed before candidate output
+
+Independent small example, half-width one, floor ratio 1/4. After the
+ignored first sample, W=(½,1,0,1,1), d=(2,2,9,0,3), s=(4,1,9,2,4).
+Second trace has W=d=1 and s=0. Dead and fully muted traces add nothing.
+Energy 19 over 9 samples gives ε²=19/144. Local means on the first
+trace are 5/2,5/2,9/2,9/2. Thus twice J is
+2/(5/2+19/144)^(p/2) + 5/(9/2+19/144)^(p/2) + 5/(1+19/144)^(p/2).
+Decimal evaluation outside DENISE gives 4.1277845852824384093 (8)
+and 3.1282663215391996444 (16). Relative limits 1e-13 for values,
+1e-8 for receiver directional differences. Compare unfiltered SU data
+with an independent 10-sample half-window and floor ratio 0.025 at 1e-5 relative.
+
+Use the S-2 small fixture and fourth-order central differences for each
+raw Vs, density and Qs derivative with fixed stage source, filter, window
+and mute (relative limit 5e-3). Check the same objective at full precision
+for ITERMAX 0 and initial gradient, and accepted trial against next gradient
+at logged precision. Compare 2 and 5 bytewise with the base including K-8.
+No new physical wave oracle since propagation, material and boundary stay fixed.

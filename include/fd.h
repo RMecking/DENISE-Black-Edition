@@ -401,6 +401,12 @@ struct visco_sh_reverse_time_material_context {
 };
 
 /* Inactive C8c objective-only bridge for one prepared production shot. */
+/* Stage constants used only by exact SH LNORM 8/16. */
+struct visco_sh_agc {
+   int half_samples;
+   double floor_rel;
+};
+
 struct visco_sh_exact_objective_shot_request {
    struct waveSH *wave;
    struct waveSH_PML *pml;
@@ -437,6 +443,7 @@ struct visco_sh_exact_objective_shot_request {
     * trace (0) or per shot (1) with the effective relative floor (> 0). */
    int ncc_scope;
    double ncc_floor;
+   struct visco_sh_agc agc;
 };
 
 struct visco_sh_exact_objective_shot_result {
@@ -467,6 +474,7 @@ struct visco_sh_exact_shot_request {
    const double *data_weight;   /* SH-S2, as in the objective shot request */
    int ncc_scope;               /* SH-S4, as in the objective shot request */
    double ncc_floor;
+   struct visco_sh_agc agc;
 };
 
 struct visco_sh_exact_shot_result {
@@ -480,6 +488,7 @@ struct visco_sh_exact_shot_result {
  * shot set.  Input workspaces/acquisition are borrowed; outputs are
  * overwritten after complete preflight. */
 struct visco_sh_exact_multi_shot_request {
+   struct visco_sh_agc agc;
    struct waveSH *wave;
    struct waveSH_PML *pml;
    struct matSH *material;

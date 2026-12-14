@@ -1,0 +1,199 @@
+"""SH-S4b: fixed observed AGC. See docs/sh_s4b_agc_l2.md."""
+import math
+import os
+from pathlib import Path
+import struct
+import subprocess
+
+import pytest
+
+from tests import test_sh_objective_only_01 as oo
+from tests import test_sh_s4_robust_misfits as s4
+from tests.test_sh_objective_only_01 import probe_binary
+from tests.test_sh_s4_robust_misfits import s4_case, s4_k8_case
+
+pytestmark = pytest.mark.integration
+SMALL = {8: 4.1277845852824384093, 16: 3.1282663215391996444}
+
+
+@pytest.mark.parametrize("norm", [8, 16])
+def test_receiver(repository_root, tmp_path, mpiexec, norm):
+    exe = tmp_path / "agc"
+    subprocess.run(["mpicc", "-O2", "-I", repository_root / "src/SH",
+                    repository_root / "tests/utilities/sh_s4b_agc.c", "-lm", "-o", exe],
+                   check=True)
+
+    def evaluate(step=0, ranks=1, empty=0):
+        raw = subprocess.check_output([mpiexec, "--oversubscribe", "-n", str(ranks),
+                                       exe, str(norm), str(step), str(empty)], text=True,
+                                      timeout=60)
+        rows = sorted(list(map(float, ln.split())) for ln in raw.splitlines())
+        assert [r[0] for r in rows] == list(range(4))
+        return math.fsum(r[1] for r in rows), [r[2:] for r in rows]
+
+    j, bar = evaluate()
+    assert math.isclose(j, SMALL[norm], rel_tol=1e-13)
+    parallel, bars = evaluate(ranks=5)  # includes rank without receivers
+    assert bars == bar and math.isclose(parallel, SMALL[norm], rel_tol=1e-13)
+    for i, trace in enumerate(bar):
+        for n, actual in enumerate(trace):
+            local = (2.5 if n <= 2 else 4.5) if i == 0 else 1
+            numerator = ([0, 0.5, -1, 0, 2, 1][n] if i == 0 else -int(i == 1 and n > 0))
+            expected = numerator / (local + 19/144)**(norm/16)
+            assert math.isclose(actual, expected, rel_tol=1e-13)
+    assert evaluate(empty=1) == (0, [[0]*6]*4)
+    assert bar[2:] == [[0]*6]*2 and bar[0][3] == 0
+    assert all(trace[0] == 0 for trace in bar)
+    h = 2**-10
+    fd = (evaluate(h)[0] - evaluate(-h)[0]) / (2*h)
+    dot = math.fsum(v*(i+n+1) for i, trace in enumerate(bar) for n, v in enumerate(trace))
+    assert math.isclose(fd, dot, rel_tol=1e-8)
+    print("AGC receiver", norm, j, dot, fd)
+
+
+@pytest.mark.parametrize("norm", [8, 16])
+def test_fixed_source(s4_case, norm):
+    """Reuse the actual STF3 signal for every perturbed model, never re-fit."""
+    case = s4_case
+    root = case["root"]
+    ops = s4.MODES["combined"]
+    tag = f"agc{norm}"
+    workflow = s4._workflow(case, tag, [s4._row(lnorm=norm, inv_stf=3, **ops)])
+    j, grad, run = s4._fwi(case, tag, workflow, want_gradient=True, ranks=2)
+    assert "D_forward" not in run.stdout
+    assert "AGC half_samples 333 floor 1.000000e-03" in run.stdout
+    raw = (root / f"model/{tag}_stage_1_it_1.stf").read_bytes()
+    nw = len(raw)//4
+    signal = list(struct.unpack(f"={nw}f", raw))
+    assert any(signal)
+    s4._signal_file(root / f"source/{tag}_shot_1.dat", signal + [0.0]*(s4.NS-nw))
+    replace = {"(QUELLART) = 1\n": "(QUELLART) = 3\n",
+               "(SIGNAL_FILE) = source/signal.dat\n": f"(SIGNAL_FILE) = source/{tag}\n"}
+    known = s4._workflow(case, tag+"_known", [s4._row(lnorm=norm, **ops)])
+    base = {s: s4._read_model(root / f"model/start.{s}") for s in grad}
+
+    def value(model):
+        parameter = root / "known.inp"
+        s4._parameter(parameter, mode=1, model=model, itermax=0, nprocx=2, replace=replace)
+        path = oo._objective_path(case)
+        path.unlink(missing_ok=True)
+        s4._ok(s4._run(case, parameter, known, 2))
+        return oo._table(case, nshots=1)[0]["sum"]
+
+    assert math.isclose(value("model/start"), j, rel_tol=1e-6)
+    from tests.test_sh_s3_stf import _q_only_direction
+    failures = []
+    for label, direction in [*s4._direction().items(), ("qs_s3", _q_only_direction()["qs"])]:
+        field = label.split("_")[0]
+        ad = math.fsum(g*d for g, d in zip(grad[field], direction))
+        assert ad != 0
+        values = {}
+        for step in ((-16, -8, -4, -2, -1, 1, 2, 4, 8, 16) if field == "qs" else (-4, -2, -1, 1, 2, 4)):
+            for name, x in base.items():
+                y = [b + 0.1*step*d for b, d in zip(x, direction)] if name == field else x
+                s4._write_model(root / f"model/probe.{name}", y)
+            values[step] = value("model/probe")
+        for k in ((8, 4, 2, 1) if field == "qs" else (2, 1)):
+            fd = (8*(values[k]-values[-k]) - (values[2*k]-values[-2*k])) / (1.2*k)
+            error = abs(fd-ad)/abs(ad)
+            print("AGC FD", norm, label, k/10, ad, fd, error)
+            if k in ((4, 2) if label == "qs_s3" else (2, 1)) and error > 5e-3:
+                failures.append((label, k/10, error))
+    assert not failures, failures
+
+
+@pytest.mark.parametrize("norm", [8, 16])
+def test_paths(s4_k8_case, probe_binary, norm):
+    case = s4_k8_case
+    rows = [s4._row(lnorm=norm, inv_stf=3, **oo.COMBINED)]
+    s4._ok(oo._run(case, "value", rows, 0))
+    table = oo._table(case)[0]
+    s4._ok(oo._run(case, "groups", rows, 0, ranks=2))
+    assert oo._table(case)[0] == table
+    run = oo._run(case, "gradient", rows, 2, binary=probe_binary)
+    s4._ok(run)
+    assert table["sum"] == float(oo.PROBE.findall(run.stdout)[0])
+    records = s4._misfit_rows(case)
+    assert len(records) == 2 and float(records[0][0]) > 0
+    assert records[0][6] == records[1][4]
+    print("AGC paths", norm, table["sum"], records[0][6], records[1][4])
+
+
+@pytest.mark.parametrize("norm", [8, 16])
+def test_records(s4_case, norm):
+    case = s4_case
+    path = case["root"] / "records.inp"
+    for half, floor, opts, reason in [
+            ("0.005", "0.025", {}, "AGC half_samples 10 floor 2.500000e-02"),
+            ("0", "0", {}, "AGC_HALF_WINDOW > 0"),
+            ("-1", "0", {}, "must be finite"),
+            ("1", "nan", {}, "must be finite"),
+            ("bad", "0", {}, "record 178"),
+            ("1", "bad", {}, "record 179"),
+            ("1", "0", dict(inv_stf=1), "AGC requires INV_STF"),
+            ("1", "0", dict(normalize=1), "NORMALIZE")]:
+        s4._parameter(path, mode=1, model="model/start", itermax=0)
+        with path.open("a") as fp:
+            fp.write(f"AGC_HALF_WINDOW ={half}\nAGC_FLOOR_REL ={floor}\n")
+        workflow = s4._workflow(case, "records", [s4._row(lnorm=norm, **opts)])
+        run = s4._run(case, path, workflow)
+        if half == "0.005":
+            s4._ok(run)
+        else:
+            assert run.returncode or "MPI_ABORT" in run.stdout
+        assert reason in run.stdout, run.stdout[-1500:]
+
+
+@pytest.mark.parametrize("norm", [8, 16])
+def test_unfiltered_override(s4_case, norm):
+    """Independent sliding windows on SU records, including the last sample."""
+    case = s4_case
+    root = case["root"]
+    path = root / "offline.inp"
+    s4._parameter(path, mode=0, model="model/start", seis_vy="su/check_y.su")
+    s4._ok(s4._run(case, path, s4._workflow(case, "start", [s4._row(lnorm=2)])))
+    syn, obs = [s4.read_su_float_samples(root / f"su/{name}_y.su.shot1", s4.NTR, s4.NS)
+                for name in ("check", "observed")]
+    traces = [range(i+1, i+s4.NS) for i in range(0, len(obs), s4.NS)]
+    assert all(any(obs[n] for n in t) for t in traces)
+    eps2 = 0.025**2 * math.fsum(obs[n]**2 for t in traces for n in t) / sum(map(len, traces))
+
+    def term(t, n):
+        window = obs[max(t.start, n-10):min(t.stop, n+11)]
+        g2 = eps2 + math.fsum(x*x for x in window)/len(window)
+        return 0.5*(syn[n]-obs[n])**2 / g2**(norm/16)
+
+    ref = math.fsum(term(t, n) for t in traces for n in t)
+    s4._parameter(path, mode=1, model="model/start", itermax=0)
+    with path.open("a") as fp:
+        fp.write("AGC_HALF_WINDOW =0.005\nAGC_FLOOR_REL =0.025\n")
+    s4._ok(s4._run(case, path, s4._workflow(case, "override", [s4._row(lnorm=norm)])))
+    value = oo._table(case, nshots=1)[0]["sum"]
+    print("AGC offline", norm, ref, value)
+    assert math.isclose(value, ref, rel_tol=1e-5)
+
+
+@pytest.mark.skipif(not os.getenv("DENISE_S4B_BASE_BINARY"), reason="requires S4b base binary")
+@pytest.mark.parametrize("norm", [2, 5])
+@pytest.mark.parametrize("groups", [1, 2])
+def test_base(s4_k8_case, norm, groups):
+    case = s4_k8_case
+    rows = [s4._row(lnorm=norm, inv_stf=3, **oo.COMBINED)]
+    snapshots = []
+    for label, binary in [("before", Path(os.environ["DENISE_S4B_BASE_BINARY"])),
+                        ("after", case["binary"])]:
+        tag = f"{label}_{norm}_{groups}"
+        run = s4._k8_fwi(case, tag, rows, groups=groups, binary=binary)
+        s4._ok(run)
+        files = s4.k8_outputs(case, tag)
+        assert any(k.endswith(".stf") for k in files)
+        (case["root"] / f"{tag}.stdout").write_text(run.stdout)
+        lines = [ln for ln in run.stdout.splitlines() if ln.startswith("Exact SH")]
+        # K-8 shot roots can print their STF lines in either order.
+        snapshots.append((files, s4.k8_lines(run.stdout), sorted(lines)))
+        s4._ok(oo._run(case, tag, rows, 0, ranks=groups, binary=binary))
+        files["objective"] = oo._objective_path(case).read_bytes()
+    assert snapshots[0][:2] == snapshots[1][:2]
+    assert snapshots[0][2] == snapshots[1][2], [
+        pair for pair in zip(snapshots[0][2], snapshots[1][2]) if pair[0] != pair[1]][:2]
+    print("AGC base", norm, groups, len(files))

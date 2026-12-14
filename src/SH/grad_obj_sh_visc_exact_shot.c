@@ -92,10 +92,12 @@ static int exact_shot_preflight(
             (request->ns != NT) || (request->nrec_local < 0) ||
             (request->nsrc_local < 0) || (NX < 1) || (NY < 1) ||
             (L < 1) || ((INVMAT1 != 1) && (INVMAT1 != 3)) ||
-            (DTINV != 1) || ((LNORM != 2) && (LNORM != 5)) ||
+            (DTINV != 1) || ((LNORM != 2) && (LNORM != 5) && !exact_sh_agc(LNORM)) ||
             (GRAD_FORM != 2) ||
             (N_ORDER != 0) || (TRKILL != 0) || (SEISMO != 1)) return -1;
     /* SH-S4: normalized cross-correlation per trace (0) or shot (1). */
+    if (exact_sh_agc(LNORM) && !exact_sh_agc_valid(request->agc.half_samples,
+            request->agc.floor_rel, NT)) return -1;
     if ((LNORM == 5) && (((request->ncc_scope != 0) && (request->ncc_scope != 1)) ||
             !isfinite(request->ncc_floor) || !(request->ncc_floor > 0.0)))
         return -1;
@@ -185,8 +187,8 @@ int visco_sh_exact_objective_gradient_shot(
             rec_x[i] = request->acquisition->recpos_loc[1][i + 1];
             rec_y[i] = request->acquisition->recpos_loc[2][i + 1];
         }
-        if (LNORM == 5) {
-            /* SH-S4: formed after the collective allocation check below. */
+        if (LNORM != 2) {
+            /* SH-S4/S4b: formed after the collective allocation check below. */
         } else if (request->data_weight == NULL) {
             for (n = 1; n < NT; ++n)
                 for (i = 0; i < request->nrec_local; ++i) {
@@ -209,7 +211,7 @@ int visco_sh_exact_objective_gradient_shot(
                     local_objective += 0.5 * weighted * weighted;
                 }
         }
-        if ((LNORM != 5) && (request->receiver_cotangent != NULL))
+        if ((LNORM == 2) && (request->receiver_cotangent != NULL))
             memcpy(request->receiver_cotangent, bar_receiver,
                    (size_t)NT * request->nrec_local * sizeof(*bar_receiver));
     }
@@ -236,7 +238,15 @@ int visco_sh_exact_objective_gradient_shot(
 reconcile_reverse_inputs:
     status = exact_sh_collective_status(denise_sh_group_comm(), "receiver/source cotangents", status);
     if (status != 0) goto cleanup;
-    if (LNORM == 5) {
+    if (exact_sh_agc(LNORM)) {
+        if (exact_sh_agc_shot(denise_sh_group_comm(), LNORM, request->agc.half_samples,
+                request->agc.floor_rel, request->nrec_local, NT,
+                request->seismogram->sectionvz, request->observed_vz,
+                request->data_weight, bar_receiver, &local_objective) != 0) {
+            status = exact_sh_abort_phase(denise_sh_group_comm(), "SH-S4b AGC reduction", -2);
+            goto cleanup;
+        }
+    } else if (LNORM == 5) {
         /* SH-S4: normalized cross-correlation and its adjoint source W (c2 a
          * - c1 b); the reverse sweep below is unchanged. */
         if (exact_sh_ncc_shot(denise_sh_group_comm(), request->ncc_scope,
@@ -246,6 +256,8 @@ reconcile_reverse_inputs:
             status = exact_sh_abort_phase(denise_sh_group_comm(), "SH-S4 shot misfit reduction", -2);
             goto cleanup;
         }
+    }
+    if (LNORM != 2) {
         if ((request->nrec_local > 0) && (request->receiver_cotangent != NULL))
             memcpy(request->receiver_cotangent, bar_receiver,
                    (size_t)NT * request->nrec_local * sizeof(*bar_receiver));

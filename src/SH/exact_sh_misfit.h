@@ -23,6 +23,76 @@
 #include <stddef.h>
 #include <mpi.h>
 
+static inline int exact_sh_agc(int norm) {
+    return norm == 8 || norm == 16;
+}
+
+static inline int exact_sh_agc_valid(int half, double floor_rel, int nt) {
+    return half >= 1 && half < nt && isfinite(floor_rel) && floor_rel > 0.0;
+}
+
+/* SH-S4b. W is trace-major, bar time-major. The active set and the
+ * diagonal depend only on observed data. Include zero samples on live
+ * traces in the RMS count. Every rank participates, even without traces. */
+static inline int exact_sh_agc_shot(MPI_Comm comm, int norm, int half,
+        double floor_rel, int nr, int nt, float **syn, float **obs,
+        const double *w, double *bar, double *objective) {
+    double local[2] = {0.0, 0.0}, shot[2], eps2;
+    int i, n, k;
+    *objective = 0.0;
+    for (i = 0; i < nr; ++i) {
+        double energy = 0.0;
+        int count = 0;
+        if (bar) bar[i] = 0.0;
+        for (n = 1; n < nt; ++n) {
+            double weight = w ? w[(size_t)i * nt + n] : 1.0;
+            if (bar) bar[(size_t)n * nr + i] = 0.0;
+            if (weight > 0.0) {
+                double b = weight * obs[i+1][n+1];
+                energy += b*b;
+                ++count;
+            }
+        }
+        if (energy != 0.0) {
+            local[0] += energy;
+            local[1] += count;
+        }
+    }
+    if (MPI_Allreduce(local, shot, 2, MPI_DOUBLE, MPI_SUM, comm) != MPI_SUCCESS ||
+            !isfinite(shot[0])) return -1;
+    if (shot[1] == 0.0) return 0;
+    eps2 = floor_rel * floor_rel * (shot[0] / shot[1]);
+    if (!(eps2 > 0.0) || !isfinite(eps2)) return -1;
+    for (i = 0; i < nr; ++i) {
+        const double *wi = w ? w + (size_t)i * nt : NULL;
+        for (n = 1; n < nt; ++n)
+            if ((!wi || wi[n] > 0.0) && obs[i+1][n+1] != 0.0f) break;
+        if (n == nt) continue;
+        for (n = 1; n < nt; ++n) {
+            double weight = wi ? wi[n] : 1.0;
+            double sum = 0.0, g2, residual, dual;
+            int count = 0, last = half < nt-n ? n+half : nt-1;
+            if (weight <= 0.0) continue;
+            /* Sum locally to avoid subtracting two large prefix sums
+             * in quiet windows following strong arrivals. */
+            for (k = n > half ? n-half : 1; k <= last; ++k) {
+                double wk = wi ? wi[k] : 1.0;
+                if (wk > 0.0) {
+                    double b = wk * obs[i+1][k+1];
+                    sum += b*b;
+                    ++count;
+                }
+            }
+            g2 = sum / count + eps2;
+            residual = weight * ((double)syn[i+1][n+1] - obs[i+1][n+1]);
+            dual = residual / (norm == 8 ? sqrt(g2) : g2);
+            *objective += 0.5 * residual * dual;
+            if (bar) bar[(size_t)n * nr + i] = weight * dual;
+        }
+    }
+    return 0;
+}
+
 #define EXACT_SH_NCC_DEFAULT_FLOOR 1.0e-3
 
 /* Effective relative floor of records 176/177 (0 = built-in value). */
@@ -38,6 +108,8 @@ static inline int exact_sh_s4_config_valid(void) {
     extern float NKK_FLOOR;
     if ((NKK_SCOPE != 0) && (NKK_SCOPE != 1)) return 0;
     if (!isfinite(NKK_FLOOR) || (NKK_FLOOR < 0.0f)) return 0;
+    if (exact_sh_agc(LNORM))
+        return (INV_STF == 0 || INV_STF == 3) && NORMALIZE == 0;
     if ((LNORM != 2) && (LNORM != 5)) return 0;
     if ((LNORM == 5) && ((INV_STF == 1) || (NORMALIZE != 0))) return 0;
     return 1;
