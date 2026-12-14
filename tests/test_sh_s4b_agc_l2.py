@@ -82,14 +82,15 @@ def test_fixed_source(s4_case, norm):
 
     assert math.isclose(value("model/start"), j, rel_tol=1e-6)
     from tests.test_sh_s3_stf import _q_only_direction
-    # (recorded steps, graded steps). Qs alone is graded at max dQ 6.4 and 3.2
-    # (S-2 direction 0.8/0.4, S-3 direction 0.32/0.16): with the fixed STF3
-    # signal the Qs derivative is about 3e-3 of J, so the binary32 noise of
-    # the forward (about 1e-5 of J) dominates below these steps, as for the
-    # S-3 Q steps (Owner decision 2026-11-23). See docs/sh_s4b_agc_l2.md.
+    # (recorded steps, graded steps). Qs alone is graded at max dQ 6.4 only
+    # (S-2 direction 0.8, S-3 direction 0.32) and recorded below: with the
+    # fixed STF3 signal the Qs derivative is about 3e-3 of J, so the binary32
+    # noise of the forward (about 1e-5 of J) gives a predicted 1-sigma FD
+    # error of 0.36 % at 0.8 but 0.72 % at 0.4 (Owner decisions 2026-12-14,
+    # following the S-3 Q steps of 2026-11-23). See docs/sh_s4b_agc_l2.md.
     steps = {"vs": ((0.2, 0.1), (0.2, 0.1)), "rho": ((0.2, 0.1), (0.2, 0.1)),
-             "qs": ((0.8, 0.4, 0.2, 0.1), (0.8, 0.4)),
-             "qs_s3": ((0.32, 0.16, 0.08, 0.04), (0.32, 0.16))}
+             "qs": ((0.8, 0.4, 0.2, 0.1), (0.8,)),
+             "qs_s3": ((0.32, 0.16, 0.08, 0.04), (0.32,))}
     failures = []
     for label, direction in [*s4._direction().items(), ("qs_s3", _q_only_direction()["qs"])]:
         field = label.split("_")[0]
@@ -114,6 +115,39 @@ def test_fixed_source(s4_case, norm):
             if h in graded and field == "qs" and blunt <= 5e-3:
                 failures.append((label, h, "x1.05 not detected", blunt))
     assert not failures, failures
+
+
+@pytest.mark.parametrize("first,second", [(2, 8), (8, 2)])
+def test_mixed_stages(s4_case, first, second):
+    """L2 and AGC stages in one run with different filters: stage 1 is the
+    one-stage run, stage 2 starts at the ITERMAX 0 value of its own row on
+    the stage-1 model, and only the AGC stage reports an AGC window."""
+    case = s4_case
+    root = case["root"]
+    ops = s4.MODES["combined"]
+    rows = [s4._row(lnorm=first, **ops), s4._row(lnorm=second, **dict(ops, fc_high=18.0))]
+    tag = f"mixed{first}{second}"
+    _, _, run = s4._fwi(case, tag, s4._workflow(case, tag, rows), ranks=2)
+    misfit = s4._misfit_rows(case)
+    assert [int(r[-1]) for r in misfit] == [1, 2], misfit
+    agc = [ln.strip() for ln in run.stdout.splitlines() if "AGC half_samples" in ln]
+    stage, half = (1, 333) if first == 8 else (2, 222)     # round(2/(0+fc)/DT)
+    assert len(set(agc)) == 1 and agc[0].startswith(
+        f"Exact SH misfit: stage {stage} LNORM 8 AGC half_samples {half} "), agc
+    fields = ("vs", "rho", "qs")
+    two = {s: (root / f"model/{tag}_stage_1_it_1.{s}").read_bytes() for s in fields}
+    _, _, _ = s4._fwi(case, tag + "_one", s4._workflow(case, tag + "_one", rows[:1]), ranks=2)
+    one = s4._misfit_rows(case)
+    assert one[0] == misfit[0]
+    assert all((root / f"model/{tag}_one_stage_1_it_1.{s}").read_bytes() == two[s] for s in fields)
+    parameter = root / f"{tag}_reload.inp"
+    s4._parameter(parameter, mode=1, model=f"model/{tag}_stage_1_it_1", itermax=0, nprocx=2)
+    oo._objective_path(case).unlink(missing_ok=True)
+    s4._ok(s4._run(case, parameter, s4._workflow(case, tag + "_reload", rows[1:]), 2))
+    table = oo._table(case, nshots=1)
+    assert len(table) == 1 and table[0]["lnorm"] == second and table[0]["fc"] == (0.0, 18.0)
+    print("AGC mixed", first, second, misfit[1][4], table[0]["sum"])
+    assert math.isclose(float(misfit[1][4]), table[0]["sum"], rel_tol=1e-6)
 
 
 @pytest.mark.parametrize("norm", [8, 16])
