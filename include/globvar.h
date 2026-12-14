@@ -31,6 +31,9 @@ int OPT_LS_FAIL_NEXT_STAGE = 0;   /* PSV-P-2c record 137 */
 int OPT_PRECOND_REC_TERM = 0, SWS_TAPER_GRAD_RECEIVERS = 0, SWS_TAPER_GRAD_TOPO = 0;
 float RECTAPER_RADIUS = 0.0f, RECTAPER_FLOOR = 0.0f, TOPOTAPER_LENGTH = 0.0f;
 float TOPOTAPER_EXP = 0.0f, TOPOTAPER_CLIP = 0.0f;
+/* PSV-OPT-WERKZEUGE-01 record 199: parabolic line search of the exact
+ * visco-PSV FWI (W3), 0 = off (previous behaviour) */
+int OPT_LS_PARABOLA = 0;
 /* A-1 records 150-153: M9 MODE=2 image conditioning, 0 = off */
 int RTM_ILLUM = 0, RTM_IMAGE_IMPEDANCE = 0, RTM_IMAGE_LAPLACE = 0;
 float RTM_ILLUM_EPS = 0.0f;

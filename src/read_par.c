@@ -118,6 +118,7 @@ extern int OPT_LS_FAIL_NEXT_STAGE;
 extern int OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, SWS_TAPER_GRAD_TOPO;
 extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
 extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
+extern int OPT_LS_PARABOLA;
 extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
 extern float RTM_ILLUM_EPS;
 extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
@@ -770,6 +771,13 @@ int  c=0, lineno=0, l, nread, next;
 	 case 195 :
 	   if(fscanf(fp_in,"%s =%i",s,&RTM_QC_STRIDE)!=2)
 	      err(" B4-W record 195 RTM_QC_STRIDE is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 /* PSV-OPT-WERKZEUGE-01: optional, 0 if absent.  Records 196-198 are
+	  * skipped here (default branch), so a file that sets 199 needs lines
+	  * up to 198. */
+	 case 199 :
+	   if(fscanf(fp_in,"%s =%i",s,&OPT_LS_PARABOLA)!=2)
+	      err(" PSV-OPT-WERKZEUGE-01 record 199 OPT_LS_PARABOLA is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
 	 default:
 	    break;

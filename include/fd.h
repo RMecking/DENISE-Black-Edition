@@ -780,6 +780,11 @@ struct visco_psv_exact_direction_report {
    /* PSV-P-2c: non-zero if the builder ended the stage (record 137 = 1);
     * states and subcases of include/visco_psv_exact_linesearch.h */
    int stop_state, stop_subcase;
+   /* PSV-OPT-WERKZEUGE-01 W4 (OPT_STEP_SCALING = 4): per-class step limit
+    * max|u_c| / modelmax_c of the steepest-descent field before scaling
+    * (class 0 vp, 1 vs), and the per-class output scaling of L-BFGS. */
+   double class_ratio[2];
+   double lbfgs_kappa_class[2];
 };
 /* PSV-P-2c (docs/psv_p2c.md): named stage ends. */
 int visco_psv_exact_p2c_active(void);

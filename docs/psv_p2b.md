@@ -21,7 +21,7 @@ end the run.
 | 75 | `SRTSHAPE` | 3 | sin² taper of P-2 3.1 (on the exact path only 3) |
 | 76 | `SRTRADIUS` | ≥ `DH` | taper radius R in metres |
 | 77 | `FILTSIZE` | ≥ 0 | legacy meaning: cells within ±FILTSIZE of the source are set to 0 |
-| 123 | `OPT_STEP_SCALING` | 0, 2, **3** | 3: joint scaling (section 2) |
+| 123 | `OPT_STEP_SCALING` | 0, 2, **3**, 4 | 3: joint scaling (section 2); 4: per-class scaling (`docs/psv_opt_werkzeuge_01.md`) |
 | 136 | `OPT_BOUNDS` | **0**, 1 | 1: projected line search and L-BFGS with active bounds (sections 3, 4) |
 
 - **Removed records.** The parked candidate's records 136/137
@@ -44,10 +44,11 @@ end the run.
     or `SWS_TAPER_FILE` non-zero ("not implemented on the exact path");
   - 74 not in {0, 1};
   - 74 = 1 with `SRTSHAPE` ≠ 3, `SRTRADIUS` < `DH` or `FILTSIZE` < 0;
-  - `OPT_STEP_SCALING` not in {0, 2, 3};
+  - `OPT_STEP_SCALING` not in {0, 2, 3, 4} (4: per-class scaling,
+    `docs/psv_opt_werkzeuge_01.md`);
   - `OPT_BOUNDS` not in {0, 1};
   - 74, `OPT_PRECOND`, `OPT_LBFGS`, `OPT_DIAG_OUT` or `OPT_BOUNDS` on while
-    `OPT_STEP_SCALING` is not 2 or 3.
+    `OPT_STEP_SCALING` is not 2, 3 or 4.
 
   The tested combinations of P-2 apply unchanged, with 74 in place of
   `OPT_TAPER_SRC`.

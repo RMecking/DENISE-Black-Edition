@@ -845,8 +845,9 @@ REJECTIONS = [
      "requires SRTSHAPE = 3"),
     ("taper_filtsize", dict(records=dict(OPT_STEP_SCALING=2, SWS_TAPER_CIRCULAR_PER_SHOT=1, SRTSHAPE=3,
                                          FILTSIZE=-1)), "FILTSIZE must be >= 0"),
-    ("scaling_1", dict(records=dict(OPT_STEP_SCALING=1)), "OPT_STEP_SCALING must be 0, 2 or 3"),
-    ("scaling_4", dict(records=dict(OPT_STEP_SCALING=4)), "OPT_STEP_SCALING must be 0, 2 or 3"),
+    # PSV-OPT-WERKZEUGE-01: value 4 (W4, per-class scaling) is qualified
+    ("scaling_1", dict(records=dict(OPT_STEP_SCALING=1)), "OPT_STEP_SCALING must be 0, 2, 3 or 4"),
+    ("scaling_5", dict(records=dict(OPT_STEP_SCALING=5)), "OPT_STEP_SCALING must be 0, 2, 3 or 4"),
     ("bounds_2", dict(records=dict(OPT_STEP_SCALING=2, OPT_BOUNDS=2)), "OPT_BOUNDS must be 0 or 1"),
     ("bounds_unscaled", dict(records=dict(OPT_BOUNDS=1)), "require OPT_STEP_SCALING = 2 or 3"),
     ("precond_1", dict(records=dict(OPT_STEP_SCALING=2, OPT_PRECOND=1)), "OPT_PRECOND must be 0 or 2"),
