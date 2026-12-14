@@ -21,7 +21,7 @@ end the run.
 | 75 | `SRTSHAPE` | 3 | sin² taper of P-2 3.1 (on the exact path only 3) |
 | 76 | `SRTRADIUS` | ≥ `DH` | taper radius R in metres |
 | 77 | `FILTSIZE` | ≥ 0 | legacy meaning: cells within ±FILTSIZE of the source are set to 0 |
-| 123 | `OPT_STEP_SCALING` | 0, 2, **3** | 3: joint scaling (section 2) |
+| 123 | `OPT_STEP_SCALING` | 0, 2, **3**, 4 | 3: joint scaling (section 2); 4: per-class scaling (`docs/psv_opt_werkzeuge_01.md`) |
 | 136 | `OPT_BOUNDS` | **0**, 1 | 1: projected line search and L-BFGS with active bounds (sections 3, 4) |
 
 - **Removed records.** The parked candidate's records 136/137

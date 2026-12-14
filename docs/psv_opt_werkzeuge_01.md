@@ -39,6 +39,11 @@ meaning of SH-PRECOND-TOPO-01 (docs/sh_precond_topo_01_contract.md 5/5a); on
 PSV they are rejected while record 142 is 0, and the clip must be 0 when the
 exponent is 0 (an unused value is not silently ignored).
 
+For the exact P/SV FWI this document takes precedence over the frozen
+SH-PRECOND-TOPO-01 contract: its sentence that the exact P/SV FWI rejects
+records 138-145 describes the state before PSV-OPT-WERKZEUGE-01 and is left
+unchanged because that file is frozen.
+
 Value 2 of record 138 is new; on SH the receiver-line term is value 0
 (SH-PRECOND-01), the receiver sum value 1.  On PSV value 0 keeps the P-2 term,
 so the line term needs its own value.
@@ -56,7 +61,8 @@ Further rules (collective configuration aborts before stage 1):
 Limit of the parser (independent audit 16): `read_par.c` reads record 199
 for every physics, but only the exact P/SV FWI checks and uses it.  On the
 SH path (and on the historical P/SV and acoustic paths) a deck with record
-199 = 1 runs without a message and without the parabolic search.  The rules
+199 = 1 runs without a message; it does not enable W3 and does not change the
+line searches those paths already have.  The rules
 above therefore hold only where the exact P/SV FWI is active; no global
 contract for record 199 is claimed.
 
