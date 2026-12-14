@@ -81,7 +81,8 @@ failed alike). The limit 5e-3 is unchanged.
   Q-only direction (both max ΔQ 6.4 at Q 80). Steps down to a quarter of
   these are recorded, not graded. At the graded step the Q gradient scaled
   by 1.05 must fail the same limit.
-* Mixed stages (2 then 8, 8 then 2, different filters): stage 1 is
+* Mixed stages (2 then 8, 8 then 2, 5 then 8, 8 then 5, and 2 then 16
+  with INV_STF 3; different filters): stage 1 is
   bytewise the one-stage run; the first J of stage 2 equals the ITERMAX 0
   value of stage 2 alone on the stage-1 model (1e-6 relative, logged
   precision), and only the AGC stage reports an AGC window.

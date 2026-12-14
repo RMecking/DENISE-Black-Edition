@@ -117,23 +117,25 @@ def test_fixed_source(s4_case, norm):
     assert not failures, failures
 
 
-@pytest.mark.parametrize("first,second", [(2, 8), (8, 2)])
-def test_mixed_stages(s4_case, first, second):
-    """L2 and AGC stages in one run with different filters: stage 1 is the
-    one-stage run, stage 2 starts at the ITERMAX 0 value of its own row on
-    the stage-1 model, and only the AGC stage reports an AGC window."""
+@pytest.mark.parametrize("first,second,inv_stf",
+                         [(2, 8, 0), (8, 2, 0), (5, 8, 0), (8, 5, 0), (2, 16, 3)])
+def test_mixed_stages(s4_case, first, second, inv_stf):
+    """L2/NCC and AGC stages in one run with different filters: stage 1 is
+    the one-stage run, stage 2 starts at the ITERMAX 0 value of its own row
+    on the stage-1 model, and only the AGC stage reports an AGC window."""
     case = s4_case
     root = case["root"]
     ops = s4.MODES["combined"]
-    rows = [s4._row(lnorm=first, **ops), s4._row(lnorm=second, **dict(ops, fc_high=18.0))]
-    tag = f"mixed{first}{second}"
+    rows = [s4._row(lnorm=first, inv_stf=inv_stf, **ops),
+            s4._row(lnorm=second, inv_stf=inv_stf, **dict(ops, fc_high=18.0))]
+    tag = f"mixed{first}{second}_{inv_stf}"
     _, _, run = s4._fwi(case, tag, s4._workflow(case, tag, rows), ranks=2)
     misfit = s4._misfit_rows(case)
     assert [int(r[-1]) for r in misfit] == [1, 2], misfit
     agc = [ln.strip() for ln in run.stdout.splitlines() if "AGC half_samples" in ln]
-    stage, half = (1, 333) if first == 8 else (2, 222)     # round(2/(0+fc)/DT)
+    stage, norm, half = (1, first, 333) if first in (8, 16) else (2, second, 222)  # round(2/fc/DT)
     assert len(set(agc)) == 1 and agc[0].startswith(
-        f"Exact SH misfit: stage {stage} LNORM 8 AGC half_samples {half} "), agc
+        f"Exact SH misfit: stage {stage} LNORM {norm} AGC half_samples {half} "), agc
     fields = ("vs", "rho", "qs")
     two = {s: (root / f"model/{tag}_stage_1_it_1.{s}").read_bytes() for s in fields}
     _, _, _ = s4._fwi(case, tag + "_one", s4._workflow(case, tag + "_one", rows[:1]), ranks=2)
