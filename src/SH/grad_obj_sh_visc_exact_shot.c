@@ -239,7 +239,8 @@ reconcile_reverse_inputs:
     status = exact_sh_collective_status(denise_sh_group_comm(), "receiver/source cotangents", status);
     if (status != 0) goto cleanup;
     if (exact_sh_agc(LNORM)) {
-        if (exact_sh_agc_shot(denise_sh_group_comm(), LNORM, request->agc.half_samples,
+        if (exact_sh_agc_shot_cached(denise_sh_group_comm(), request->ishot, LNORM,
+                request->agc.half_samples,
                 request->agc.floor_rel, request->nrec_local, NT,
                 request->seismogram->sectionvz, request->observed_vz,
                 request->data_weight, bar_receiver, &local_objective) != 0) {

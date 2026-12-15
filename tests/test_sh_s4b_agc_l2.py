@@ -153,6 +153,35 @@ def test_mixed_stages(s4_case, first, second, inv_stf):
 
 
 @pytest.mark.parametrize("norm", [8, 16])
+def test_cache_bitwise(s4_k8_case, monkeypatch, norm):
+    """The diagonal is computed once per shot and stage and reused by gradient,
+    line-search trials and later iterations; outputs are bytewise those of the
+    recomputing path (DENISE_SH_AGC_CACHE=0). Two shot groups, two AGC stages
+    with different filters and windows (the stage change must recompute)."""
+    case = s4_k8_case
+    rows = [s4._row(lnorm=norm, inv_stf=3, time_filt=1, fc_high=10.0, order=4, timewin=1,
+                    gamma=2000.0, twm=0.01, twp=0.02, mute=1, offsetc=65.0),
+            s4._row(lnorm=norm, inv_stf=0, time_filt=1, fc_high=16.0, order=4)]
+    tag = f"cache{norm}c"
+    run = s4._k8_fwi(case, tag, rows, groups=2)
+    s4._ok(run)
+    got = s4.k8_outputs(case, tag)          # log/misfit is shared: read before the second run
+    agc = sorted({ln.strip() for ln in run.stdout.splitlines() if "AGC half_samples" in ln})
+    assert [ln.split()[4] for ln in agc] == ["1", "2"], agc
+    monkeypatch.setenv("DENISE_SH_AGC_CACHE", "0")
+    ref_tag = f"cache{norm}n"
+    ref_run = s4._k8_fwi(case, ref_tag, rows, groups=2)
+    s4._ok(ref_run)
+    ref = s4.k8_outputs(case, ref_tag)
+    misfit = [ln.split() for ln in got["misfit"].decode().splitlines() if ln.strip()]
+    assert [int(r[-1]) for r in misfit] == [1, 1, 2, 2], misfit
+    assert sorted(got) == sorted(ref) and len(ref) > 3, sorted(set(got) ^ set(ref))
+    assert [k for k in ref if ref[k] != got[k]] == []
+    assert s4.k8_lines(run.stdout) == s4.k8_lines(ref_run.stdout)
+    print("AGC cache", norm, [r[4] for r in misfit])
+
+
+@pytest.mark.parametrize("norm", [8, 16])
 def test_paths(s4_k8_case, probe_binary, norm):
     case = s4_k8_case
     rows = [s4._row(lnorm=norm, inv_stf=3, **oo.COMBINED)]

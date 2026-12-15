@@ -68,7 +68,8 @@ int visco_sh_exact_objective_shot(
      * with SH-S2 data weights 0.5*(w*r)^2 for sample n+1.  SH-S4: LNORM 5
      * forms the normalized cross-correlation over the same samples. */
     if (exact_sh_agc(LNORM)) {
-        if (exact_sh_agc_shot(denise_sh_group_comm(), LNORM, request->agc.half_samples,
+        if (exact_sh_agc_shot_cached(denise_sh_group_comm(), request->ishot, LNORM,
+                request->agc.half_samples,
                 request->agc.floor_rel, request->nrec_local, NT,
                 request->seismogram->sectionvz, request->observed_vz,
                 request->data_weight, NULL, &local_objective) != 0)
