@@ -30,13 +30,18 @@ An empty shot contributes zero value and zero cotangent.
   scales J by |c| for 8 and leaves it invariant for 16 (c nonzero).
   Soft tapering can be partly cancelled by the local normalization.
 * g depends only on observed data, W, the half window and the floor. The
-  program computes it once per shot and stage (checked by sizes, window,
-  floor and a fingerprint of the samples it reads, agreed on all ranks of
-  the group) and reuses it for the gradient, every line-search trial and
-  ITERMAX 0. Results are bitwise those of recomputing every call
-  (DENISE_SH_AGC_CACHE=0). Added 2026-12-15 after the B2 check run: the
-  direct window sums cost about 50 s per shot and call at 240 receivers,
-  40000 samples and half window 4000.
+  program computes it once per shot, stage and code path (checked by sizes,
+  window, floor and a fingerprint of the samples it reads, agreed on all
+  ranks of the group) and reuses it. The gradient path and the path for
+  line-search trials and ITERMAX 0 each keep their own copy, so g is
+  computed twice per shot and stage and the memory is two times
+  8 x receivers x NT bytes per shot of the process (B2: about 2.5 GB for
+  16 shots), released at program end. Results are bitwise those of
+  recomputing every call. DENISE_SH_AGC_CACHE=0 recomputes; set it on all
+  ranks or on none, since a mixed setting can hang the collective check.
+  Added 2026-12-15 after the B2 check run: the direct window sums cost
+  about 50 s per shot and call at 240 receivers, 40000 samples and half
+  window 4000.
 * NORMALIZE must be zero. INV_STF 0 uses the supplied source. With 3,
   SH-S3 still estimates the signal by weighted L2 once per stage and shot.
   Its diagnostics describe the estimator. Gradient, line-search trials
