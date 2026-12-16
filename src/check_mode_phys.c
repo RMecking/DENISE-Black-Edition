@@ -22,7 +22,7 @@ void check_mode_phys(){
         extern float RFWI_SMOOTH, RFWI_STEP;
         extern int FREE_SURF_EXACT, FREE_SURF, L, FDORDER, BOUNDARY, FW;
         extern int DATA_WEIGHT, NKK_SCOPE, FLUID_CONTACT, READMOD;
-        extern float NKK_FLOOR;
+        extern float NKK_FLOOR, AGC_HALF_WINDOW, AGC_FLOOR_REL;
 
         if (MYID==0){
 
@@ -53,6 +53,8 @@ void check_mode_phys(){
 
 		/* SH-S4 records 176-177 act only in the exact visco-SH FWI; the
 		 * value ranges are checked by the exact driver. */
+		if((AGC_HALF_WINDOW!=0.0f || AGC_FLOOR_REL!=0.0f) && !(PHYSICS==5 && MODE==1 && L>0))
+			err(" SH-S4b records 178-179 must be 0 outside the exact visco-SH FWI. ");
 		if((NKK_SCOPE!=0 || NKK_FLOOR!=0.0f) && !((PHYSICS==5)&&(MODE==1)&&(L>0)))
 			err(" SH-S4 records 176-177 (NKK_SCOPE, NKK_FLOOR) must be 0 outside the exact visco-SH FWI (PHYSICS=5, MODE=1, L>0). ");
 

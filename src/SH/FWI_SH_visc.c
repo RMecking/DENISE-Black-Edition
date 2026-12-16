@@ -180,7 +180,7 @@ extern int TESTSHOT_START, TESTSHOT_END, TESTSHOT_INCR;
 extern int SPATFILTER, TIMEWIN, INV_STF, N_ORDER, OFFSET_MUTE;
 extern int NORMALIZE, INV_VS_ITER, INV_RHO_ITER, INV_QS_ITER;
 extern int NKK_SCOPE;     /* SH-S4 records 176-177 */
-extern float NKK_FLOOR;
+extern float NKK_FLOOR, AGC_HALF_WINDOW, AGC_FLOOR_REL;
 extern float SCALERHO, SCALEQS, GAMMA_GRAV;
 extern float FC_END, PRO, C_vs, C_rho, C_vs_min, C_rho_min, C_taus_min;
 extern float EPS_SCALE, SCALEFAC, VSUPPERLIM, VSLOWERLIM;
@@ -274,6 +274,7 @@ struct matSH exact_trial_material;
 
 /* parameters for FWI-workflow */
 int stagemax=0, nstage, min_stagemax, max_stagemax;
+struct visco_sh_agc agc={0};
 int exact_ncc_stages=0;   /* SH-S4: number of stages with LNORM 5 */
 
 /*vector for abort criterion*/
@@ -496,9 +497,18 @@ for(nstage=1;nstage<=stagemax;nstage++){
     exact_sh_require_collective_success(FP_stage==NULL,
             "Exact viscoelastic SH FWI cannot reopen workflow input file.");
     read_par_inv_silent(FP_stage,nstage,stagemax);
-    /* SH-S4: LNORM 2 (L2) or 5 (normalized cross-correlation, records
-     * 176-177); docs/sh_s4_robust_misfits.md. */
-    exact_sh_require_config_int("LNORM",LNORM,2,5,nstage);
+    {
+        char reason[STRING_SIZE2];
+        snprintf(reason,sizeof(reason),
+                 "Exact viscoelastic SH FWI: LNORM=%d at stage %d; supported values: 2 or 5 "
+                 "without stage filter or explicit half-window, also 8 or 16 with "
+                 "TIME_FILT=1 or AGC_HALF_WINDOW > 0.",LNORM,nstage);
+        exact_sh_require_collective_success(LNORM!=2 && LNORM!=5 &&
+                (!exact_sh_agc(LNORM) || (TIME_FILT!=1 && AGC_HALF_WINDOW==0.0f)),reason);
+    }
+    exact_sh_require_collective_success(
+            exact_sh_agc(LNORM) && (INV_STF!=0 && INV_STF!=3),
+            "Exact viscoelastic SH FWI: AGC requires INV_STF 0 or 3.");
     exact_sh_require_collective_success(
             LNORM==5 && INV_STF==1,
             "Exact viscoelastic SH FWI: LNORM = 5 (normalized cross-correlation) does not "
@@ -541,6 +551,10 @@ for(nstage=1;nstage<=stagemax;nstage++){
     exact_sh_require_config_float("SCALEQS",SCALEQS,1.0f,nstage);
     exact_sh_require_config_float("GAMMA_GRAV",GAMMA_GRAV,0.0f,nstage);
 }
+exact_sh_require_collective_success(
+        !isfinite(AGC_HALF_WINDOW) || AGC_HALF_WINDOW<0.0f ||
+        !isfinite(AGC_FLOOR_REL) || AGC_FLOOR_REL<0.0f,
+        "Exact viscoelastic SH FWI: AGC_HALF_WINDOW and AGC_FLOOR_REL must be finite and >= 0.");
 /* SH-S4 records 176-177 (read once per run). */
 exact_sh_require_collective_success(
         NKK_SCOPE!=0 && NKK_SCOPE!=1,
@@ -1083,7 +1097,14 @@ if(INV_STF!=0 && MYID==0){
            STF_LENGTH<0.0f ? 0.5f*TIME : STF_LENGTH,visco_sh_exact_stf_nw(),
            EPS_STF,QUELLART);
 }
-if(exact_ncc_stages>0 && MYID==0){
+if(exact_sh_agc(LNORM)){
+    double seconds=AGC_HALF_WINDOW>0.0f ? AGC_HALF_WINDOW : 2.0/((double)FC_START+FC_END);
+    agc.half_samples=(int)fmin(NT-1,fmax(1.0,round(seconds/DT)));
+    agc.floor_rel=AGC_FLOOR_REL>0.0f ? AGC_FLOOR_REL : 1.0e-3;
+    if(MYID==0)
+        printf("Exact SH misfit: stage %d LNORM %d AGC half_samples %d floor %e\n",
+               nstage,LNORM,agc.half_samples,agc.floor_rel);
+}else if(exact_ncc_stages>0 && MYID==0){
     /* SH-S4: objective of the stage; only printed if a stage uses LNORM 5. */
     printf("Exact SH misfit: stage %d LNORM %d (%s) scope %s floor %e\n",nstage,LNORM,
            LNORM==5 ? "normalized cross-correlation" : "L2",
@@ -1114,6 +1135,7 @@ if(ITERMAX==0){
     exact_sh_require_collective_success(exact_status,
             "Exact SH Base material preparation failed.");
     memset(&exact_objective_request,0,sizeof(exact_objective_request));
+    exact_objective_request.agc=agc;
     exact_objective_request.wave=&waveSH;
     exact_objective_request.pml=&waveSH_PML;
     exact_objective_request.material=&matSH;
@@ -1401,6 +1423,7 @@ if(MYID==0){
 /* ---------------------------------------------------------------------------------------------------- */
 
 memset(&exact_objective_request,0,sizeof(exact_objective_request));
+exact_objective_request.agc=agc;
 exact_objective_request.wave=&waveSH;
 exact_objective_request.pml=&waveSH_PML;
 exact_objective_request.material=&matSH;

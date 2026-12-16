@@ -26,7 +26,9 @@ static int exact_multi_preflight(
             (request->nsrc < 1) || (request->ns != NT) ||
             (NX < 1) || (NY < 1) || (L < 1) ||
             ((INVMAT1 != 1) && (INVMAT1 != 3)) ||
-            (DTINV != 1) || !exact_sh_s4_config_valid() || (GRAD_FORM != 2) ||
+            (DTINV != 1) || !exact_sh_s4_config_valid() ||
+            (exact_sh_agc(LNORM) && !exact_sh_agc_valid(request->agc.half_samples,
+                    request->agc.floor_rel, NT)) || (GRAD_FORM != 2) ||
             (N_ORDER != 0) || !exact_sh_s2_config_valid() ||
             (TRKILL != 0) || (SEISMO != 1) || (EPRECOND != 0) ||
             (SWS_TAPER_CIRCULAR_PER_SHOT != 0) ||
@@ -214,12 +216,13 @@ static void exact_multi_gradient_shot(
         shot_request.grad_rho = shot_rho;
         shot_request.grad_q = shot_q;
         shot_request.data_weight = data_weight;
+        if (exact_sh_agc(LNORM)) shot_request.agc = request->agc;
         shot_request.ncc_scope = NKK_SCOPE;          /* SH-S4 */
         shot_request.ncc_floor = exact_sh_s4_floor();
         shot_status = visco_sh_exact_objective_gradient_shot(
                 &shot_request, &shot_result);
         if (shot_status == 0) {
-            if (visco_sh_exact_stf_active() && (LNORM != 5)) {
+            if (visco_sh_exact_stf_active() && (LNORM == 2)) {
                 /* SH-S3: Phi_s = D(v) + eps/2 |v|^2 from the estimator; the
                  * adjoint above used the forward of B v with the same
                  * weights.  The runtime cross-check of s = g * v (review
@@ -228,8 +231,8 @@ static void exact_multi_gradient_shot(
                 head[2] = shot_result.objective;
                 head[3] = visco_sh_exact_stf_shot_data_term();
             } else {
-                /* SH-S4: with LNORM 5 (INV_STF 0 or 3) the shot objective is
-                 * the correlation of the forward of the fixed source. */
+                /* SH-S4: with NCC or AGC (INV_STF 0 or 3) the shot objective is
+                 * the data misfit of the forward of the fixed source. */
                 head[1] = shot_result.objective;
             }
         }
@@ -341,7 +344,7 @@ int visco_sh_exact_objective_gradient(
             const float *src = all_packs + (size_t)g * nfields * owned;
             if (h[0] != 0.0) { status = (int)h[0]; goto cleanup; }
             objective += h[1];
-            if (visco_sh_exact_stf_active() && (LNORM != 5) && (MYID == 0))
+            if (visco_sh_exact_stf_active() && (LNORM == 2) && (MYID == 0))
                 printf("Exact SH STF: shot %d D_forward %e D_estimator %e rel %e\n",
                        first + g, h[2], h[3],
                        fabs(h[2] - h[3]) / (fabs(h[3]) > 0.0 ? fabs(h[3]) : 1.0));

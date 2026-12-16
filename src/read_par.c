@@ -131,7 +131,7 @@ extern int FREE_SURF_EXACT;
 extern int DATA_WEIGHT;
 extern float DATA_WEIGHT_EPS, DATA_WEIGHT_POWER, DATA_WEIGHT_REF;
 extern int NKK_SCOPE;
-extern float NKK_FLOOR;
+extern float NKK_FLOOR, AGC_HALF_WINDOW, AGC_FLOOR_REL;
 extern int FLUID_CONTACT;
 extern int RTM_WINDOW, LSRTM_CONTROL_STRIDE, RTM_QC_STRIDE;
 extern float RTM_OFFSET_MIN, RTM_OFFSET_MAX, RTM_OFFSET_TAPER;
@@ -143,7 +143,7 @@ int  c=0, lineno=0, l, nread, next;
 
    while ((c=getc(fp_in)) != EOF){
       /* PSV-P-3b: after record 170, white space after a newline is skipped;
-       * if only white space follows, the file ends and no record 171-177
+       * if only white space follows, the file ends and no record 171-179
        * starts (absent records keep their defaults).  Otherwise the first
        * visible character is pushed back (one character of ungetc is
        * guaranteed) and read by the comment check below.  The check
@@ -720,7 +720,15 @@ int  c=0, lineno=0, l, nread, next;
 	   if(fscanf(fp_in,"%s =%f",s,&NKK_FLOOR)!=2)
 	      err(" SH-S4 record 177 NKK_FLOOR is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
-	 /* PSV-P-5: optional, 0 if absent.  Records 178-183 are skipped here
+	 case 178 :
+           if(fscanf(fp_in,"%s =%f",s,&AGC_HALF_WINDOW)!=2)
+              err(" SH-S4b record 178 AGC_HALF_WINDOW is not a number. ");
+           break;
+         case 179 :
+           if(fscanf(fp_in,"%s =%f",s,&AGC_FLOOR_REL)!=2)
+              err(" SH-S4b record 179 AGC_FLOOR_REL is not a number. ");
+           break;
+	 /* PSV-P-5: optional, 0 if absent.  Records 180-183 are skipped here
 	  * (default branch), so a file that sets 184 needs lines 175-183. */
 	 case 184 :
 	   if(fscanf(fp_in,"%s =%i",s,&FLUID_CONTACT)!=2)

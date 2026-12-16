@@ -21,7 +21,230 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 #include <mpi.h>
+
+static inline int exact_sh_agc(int norm) {
+    return norm == 8 || norm == 16;
+}
+
+static inline int exact_sh_agc_valid(int half, double floor_rel, int nt) {
+    return half >= 1 && half < nt && isfinite(floor_rel) && floor_rel > 0.0;
+}
+
+/* SH-S4b. W is trace-major, bar time-major. The active set and the
+ * diagonal depend only on observed data. Include zero samples on live
+ * traces in the RMS count. Every rank participates, even without traces.
+ *
+ * Part 1, collective: the fixed diagonal g2[i*nt + n] = mean of (W b)^2 over
+ * the window + eps^2 for live traces i and samples n with W > 0; live[i] = 0
+ * for traces left out; *empty = 1 if the shot has no energy (then objective
+ * and cotangent are zero). */
+static inline int exact_sh_agc_diagonal(MPI_Comm comm, int half, double floor_rel,
+        int nr, int nt, float **obs, const double *w, double *g2, char *live,
+        int *empty) {
+    double local[2] = {0.0, 0.0}, shot[2], eps2;
+    int i, n, k;
+    *empty = 0;
+    for (i = 0; i < nr; ++i) {
+        double energy = 0.0;
+        int count = 0;
+        live[i] = 0;
+        for (n = 1; n < nt; ++n) {
+            double weight = w ? w[(size_t)i * nt + n] : 1.0;
+            if (weight > 0.0) {
+                double b = weight * obs[i+1][n+1];
+                energy += b*b;
+                ++count;
+            }
+        }
+        if (energy != 0.0) {
+            local[0] += energy;
+            local[1] += count;
+        }
+    }
+    if (MPI_Allreduce(local, shot, 2, MPI_DOUBLE, MPI_SUM, comm) != MPI_SUCCESS ||
+            !isfinite(shot[0])) return -1;
+    if (shot[1] == 0.0) {
+        *empty = 1;
+        return 0;
+    }
+    eps2 = floor_rel * floor_rel * (shot[0] / shot[1]);
+    if (!(eps2 > 0.0) || !isfinite(eps2)) return -1;
+    for (i = 0; i < nr; ++i) {
+        const double *wi = w ? w + (size_t)i * nt : NULL;
+        for (n = 1; n < nt; ++n)
+            if ((!wi || wi[n] > 0.0) && obs[i+1][n+1] != 0.0f) break;
+        if (n == nt) continue;
+        live[i] = 1;
+        for (n = 1; n < nt; ++n) {
+            double weight = wi ? wi[n] : 1.0;
+            double sum = 0.0;
+            int count = 0, last = half < nt-n ? n+half : nt-1;
+            if (weight <= 0.0) continue;
+            /* Sum locally to avoid subtracting two large prefix sums
+             * in quiet windows following strong arrivals. */
+            for (k = n > half ? n-half : 1; k <= last; ++k) {
+                double wk = wi ? wi[k] : 1.0;
+                if (wk > 0.0) {
+                    double b = wk * obs[i+1][k+1];
+                    sum += b*b;
+                    ++count;
+                }
+            }
+            g2[(size_t)i * nt + n] = sum / count + eps2;
+        }
+    }
+    return 0;
+}
+
+/* Part 2, local: J = 1/2 sum (W(s-d))^2 / g^p and the cotangent W(W(s-d))/g^p
+ * for a fixed diagonal, p = 1 for LNORM 8 and 2 for LNORM 16. */
+static inline void exact_sh_agc_residual(int norm, int nr, int nt, float **syn,
+        float **obs, const double *w, const double *g2, const char *live,
+        int empty, double *bar, double *objective) {
+    int i, n;
+    *objective = 0.0;
+    if (bar)
+        for (i = 0; i < nr; ++i)
+            for (n = 0; n < nt; ++n) bar[(size_t)n * nr + i] = 0.0;
+    if (empty) return;
+    for (i = 0; i < nr; ++i) {
+        const double *wi = w ? w + (size_t)i * nt : NULL;
+        if (!live[i]) continue;
+        for (n = 1; n < nt; ++n) {
+            double weight = wi ? wi[n] : 1.0;
+            double g = g2[(size_t)i * nt + n], residual, dual;
+            if (weight <= 0.0) continue;
+            residual = weight * ((double)syn[i+1][n+1] - obs[i+1][n+1]);
+            dual = residual / (norm == 8 ? sqrt(g) : g);
+            *objective += 0.5 * residual * dual;
+            if (bar) bar[(size_t)n * nr + i] = weight * dual;
+        }
+    }
+}
+
+/* Both parts in one call, without reuse (unit reference). */
+static inline int exact_sh_agc_shot(MPI_Comm comm, int norm, int half,
+        double floor_rel, int nr, int nt, float **syn, float **obs,
+        const double *w, double *bar, double *objective) {
+    size_t cells = (size_t)(nr > 0 ? nr : 1) * (size_t)nt;
+    double *g2 = (double *)malloc(cells * sizeof(*g2));
+    char *live = (char *)malloc((size_t)(nr > 0 ? nr : 1));
+    int empty, status = (g2 && live) ? 0 : -1, ok;
+    *objective = 0.0;
+    /* Allocation is local; agree before the collective part. */
+    ok = status == 0;
+    if (MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, comm) != MPI_SUCCESS || !ok)
+        status = -1;
+    if (status == 0)
+        status = exact_sh_agc_diagonal(comm, half, floor_rel, nr, nt, obs, w, g2, live, &empty);
+    if (status == 0)
+        exact_sh_agc_residual(norm, nr, nt, syn, obs, w, g2, live, empty, bar, objective);
+    free(g2);
+    free(live);
+    return status;
+}
+
+/* Exact 64-bit fingerprint input of the diagonal: sizes, window, floor and
+ * the bits of the observed samples and weights it reads. */
+static inline unsigned long long exact_sh_agc_fingerprint(int half, double floor_rel,
+        int nr, int nt, float **obs, const double *w) {
+    unsigned long long h = 0x6a09e667f3bcc908ULL, x;
+    int i, n;
+#define EXACT_SH_AGC_MIX(v) (x = (v), h = (h ^ x) * 0x9e3779b97f4a7c15ULL, h ^= h >> 29)
+    EXACT_SH_AGC_MIX((unsigned long long)(unsigned)half);
+    EXACT_SH_AGC_MIX((unsigned long long)(unsigned)nr);
+    EXACT_SH_AGC_MIX((unsigned long long)(unsigned)nt);
+    memcpy(&x, &floor_rel, sizeof(x));
+    EXACT_SH_AGC_MIX(x);
+    for (i = 0; i < nr; ++i)
+        for (n = 1; n < nt; ++n) {
+            unsigned int b;
+            memcpy(&b, &obs[i+1][n+1], sizeof(b));
+            EXACT_SH_AGC_MIX((unsigned long long)b);
+            if (w) {
+                memcpy(&x, &w[(size_t)i * nt + n], sizeof(x));
+                EXACT_SH_AGC_MIX(x);
+            }
+        }
+#undef EXACT_SH_AGC_MIX
+    return h;
+}
+
+/* Production path: the diagonal depends only on observed data, window and
+ * floor, so it is computed once per shot slot and stage and reused by the
+ * gradient, every line-search trial and ITERMAX 0.  Reuse needs equal sizes,
+ * window, floor and fingerprint on every rank of the group (agreed
+ * collectively); anything else recomputes.  Results are bitwise those of
+ * exact_sh_agc_shot.  DENISE_SH_AGC_CACHE=0 disables reuse (check). */
+struct exact_sh_agc_cache_entry {
+    int slot, nr, nt, half, empty, valid;
+    double floor_rel;
+    unsigned long long fingerprint;
+    size_t cells;
+    double *g2;
+    char *live;
+};
+
+static inline int exact_sh_agc_shot_cached(MPI_Comm comm, int slot, int norm, int half,
+        double floor_rel, int nr, int nt, float **syn, float **obs,
+        const double *w, double *bar, double *objective) {
+    static struct exact_sh_agc_cache_entry *cache = NULL;
+    static int ncache = 0;
+    struct exact_sh_agc_cache_entry *e = NULL;
+    const char *env = getenv("DENISE_SH_AGC_CACHE");
+    unsigned long long fp;
+    size_t cells = (size_t)(nr > 0 ? nr : 1) * (size_t)nt;
+    int k, hit = 0, ok, status = 0;
+    *objective = 0.0;
+    if (env && env[0] == '0' && env[1] == '\0')
+        return exact_sh_agc_shot(comm, norm, half, floor_rel, nr, nt, syn, obs, w, bar, objective);
+    fp = exact_sh_agc_fingerprint(half, floor_rel, nr, nt, obs, w);
+    for (k = 0; k < ncache; ++k)
+        if (cache[k].slot == slot) e = &cache[k];
+    hit = e && e->valid && e->nr == nr && e->nt == nt && e->half == half &&
+          e->floor_rel == floor_rel && e->fingerprint == fp;
+    if (MPI_Allreduce(MPI_IN_PLACE, &hit, 1, MPI_INT, MPI_MIN, comm) != MPI_SUCCESS)
+        return -1;
+    if (!hit) {
+        if (!e) {
+            struct exact_sh_agc_cache_entry *grown = (struct exact_sh_agc_cache_entry *)
+                    realloc(cache, (size_t)(ncache + 1) * sizeof(*cache));
+            if (grown) {
+                cache = grown;
+                e = &cache[ncache++];
+                memset(e, 0, sizeof(*e));
+                e->slot = slot;
+            }
+        }
+        if (e) {
+            e->valid = 0;
+            if (e->cells < cells) {
+                double *g2 = (double *)realloc(e->g2, cells * sizeof(*g2));
+                char *live = g2 ? (char *)realloc(e->live, (size_t)(nr > 0 ? nr : 1)) : NULL;
+                if (g2) e->g2 = g2;
+                if (live) e->live = live;
+                if (g2 && live) e->cells = cells;
+            }
+        }
+        ok = e && e->cells >= cells;
+        if (MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, comm) != MPI_SUCCESS || !ok)
+            return -1;
+        status = exact_sh_agc_diagonal(comm, half, floor_rel, nr, nt, obs, w, e->g2,
+                                       e->live, &e->empty);
+        if (status != 0) return status;
+        e->nr = nr;
+        e->nt = nt;
+        e->half = half;
+        e->floor_rel = floor_rel;
+        e->fingerprint = fp;
+        e->valid = 1;
+    }
+    exact_sh_agc_residual(norm, nr, nt, syn, obs, w, e->g2, e->live, e->empty, bar, objective);
+    return 0;
+}
 
 #define EXACT_SH_NCC_DEFAULT_FLOOR 1.0e-3
 
@@ -38,6 +261,8 @@ static inline int exact_sh_s4_config_valid(void) {
     extern float NKK_FLOOR;
     if ((NKK_SCOPE != 0) && (NKK_SCOPE != 1)) return 0;
     if (!isfinite(NKK_FLOOR) || (NKK_FLOOR < 0.0f)) return 0;
+    if (exact_sh_agc(LNORM))
+        return (INV_STF == 0 || INV_STF == 3) && NORMALIZE == 0;
     if ((LNORM != 2) && (LNORM != 5)) return 0;
     if ((LNORM == 5) && ((INV_STF == 1) || (NORMALIZE != 0))) return 0;
     return 1;

@@ -25,7 +25,9 @@ static int exact_objective_multi_preflight(
             (request->nsrc < 1) || (request->ns != NT) ||
             (NX < 1) || (NY < 1) || (L < 1) ||
             ((INVMAT1 != 1) && (INVMAT1 != 3)) ||
-            (DTINV != 1) || !exact_sh_s4_config_valid() || (GRAD_FORM != 2) ||
+            (DTINV != 1) || !exact_sh_s4_config_valid() ||
+            (exact_sh_agc(LNORM) && !exact_sh_agc_valid(request->agc.half_samples,
+                    request->agc.floor_rel, NT)) || (GRAD_FORM != 2) ||
             (N_ORDER != 0) || !exact_sh_s2_config_valid() ||
             (TRKILL != 0) || (SEISMO != 1) || (EPRECOND != 0) ||
             (SWS_TAPER_CIRCULAR_PER_SHOT != 0) ||
@@ -201,13 +203,14 @@ static void exact_objective_multi_shot(
         shot_request.observed_vz =
             request->legacy_fwi_seismogram->sectionvzdata;
         shot_request.data_weight = data_weight;
+        if (exact_sh_agc(LNORM)) shot_request.agc = request->agc;
         shot_request.ncc_scope = NKK_SCOPE;          /* SH-S4 */
         shot_request.ncc_floor = exact_sh_s4_floor();
-        if (visco_sh_exact_stf_active() && (LNORM != 5)) {
+        if (visco_sh_exact_stf_active() && (LNORM == 2)) {
             head[1] = stf_phi;
         } else {
-            /* SH-S4: with LNORM 5 the fixed signal B v of INV_STF 3 drives
-             * the forward and the shot objective is the correlation. */
+            /* SH-S4: with NCC or AGC the fixed signal B v of INV_STF 3 drives
+             * the forward and the shot objective is the data misfit. */
             shot_status = visco_sh_exact_objective_shot(
                     &shot_request, &shot_result);
             if (shot_status == 0) head[1] = shot_result.objective;
