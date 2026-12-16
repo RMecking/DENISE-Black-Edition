@@ -161,6 +161,7 @@ Zeitangaben sind Schätzungen aus dem bisherigen Tempo, keine Zusagen.
 | FWI-OBJECTIVE-ONLY-01 | **Integriert 12.12. (PR #167, `a32913c`):** Mit `ITERMAX` = 0 rechnet die exakte visko-SH-FWI die Zielfunktion des eingelesenen Modells aus und endet: kein Gradient, keine Liniensuche, keine Modelländerung. Jede Stufe der Workflow-Datei wird am selben Modell ausgewertet, zum Beispiel 20 Hz und 30 Hz in einem Lauf, mit Filter, Zeitfenster, Offset-Mute, Quellsignalschätzung und Zielfunktion der FWI. Ausgabe `<MISFIT_LOG_FILE>.objective` mit einer Zeile je Schuss und der Summe je Stufe, 17 Stellen. Kein neuer Eingabesatz; läuft auf der CPU mit einem oder mehreren Prozessen und Schussgruppen und auf einer CUDA-Grafikkarte in den Grenzen von SH-CUDA-01. Zweck: Kontrollschüsse und gespeicherte Modelle bewerten; bisher brauchte das einen FWI-Lauf mit einer Iteration, und bei einer gescheiterten Liniensuche ging der Wert verloren. `ITERMAX` ≥ 1 ist unverändert; ein Tippfehler `ITERMAX` = 0 wertet aus, statt zu invertieren, die Logzeile nennt den Modus. Vertrag: `docs/sh_objective_only_01_contract.md`. | Summe und Schusswerte bitgleich zur ersten Zielfunktion der FWI (L2, Kreuzkorrelation, Filter, Fenster und Mute, `INV_STF` 1 und 3, FD8 mit freier Oberfläche); Grenze: Schusswerte mit `INV_STF` 1 oder 3 und `LNORM` 2 sind nur über die Summe geprüft. Decks mit `ITERMAX` ≥ 1: 3 × 82 Dateien bytegleich zum Ausgangsstand. CUDA gegen CPU innerhalb 10⁻³ wie bei SH-CUDA-01. Kein Operator geändert, deshalb entfallen Skalarprodukt- und Gradiententest. Eine unabhängige Durchsicht mit Nachprüfung. **B2 (12.12., GPU auf Rechner 4, 18 Läufe in 211 s, Kriterien vorab festgelegt):** 22 von 22 früheren Kontrollwerten getroffen, größte Abweichung 3,4·10⁻⁷ (Grenze 10⁻⁴; die alten Werte sind nur auf 7 Stellen gespeichert); alle fehlenden 30-Hz-Werte liegen vor, auch die zwei, die bei V4 mit der Liniensuche verloren gingen. Ein Lauf liefert beide Frequenzen in 11,7 s statt 68 bis 88 s je Frequenz. Summe der drei Kontrollschüsse bei 30 Hz: Start 66,45; V3D 0,848; V4 0,774; V5 0,905. V4 senkt sie gegenüber V3D also um 8,7 %, bei 20 Hz liegt V4 um 4,2 % höher; am Modell hatte V4 keinen Gewinn gebracht. V5 (29 Schüsse) liegt bei 20 Hz gleichauf mit V3D (+0,1 %) und bei 30 Hz um 6,8 % höher. Grenzen: drei Kontrollschüsse, ein synthetischer Fall, Datenmisfit und kein Modellfehler. |
 | SH-S4b | **Integriert 16.12. (PR #170, `47439dd`), begrenzter Anspruch:** Zwei AGC-gewichtete L2-Zielfunktionen auf dem exakten visko-SH-Weg, auf der CPU und auf einer CUDA-Grafikkarte: `LNORM` 8 (Gewicht 1/g) und `LNORM` 16 (Gewicht 1/g²). g ist die gleitende AGC-Hüllkurve der beobachteten Daten nach Filter und Fenster, je Schuss und Stufe fest; Fensterlänge und Boden über die Records 178 und 179. `LNORM` 8 übernimmt die Gewichtungspotenz des früheren AGC-Blocks, nicht dessen bitgleiches Verhalten. Die Ausbreitung und die CUDA-Kerne sind unverändert; `LNORM` 2 und 5 erreichen den neuen Code nicht. Vertrag: `docs/sh_s4b_agc_l2.md`. **Grenzen:** Die Qs-Gradientenprüfung wird nur bei Schrittweite 0,8 bewertet (Entscheidung der Ownerin nach Sicht der ersten Ergebnisse; kleinere Schritte werden protokolliert, die ursprünglichen Fehlschläge bleiben als Nachweis stehen); keine allgemeine Genauigkeitsaussage für Qs. Die Gewichte werden je Rechenweg (Zielfunktion und Gradient) einmal je Schuss und Stufe gespeichert, zusammen etwa 2,5 GB bei 16 Schüssen auf B2; ein Zeitgewinn ist nicht als Zahl belegt. Der Schalter `DENISE_SH_AGC_CACHE` muss auf allen MPI-Prozessen gleich gesetzt sein. Geprüft mit einer Karte und einem Prozess. | Gradient gegen zentrale Differenzen (mit Gegenprobe: ein um 5 % falsch skalierter Gradient fällt durch), Regression gegen den Ausgangsstand, Mischstufen mit `LNORM` 2, 5, 8 und 16, CUDA gegen CPU in vier Fällen bitgleich; kein Operator geändert, deshalb kein neuer Skalarprodukttest. Unabhängige Durchsicht mit vier schmalen Nachprüfungen; externe Durchsicht der Sperrvorlage. Lokale CI-Auswahl auf dem Stand vor dem letzten Doku-Commit, gezielte Nachtests danach, Hosted CI bestanden. **B2 (V7, 15.12., GPU auf Rechner 4, Kriterien wie V6): begrenzter Anspruch,** Zahlen bei B2. |
 | S-5 | Erste Felddaten-SH-FWI | B5 |
+| S-6 | **Geplant (E-31):** Startmodell aus Ersteinsätzen. Ein Vorverarbeitungsschritt korrigiert ein Startmodell mit den Laufzeiten der gepickten Ersteinsätze, bevor die FWI beginnt; Ergebnis ist ein Modell im Format des Programms und ein Bericht über die Laufzeitreste vor und nach der Korrektur. Anlass: Der erste Feldlauf scheiterte an einem zu langsamen Startmodell (Laufzeitfehler bis zur halben Periode der Startfrequenz). **Stand:** nur ein erkundendes Skript außerhalb des Repositorys (linearisierte Korrektur, kürzeste Wege auf dem Gitter, Glättung und Dämpfung, zwei Durchgänge, etwa eine Minute). An einem Feldprofil sank damit der Fehler der Ersteinsätze in der vollen Wellenrechnung von 13,0 auf 5,7 ms (quadratisches Mittel, 44 Schüsse; EXPLORATORY). **Offen für ein Paket:** ein eigener Laufzeitlöser statt des Graph-Verfahrens; ein Kriterium, ob der Pick dieselbe Phase trifft wie der gerechnete Einsatz; Behandlung der Topographie; eine Angabe zur Unsicherheit und zur Eindringtiefe der Strahlen; die Regel, wann die FWI nach der Korrektur beginnen darf (Laufzeitrest gegen die Periode der Startfrequenz). Ergänzt das getrennte Projekt zur Geschwindigkeitsanalyse aus Reflexionen für den flachen, von Ersteinsätzen erfassten Bereich; die beiden werden nicht gekoppelt. | Vorgesehen: synthetischer Fall mit bekanntem Modell (Laufzeiten aus der Wellenrechnung des Programms, nicht aus dem Tomographie-Löser selbst), danach B5 |
 
 ### Strang PSV — exakte visko-FWI als Köhn-Workflow
 
@@ -337,6 +338,30 @@ variable Projektion ist als gezieltes Folgepaket vorgesehen. Grund der
 Gradient der reduzierten Zielfunktion wäre dann nicht konsistent, und jede
 Probe der Liniensuche bräuchte eine neue Bildschätzung.
 
+### Arbeitsumgebung — Vorarbeiten und Qualitätskontrolle (geplant, E-31)
+
+Ziel ist, dass die Anwenderin die Schritte vor und nach einer Inversion
+selbst ausführen und prüfen kann, ohne Hilfsskripte von Hand anzupassen. Die
+Umgebung wächst schrittweise; kein Baustein ist beauftragt. Sie ist kein
+vierter Implementierungsstrang: Ein Baustein wird jeweils dem Strang
+zugeordnet, der ihn braucht, und zählt dort zur Obergrenze gleichzeitiger
+Arbeiten.
+
+| Baustein | Zweck | Stand |
+|---|---|---|
+| Daten sichten | Schüsse, Spektren und nutzbares Frequenzband ansehen; Geometrie und Topographie prüfen | einzelne Auswerteskripte, privat |
+| Ersteinsätze picken und prüfen | Picks setzen, korrigieren und gegen gerechnete Einsätze vergleichen | in SeisSorc vorhanden; Übernahme möglich |
+| Spuren ausschließen | Dateien für tote, verpolte oder übersteuerte Spuren erstellen und prüfen | in SeisSorc vorhanden; Übernahme möglich. Welche Programmwege die Ausschlussdatei heute auswerten, ist vor einem Paket zu prüfen |
+| Startmodell bauen | Laufzeit-Tomographie der Ersteinsätze (S-6) | erkundendes Skript |
+| Prüfrechnung vor der Inversion | Vorzeichen, Zeitbezug, Quellsignal und Laufzeitreste am Startmodell, mit `ITERMAX` = 0 | Programmteil vorhanden (FWI-OBJECTIVE-ONLY-01); Auswertung als Skript, privat |
+| Kontrolle während der Inversion | Kontrollschüsse je Stufe: Laufzeitversatz und Korrelation je Offsetklasse, frühe und späte Fenster getrennt | als Skript, privat |
+| Decks erstellen | Eingabedateien ohne Handarbeit an Record-Nummern | geparkt (Eingabedatei mit Schlüsselwörtern); wird mit der Arbeitsumgebung wieder aufgegriffen |
+
+Für jeden Baustein, der ins Repository kommt, gilt: nur synthetische
+Beispiele im Repository, Felddaten bleiben privat. Bausteine ohne Einfluss
+auf Operatoren brauchen weder Skalarprodukt- noch Gradiententest, wohl aber
+einen Beispielfall und eine Regression.
+
 ### Integrationsstände
 
 | Stand | Inhalt | Schätzung |
@@ -434,6 +459,11 @@ Voraussetzungen neuer Aussagen offen lassen:
   [Posterior-Sampling, KAUST 2025](https://arxiv.org/html/2512.12797v1)).
   Interessant für Unsicherheitsangaben, setzt aber eine schnelle, robuste FWI
   voraus und ist deshalb geparkt.
+- **Zusammenführung mit SeisSorc (E-31).** FWI, RTM und LSRTM sollen später
+  aus dem Schwesterprojekt SeisSorc heraus bedienbar werden, das die
+  Datenvorbereitung schon enthält. Vorerst bleiben die Projekte getrennt und
+  tauschen nur Dateien in festen Formaten aus; einzelne Bausteine (Picken,
+  Ausschlusslisten) können übernommen werden. Ein Zeitplan besteht nicht.
 
 ## 9. Owner-Entscheidungen
 
@@ -471,6 +501,7 @@ Entschieden von der Ownerin am 2026-11-21.
 | E-28 | P-4 integrieren, obwohl ein Kriterium des Dispersions-Referenzfalls und das Leiterkriterium K1 verfehlt sind? (6./7.12.) | Ja, mit begrenztem Anspruch: FD8 ist wählbar und in sich geprüft; die verfehlten Kriterien bleiben verfehlt. Der Referenzfall bleibt unverändert (kein geänderter Prüfwert, kein neuer Lauf) und liegt in der erweiterten Testauswahl. Kriterium (ii) des Referenzfalls war vor dem Lauf ersetzt worden: FD8 bei 4 Punkten pro Wellenlänge höchstens 0,1 %, FD4 mindestens das Zehnfache. Die freie Oberfläche rechnet mit voller Ordnung 8. |
 | E-29 | Wie weiter mit der RFWI nach den Untersuchungen zu R-3? (7.12.) | Die RFWI wird geparkt. A-3 Stufe 1 bleibt mit begrenztem Anspruch integriert; R3-b bleibt verfehlt, R-3 und seine Kriterien bleiben unverändert. Kein Paket für L-BFGS, eine geänderte Liniensuche, einen Gauß-Newton-Schritt bei festem Bild oder ein gekoppeltes Verfahren; Stufe 2 (CUDA, B4) bleibt angehalten. Der Abbildungsstrang arbeitet an RTM und LSRTM weiter (Datenprüfung, Reflexionsfenster, Offset-Teilbilder auf B4, später ein Hintergrund aus der FWI). Eine Wiederaufnahme der RFWI braucht einen neuen, vorab festgelegten Zwischenfall und eine eigene Owner-Entscheidung; Ansätze dafür (andere Bildparametrisierung, andere Datenauswahl, unabhängiger Hintergrund) werden gesammelt, nicht beauftragt. |
 | E-30 | P-5 integrieren, obwohl ein Kriterium des Scholte-Referenzfalls und das Leiterkriterium K1 verfehlt sind? (7./8.12.) | Ja, mit begrenztem Anspruch: Der ebene Meeresboden ist wählbar, richtig gekoppelt und exakt adjungiert; die verfehlten Kriterien bleiben verfehlt. Referenz, Orakel und Schwellen bleiben unverändert. Gebaut ist die einfachere Fassung mit Schubmodul null statt des A2-Abschlusses; eine genauere Randbehandlung bleibt der bekannte Weg, falls die erste Ordnung an der Gleitfuge stört. Für die Leiter B3 gilt die zweite Fassung mit Daten des Legacy-Programms auf dem Rechengitter und dem Maß Vs gesamt. |
+| E-31 | Wie entstehen Startmodelle für Felddaten, und wie werden Vorarbeiten und Qualitätskontrolle bedient? (16.12.) | Eine Laufzeit-Tomographie der Ersteinsätze wird als Vorverarbeitungsschritt vor der FWI vorgesehen (Paket S-6). Schrittweise entsteht eine Arbeitsumgebung, in der die Anwenderin Vorarbeiten und Qualitätskontrollen selbst ausführt: Ersteinsätze picken und prüfen, Spuren ausschließen, Startmodell bauen, Kontrollschüsse ansehen (Abschnitt „Arbeitsumgebung“). Bausteine, die es im Schwesterprojekt SeisSorc schon gibt, können von dort übernommen werden. FWI und RTM sollen später in SeisSorc integriert werden; vorerst bleiben beide Projekte getrennt. Kein Paket ist damit beauftragt; die Reihenfolge legt die Ownerin fest. |
 
 ## 10. Externes Audit vom 21.11.2026
 
