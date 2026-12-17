@@ -126,6 +126,11 @@ def test_pro_zero_or_negative_switches_the_rule_off(harness):
 def test_zero_old_objective_is_no_end(harness):
     stop, decrease = check(harness, 0.5, 0, [0.0, 1.0, 0.0])
     assert stop == 0 and math.isnan(decrease)
+    # J(1) = 0 with J(3) > 0: (0 - 1) / 0 would be -inf <= PRO and end the
+    # stage if the J(k-2) != 0 guard were missing (review H2)
+    stop, decrease = check(harness, 0.5, 0, [0.0, 1.0, 1.0])
+    assert stop == 0 and math.isnan(decrease)
+    assert stage(harness, 0.5, 0, [0.0, 1.0, 1.0]) == 0
 
 
 def test_non_finite_values_are_no_end(harness):

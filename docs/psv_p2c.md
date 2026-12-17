@@ -159,7 +159,10 @@ Owner decisions of 2026-12-16 (task packet points 1–3, E1–E4).
 - **Which J (E1).** J(k) is the objective over all shots of the model with
   which iteration k starts, the same number as column 5 of `misfit.log` and
   `base_objective` of the lifecycle report, as in the exact SH path. It does
-  not depend on `TESTSHOT_*`. The rule therefore sees the step of iteration
+  not depend on `TESTSHOT_*`, except in the single-shot, unfiltered,
+  base-compatible case (one shot, `TIME_FILT` off, no data selection,
+  `INV_STF` = 0), where the historical `TESTSHOT` selection still applies
+  (`src/PSV/grad_obj_psv.c`). The rule therefore sees the step of iteration
   k one iteration later; a stage ends at most one iteration later than with
   the accepted trial objective.
 - **Signed decrease (E2).** Any increase of J over two iterations ends the
@@ -188,7 +191,11 @@ Owner decisions of 2026-12-16 (task packet points 1–3, E1–E4).
 
 - **PSV-PRO-01 (E4).** The stage-end line and the end-of-run summary below
   are also printed when `PRO` > 0 in the stage (summary: in some stage),
-  with P-2c off. `MAX_ITERATIONS` is then named as well. With `PRO` > 0
+  with P-2c off, for every stage that ends regularly. `MAX_ITERATIONS` is
+  then named as well. With P-2c off a failed line search still ends the
+  whole run with the P-2b error, as before, and no `LINESEARCH_FAILED`
+  stage line is printed (only record 137 = 1 turns it into a stage end).
+  With `PRO` > 0
   the path also prints, per accepted iteration, `Exact PSV PRO rule: stage
   s iteration k J J(k) relative_decrease d PRO p MIN_ITER m stop 0|1`
   (`relative_decrease none` while the rule cannot be evaluated), and the

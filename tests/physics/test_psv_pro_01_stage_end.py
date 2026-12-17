@@ -179,6 +179,26 @@ def test_next_stage_starts_with_empty_memory(experiment, rule_on, threshold):
     assert lbfgs == lbfgs_ref and lbfgs
 
 
+def test_rule_at_itermax_names_converged(experiment, rule_off, threshold):
+    """Owner decision 2026-12-17 (review H1): if the rule acts exactly in
+    iteration ITERMAX, the state is CONVERGED, not MAX_ITERATIONS.  One stage
+    with ITERMAX = 4, the iteration the rule predicts; up to there the run is
+    bitwise the rule-off run."""
+    e = experiment; config = e["config"]
+    off, _ = rule_off
+    case, run, stdout, _ = run_case(e, "pro_at_itermax", records=BOUNDED_LBFGS,
+                                    parameters=dict(PARAMETERS, ITERMAX=4),
+                                    stages=TWO_STAGES[:1], workflow=flow(threshold))
+    assert run.returncode == 0, result_summary(run)
+    assert STAGE_END.findall(stdout) == [("1", "4", "CONVERGED", "none")]
+    assert SUMMARY.findall(stdout) == [("1", "CONVERGED", "none")]
+    assert "MAX_ITERATIONS" not in stdout
+    assert [stop for st, *_, stop in PRO_LINE.findall(stdout)] == ["0", "0", "0", "1"]
+    assert stage_objectives(case, 1) == stage_objectives(off, 1)[:4]
+    assert_models_equal(case, 1, off, 1, range(1, 5), config)
+    assert lifecycle(case)["pro_rule"]["converged"] is True
+
+
 # --------------------------------------------- the rule does not act or is off
 
 def test_min_iter_at_itermax_runs_every_iteration(experiment, rule_off, threshold):
