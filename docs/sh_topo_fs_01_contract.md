@@ -191,6 +191,25 @@ do not change any limit.
 5. **Instability probe.** The base probe in `sh_visc.c` reads `vz` at the
    grid centre. With topography that node may be an air node that the
    velocity map zeroes, so the probe does not fire there. Check 5 rests on its own test.
+6. **Stability test setup (check 5, Owner decision 2026-12-17).** Test I
+   carries the `extended` marker and did not run before the lock of
+   2026-12-16; the stage 3 report stated otherwise. Run after the merge, it
+   failed its own bound `last block <= 1e-3 x first block` in three of six
+   cases (s45 FD4 3.0e-3, s45 FD8, hillstep FD8); the no-growth assertion
+   held in every case and no run grew. Diagnosis: at 30 Hz on the 1 m grid
+   the s45 staircase, a regular sequence of 2 x 2 steps, keeps a single slow
+   mode near 40.8 Hz along the slope (about 7 points per wavelength, decay
+   about 0.83 per block), a staircase effect far below the claim of at least
+   30 points per wavelength. The same case decays to 5.4e-9 at 10 Hz, a flat
+   mask to 4.7e-9 at 30 Hz. The hillstep mask with `ny = 120` breaks rule 2
+   for h = 4 (air run 5 < 7 at row 65); with `ny = 90` it holds for h = 2 and
+   h = 4. The test setup was therefore changed after it had failed; the
+   change was decided by the Owner from the diagnosis, not tuned to pass.
+   The slopes s45 and s30 are now excited at 10 Hz (CPML frequency 10 Hz)
+   and hillstep uses `ny = 90` at 30 Hz. The bound
+   1e-3, the no-growth assertion and the 200000 steps are unchanged; no
+   production code changes. The 40.8 Hz mode is a known limit of the
+   staircase at coarse sampling.
 
 ## 7. Not included
 
