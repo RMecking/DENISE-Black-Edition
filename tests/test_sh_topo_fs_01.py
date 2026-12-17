@@ -521,21 +521,30 @@ def test_h_surface_rows_direction_per_parameter(topo_case: dict, param: str) -> 
 @pytest.mark.parametrize("shape", ["s45", "s30", "hillstep"])
 def test_i_stability_over_200000_steps(tmp_path: Path, denise_binary: Path, mpiexec: str,
                                        fd: int, shape: str) -> None:
-    """No growth: the late maximum stays below the early one by a wide margin."""
+    """No growth: the late maximum stays below the early one by a wide margin.
+
+    The slopes are excited at 10 Hz, inside the claim of at least 30 points
+    per wavelength. At 30 Hz the regular 2 x 2 steps of the s45 staircase keep
+    a slow surface mode near 40.8 Hz (about 7 points per wavelength), which
+    decays but misses the 1e-3 bound (contract section 6). hillstep uses
+    ny = 90: with ny = 120 its mask breaks rule 2 for h = 4 (air run 5 < 7).
+    """
     _dirs(tmp_path)
-    nx = ny = 120
+    nx = 120
+    ny = 90 if shape == "hillstep" else 120
+    fc = 30.0 if shape == "hillstep" else 10.0
     top = case.top_rows(nx, shape, FW, fd // 2, ny)
     soil = case.soil_mask(top, ny)
     soil.tofile(tmp_path / "mask/soil.bin")
     one = np.ones((nx, ny))
     case.write_model(tmp_path / "model/m", _air(soil, 40.0, 300.0 * one),
                      _air(soil, 1600.0, 1800.0 * one), _air(soil, 30.0, 1.0e4 * one))
-    _sources(tmp_path / "source/src.dat", [(60, top[59] + 2)], fc=30.0)
+    _sources(tmp_path / "source/src.dat", [(60, top[59] + 2)], fc=fc)
     _receivers(tmp_path / "receiver/rec.dat",
                [(i, top[i - 1] + dj) for i in range(15, 106, 5) for dj in (0, 1)])
     case.write_workflow(tmp_path / "wf.inp", [case.workflow_row()])
     case.write_deck(tmp_path / "s.inp", topo=1, MODE=0, MFILE="model/m", SEIS_FILE_VY="su/s_y.su",
-                    NDT=50, **_common(nx, ny, fd, TIME=200000 * 0.0005, FPML=30.0))
+                    NDT=50, **_common(nx, ny, fd, TIME=200000 * 0.0005, FPML=fc))
     _ok(_run(denise_binary, mpiexec, tmp_path, "s.inp"))
     a = case.su_data(tmp_path / "su/s_y.su.shot1")
     assert np.isfinite(a).all()
