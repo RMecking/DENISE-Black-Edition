@@ -76,3 +76,24 @@ int visco_psv_exact_stage_is_failure(int state){
     return state==VISCO_PSV_EXACT_STAGE_LINESEARCH_FAILED ||
            state==VISCO_PSV_EXACT_STAGE_NUMERICAL_ERROR;
 }
+
+/* PSV-PRO-01 (docs/psv_p2c.md 3a). */
+int visco_psv_exact_pro_stagnated(const struct fwi_misfit_history *history,
+                                  int iteration,int min_iter,float pro,
+                                  double *relative_decrease){
+    int current,previous;
+    double old,now,decrease;
+    if(relative_decrease) *relative_decrease=NAN;
+    if(!history || !(pro>0.0f)) return 0;          /* rule off */
+    if(iteration<=min_iter || iteration<3) return 0;
+    current=iteration%FWI_MISFIT_SLOTS;
+    previous=(iteration-2)%FWI_MISFIT_SLOTS;
+    if(history->iteration[current]!=iteration ||
+       history->iteration[previous]!=iteration-2) return 0;
+    old=history->value[previous];
+    now=history->value[current];
+    if(!isfinite(old) || old==0.0 || !isfinite(now)) return 0;
+    decrease=(old-now)/fabs(old);
+    if(relative_decrease) *relative_decrease=decrease;
+    return decrease<=(double)pro;
+}
