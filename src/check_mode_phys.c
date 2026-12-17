@@ -23,8 +23,20 @@ void check_mode_phys(){
         extern int FREE_SURF_EXACT, FREE_SURF, L, FDORDER, BOUNDARY, FW;
         extern int DATA_WEIGHT, NKK_SCOPE, FLUID_CONTACT, READMOD;
         extern float NKK_FLOOR, AGC_HALF_WINDOW, AGC_FLOOR_REL;
+        extern int SH_TOPO_FS, NPROCX, NPROCY;
+        extern char SH_TOPO_FS_FILE[STRING_SIZE2];
 
         if (MYID==0){
+
+		/* SH-TOPO-FS-01 records 200-201 (docs/sh_topo_fs_01_contract.md);
+		 * the mask itself is checked before the first time step. */
+		if(SH_TOPO_FS!=0 && SH_TOPO_FS!=1)
+			err(" SH-TOPO-FS-01 record 200 (SH_TOPO_FS) must be 0 or 1. ");
+		if(SH_TOPO_FS==1 && !((PHYSICS==5)&&(MODE==0||MODE==1)&&(L>=1)&&(FREE_SURF==0)&&
+		   (FDORDER==4||FDORDER==8)&&(BOUNDARY==0)&&(FW>0)&&(NPROCX==1)&&(NPROCY==1)))
+			err(" SH-TOPO-FS-01 record 200 SH_TOPO_FS=1 requires PHYSICS=5, MODE=0 or 1, L>=1, FREE_SURF=0, FDORDER=4 or 8, BOUNDARY=0, CPML (FW>0) and NPROCX=NPROCY=1. ");
+		if(SH_TOPO_FS==1 && SH_TOPO_FS_FILE[0]=='\0')
+			err(" SH-TOPO-FS-01 record 201 (SH_TOPO_FS_FILE) is missing. ");
 
 		/* PSV-P-3 record 170 selects the exact free surface for MODE=0;
 		 * the exact FWI (MODE=1) always uses it.  Only its envelope. */

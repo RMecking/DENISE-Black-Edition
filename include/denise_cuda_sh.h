@@ -89,6 +89,30 @@ struct dsh_timing {
     long long forward_steps, replay_steps, reverse_steps;
 };
 
+/* SH-TOPO-FS-01 stage 3b: staircase free surface (docs/sh_topo_fs_01_contract.md).
+ * The lists of src/SH/sh_topo_fs.c in its order, positions (j, i) of the
+ * owned grid.  Velocity mirror m writes node (vm_j, vm_i) from vm_n[m] soil
+ * nodes (vm_sj, vm_si)[3m + k] with weights vm_w[3m + k] (vm_n = 1: copy);
+ * vz_*: the other air nodes (set to 0).  Stress: xz_*, yz_* set to 0, then
+ * xm_*, ym_* odd mirrors from (xm_sj, xm_si), (ym_sj, ym_si).  The device
+ * applies the forward maps after the FREE_SURF positions of the step and the
+ * transposes as per-target gathers in the CPU fold order. */
+struct dsh_topo {
+    int nvm;
+    const int *vm_j, *vm_i, *vm_n, *vm_sj, *vm_si;
+    const float *vm_w;
+    int nvz;
+    const int *vz_j, *vz_i;
+    int nxz;
+    const int *xz_j, *xz_i;
+    int nyz;
+    const int *yz_j, *yz_i;
+    int nxm;
+    const int *xm_j, *xm_i, *xm_sj, *xm_si;
+    int nym;
+    const int *ym_j, *ym_i, *ym_sj, *ym_si;
+};
+
 const char *dsh_last_error(void);
 int dsh_device_query(struct dsh_device_info *info);
 /* device bytes of all buffers dsh_create allocates for dims and plan */
@@ -109,6 +133,9 @@ int dsh_forward(int keep_history, float *energy, float *traces, float *probe,
  * 3 source range, 4 observable, 5 capture). */
 int dsh_reverse(const struct dsh_reverse_inputs *in, double *const sums[5], int *flags);
 void dsh_get_timing(struct dsh_timing *timing);
+/* Upload the staircase lists (after dsh_create; replaces earlier lists).
+ * NULL switches the staircase off.  dsh_create drops the lists. */
+int dsh_upload_topo(const struct dsh_topo *topo);
 
 #ifdef __cplusplus
 }
