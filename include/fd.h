@@ -790,6 +790,8 @@ struct visco_psv_exact_direction_report {
 int visco_psv_exact_p2c_active(void);
 void visco_psv_exact_stage_end_line(int stage, int iter, int state, int subcase);
 int visco_psv_exact_stage_ended(void);
+/* PSV-PRO-01 (docs/psv_p2c.md 3a): the stage ended by the PRO rule. */
+int visco_psv_exact_stage_converged(void);
 void visco_psv_exact_stage_summary(int stagemax);
 int visco_psv_exact_direction_enabled(void);
 /* P-2b diagnostics: squared norm of the executed vp/vs step and its shares

@@ -5,8 +5,10 @@
 #ifndef VISCO_PSV_EXACT_LINESEARCH_H
 #define VISCO_PSV_EXACT_LINESEARCH_H
 
-/* Stage-end states (docs/psv_p2c.md 3).  CONVERGED is reserved: the exact
- * path does not evaluate PRO (Owner decision 2026-11-29, point B). */
+#include "fwi_misfit_history.h"
+
+/* Stage-end states (docs/psv_p2c.md 3).  CONVERGED: the stage ended by the
+ * PRO rule (PSV-PRO-01, visco_psv_exact_pro_stagnated below). */
 enum { VISCO_PSV_EXACT_STAGE_RUNNING = 0,
        VISCO_PSV_EXACT_STAGE_CONVERGED = 1,
        VISCO_PSV_EXACT_STAGE_MAX_ITERATIONS = 2,
@@ -49,5 +51,18 @@ int visco_psv_exact_stage_continues(int state, int fail_next_stage);
 
 /* 1 if the state is a failure for the run (never reported as success). */
 int visco_psv_exact_stage_is_failure(int state);
+
+/* PSV-PRO-01 (docs/psv_p2c.md 3a): stage end by stagnation.  history holds
+ * J(k), the full objective over all shots of the model with which iteration
+ * k starts, recorded after each accepted step of the stage.  Returns 1 if
+ * the stage ends after iteration k:
+ *   pro > 0, k > min_iter, k >= 3, J(k) and J(k-2) recorded and finite,
+ *   J(k-2) != 0, and the signed relative decrease
+ *   (J(k-2) - J(k)) / |J(k-2)| <= pro (an increase ends the stage).
+ * pro <= 0 (or NaN) switches the rule off.  relative_decrease (if not NULL)
+ * receives the decrease when it was evaluated, else NaN. */
+int visco_psv_exact_pro_stagnated(const struct fwi_misfit_history *history,
+                                  int iteration, int min_iter, float pro,
+                                  double *relative_decrease);
 
 #endif

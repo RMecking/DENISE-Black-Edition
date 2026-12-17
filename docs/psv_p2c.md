@@ -98,12 +98,12 @@ States (`include/visco_psv_exact_linesearch.h`):
 | `STATIONARY` | stationary under the bounds: no valid trial changes the model (`no_step`), or every cell with a non-zero direction is blocked (`all_blocked`) |
 | `LINESEARCH_FAILED` | `no_descent` (g·p ≤ 0, or g_rawᵀs ≥ 0 for every trial that changes the model), `armijo` (no trial satisfied Armijo), `vpvs` (every trial violates the vp/vs condition), `no_valid_trial` (every trial invalid for another reason) |
 | `NUMERICAL_ERROR` | `nonfinite`: non-finite or zero raw gradient, masked direction or model maximum, joint ratio, or a NaN g·p |
-| `CONVERGED` | reserved; not produced (below) |
+| `CONVERGED` | the `PRO` rule ended the stage (section 3a, PSV-PRO-01) |
 
-- **`CONVERGED` is not produced.** The exact path does not evaluate `PRO`;
-  every stage runs to `ITERMAX`. Making `PRO` effective would change
-  existing decks and is a separate decision (Owner decision 2026-11-29,
-  point B).
+- **`CONVERGED` (PSV-PRO-01, 2026-12-16).** Until PSV-PRO-01 the exact path
+  did not evaluate `PRO` and every stage ran to `ITERMAX` (Owner decision
+  2026-11-29, point B). Section 3a gives the rule that now produces
+  `CONVERGED`.
 - **Subcases keep the P-2b messages.** The order of the P-2b stop messages is
   kept: every trial vp/vs-invalid first, then the bounds reason. The three
   P-2b stop messages and the base message are unchanged in wording.
@@ -140,7 +140,60 @@ States (`include/visco_psv_exact_linesearch.h`):
   non-finite values to `NUMERICAL_ERROR`; the code is not changed and the
   deviation is a stated limit of this package.
 
-## 4. Output (only with P-2c active; Owner decision 2026-11-29, point A)
+## 3a. Stage end by stagnation (`PRO`, PSV-PRO-01)
+
+Owner decisions of 2026-12-16 (task packet points 1–3, E1–E4).
+
+- **Rule.** After each accepted iteration k of a stage the exact path records
+  J(k) and ends the stage if
+  - `PRO` > 0 in this stage,
+  - k > `MIN_ITER` and k ≥ 3,
+  - J(k) and J(k−2) are recorded and finite, and J(k−2) ≠ 0, and
+  - (J(k−2) − J(k)) / |J(k−2)| ≤ `PRO`.
+
+  The model of iteration k stays accepted and written, its `misfit.log` row
+  is written, and the next stage starts with iteration 1 and empty optimizer
+  memory (L-BFGS pairs, initial-step history, bound residence). The state is
+  `CONVERGED`; it is not a failure. Function
+  `visco_psv_exact_pro_stagnated` (`src/PSV/visco_psv_exact_linesearch.c`).
+- **Which J (E1).** J(k) is the objective over all shots of the model with
+  which iteration k starts, the same number as column 5 of `misfit.log` and
+  `base_objective` of the lifecycle report, as in the exact SH path. It does
+  not depend on `TESTSHOT_*`. The rule therefore sees the step of iteration
+  k one iteration later; a stage ends at most one iteration later than with
+  the accepted trial objective.
+- **Signed decrease (E2).** Any increase of J over two iterations ends the
+  stage. The exact SH path and the historical PSV path use the absolute
+  value; the shared helper `fwi_misfit_should_stop` is unchanged.
+- **Switch (E3).** `PRO` ≤ 0 switches the rule off. There is no new input
+  record; `PRO` is read per stage from the workflow file as before,
+  `MIN_ITER` from the parameter file. The gradient-only branch is never
+  subject to the rule.
+- **At least three iterations.** The rule never acts before iteration 3,
+  whatever `MIN_ITER` is. With `MIN_ITER` = m ≥ 3 the earliest end is after
+  iteration m + 1. With `MIN_ITER` ≥ `ITERMAX` the rule never acts.
+- **Order.** A failed line search ends the iteration before the rule and
+  records no J(k). If the rule acts in iteration `ITERMAX`, the state is
+  `CONVERGED`, not `MAX_ITERATIONS`. Every stage still ends at `ITERMAX` at
+  the latest.
+- **Source estimation (P-3c).** With `INV_STF` ≠ 0, J(k) contains the
+  signal estimated in iteration k, as in the SH path.
+- **Note for decks.** A deck with `PRO` > 0, `ITERMAX` ≥ 3 and `MIN_ITER` <
+  `ITERMAX` in the exact path now ends stages early where J stagnates. Set
+  `PRO` = 0 (or `MIN_ITER` ≥ `ITERMAX`) for a fixed number of iterations per
+  stage. No deck or test in the repository is affected: every exact PSV case
+  with `ITERMAX` ≥ 3 sets `PRO` = 0.
+
+## 4. Output (with P-2c active, or with `PRO` > 0 for the stage lines)
+
+- **PSV-PRO-01 (E4).** The stage-end line and the end-of-run summary below
+  are also printed when `PRO` > 0 in the stage (summary: in some stage),
+  with P-2c off. `MAX_ITERATIONS` is then named as well. With `PRO` > 0
+  the path also prints, per accepted iteration, `Exact PSV PRO rule: stage
+  s iteration k J J(k) relative_decrease d PRO p MIN_ITER m stop 0|1`
+  (`relative_decrease none` while the rule cannot be evaluated), and the
+  lifecycle report has the key `pro_rule` (`pro`, `min_iter`, `objective`,
+  `recorded`, `relative_decrease` or null, `converged`).
 
 - stdout, per iteration: `Exact PSV line search: stage s iteration k
   alpha_start α₀ trials n trial_forwards f vpvs_rejected v`.
@@ -162,8 +215,9 @@ States (`include/visco_psv_exact_linesearch.h`):
   the stage end. The state is then named on stdout only; the lifecycle file
   is that of the last accepted iteration. A failed line search (trials
   evaluated) is named in both, also when it aborts.
-- **Identity.** With `OPT_ALPHA_ADAPT` = 0 and `OPT_LS_FAIL_NEXT_STAGE` = 0
-  nothing of the above is printed or written, and every output is
+- **Identity.** With `OPT_ALPHA_ADAPT` = 0, `OPT_LS_FAIL_NEXT_STAGE` = 0
+  and `PRO` ≤ 0 in every stage (PSV-PRO-01) nothing of the above is printed
+  or written, and every output is
   byte-identical to the base `84c189f1` on CPU and CUDA: model and jacobian
   files, `misfit.log`, the lifecycle report and stdout, except for the
   wall-clock timings of the checkpoint report and of the program end, which

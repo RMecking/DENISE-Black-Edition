@@ -22,6 +22,9 @@ extern int OPT_ALPHA_ADAPT, OPT_LS_FAIL_NEXT_STAGE, ITERMAX;
 extern float OPT_ALPHA_ADAPT_FACTOR;
 /* PSV-OPT-WERKZEUGE-01 W3 (record 199) */
 extern int OPT_LS_PARABOLA, OPT_STEP_SCALING;
+/* PSV-PRO-01 (docs/psv_p2c.md 3a): stage end by stagnation */
+extern int MIN_ITER;
+extern float PRO;
 
 
 enum { EXACT_VP, EXACT_VS, EXACT_RHO, EXACT_QP, EXACT_QS, EXACT_FIELDS };
@@ -320,13 +323,23 @@ static double p2c_previous_alpha=0.0;
 static int p2c_ended=0;
 static int *p2c_states=NULL,*p2c_subcases=NULL,p2c_nstates=0;
 static long p2c_pairs_stored=0,p2c_pairs_skipped=0,p2c_fallbacks=0;
+/* PSV-PRO-01: J(k) of the stage, the stop flag of the last step, and
+ * whether any stage ran with PRO > 0 (for the summary, Owner decision E4). */
+static struct fwi_misfit_history pro_history;
+static int pro_converged=0,pro_seen=0;
 
 int visco_psv_exact_p2c_active(void){
     return OPT_ALPHA_ADAPT==1 || OPT_LS_FAIL_NEXT_STAGE==1;
 }
 
+/* PSV-PRO-01 E3: PRO <= 0 switches the rule off. */
+static int pro_rule_active(void){
+    return PRO>0.0f;
+}
+
 void visco_psv_exact_stage_end_line(int stage,int iter,int state,int subcase){
-    if(!visco_psv_exact_p2c_active() || MYID_SHOT!=0) return;
+    /* E4: stage lines with P-2c on or with PRO > 0 in the stage */
+    if(!(visco_psv_exact_p2c_active() || pro_rule_active()) || MYID_SHOT!=0) return;
     printf("Exact PSV stage end: stage %d iteration %d state %s subcase %s\n",
            stage,iter,visco_psv_exact_stage_state_name(state),
            visco_psv_exact_stop_name(subcase));
@@ -354,12 +367,19 @@ int visco_psv_exact_stage_ended(void){
     return p2c_ended;
 }
 
-/* End-of-run summary (P-2c active only): one line per stage; a run with a
+/* PSV-PRO-01: 1 if the last accepted step ended the stage by the PRO rule;
+ * its model is written, the caller records the misfit row and moves on. */
+int visco_psv_exact_stage_converged(void){
+    return pro_converged;
+}
+
+/* End-of-run summary (P-2c active or PRO > 0 in some stage, PSV-PRO-01 E4):
+ * one line per stage; a run with a
  * LINESEARCH_FAILED stage ends with an error (Owner decision 2026-11-29). */
 void visco_psv_exact_stage_summary(int stagemax){
     int s,failed=0;
     char text[STRING_SIZE];
-    if(!visco_psv_exact_p2c_active()) return;
+    if(!visco_psv_exact_p2c_active() && !pro_seen) return;
     for(s=1;s<=stagemax;s++){
         int state=s<=p2c_nstates?p2c_states[s-1]:VISCO_PSV_EXACT_STAGE_RUNNING;
         int sub=s<=p2c_nstates?p2c_subcases[s-1]:0;
@@ -420,6 +440,9 @@ double visco_psv_exact_active_step(
     /* PSV-P-2c */
     int p2c=visco_psv_exact_p2c_active();
     int stage_end=VISCO_PSV_EXACT_STAGE_RUNNING,stop_sub=0,abort_after=0;
+    /* PSV-PRO-01 */
+    int pro_on=pro_rule_active();
+    double pro_decrease=NAN;
     double alpha_start,local_rel[2]={0.0,0.0},max_rel[2]={0.0,0.0};
     /* PSV-OPT-WERKZEUGE-01 W3 */
     struct visco_psv_exact_ls_parabola w3;
@@ -430,10 +453,13 @@ double visco_psv_exact_active_step(
     init_q_tau_mapping(&mapping,Q_PARAMETERIZATION_MODE,1,FL,
                        Q_APPROX_FMIN,Q_APPROX_FMAX,Q_APPROX_DF);
     p2c_ended=0;
+    pro_converged=0;
+    if(pro_on) pro_seen=1;
     if(request->iter==1 || request->stage!=p2c_stage){
         p2c_stage=request->stage;
         p2c_previous_alpha=0.0;          /* stage start: EPS_SCALE */
         p2c_pairs_stored=p2c_pairs_skipped=p2c_fallbacks=0;
+        memset(&pro_history,0,sizeof(pro_history));   /* PSV-PRO-01 */
     }
     gradient[EXACT_VP]=fwi->waveconv;
     gradient[EXACT_VS]=fwi->waveconv_u;
@@ -665,9 +691,23 @@ double visco_psv_exact_active_step(
     MPI_Allreduce(&forward_count,&forward_max,1,MPI_INT,MPI_MAX,SHOT_COMM);
     if(forward_min!=forward_max)
         err(" Exact visco PSV trial-forward-count consensus failed. ");
-    if(accepted && p2c){
-        p2c_previous_alpha=alpha;
-        if(request->iter>=ITERMAX) stage_end=VISCO_PSV_EXACT_STAGE_MAX_ITERATIONS;
+    if(accepted && p2c) p2c_previous_alpha=alpha;
+    /* MAX_ITERATIONS is always recorded for the summary; its line and the
+     * summary are printed only with P-2c on or with PRO > 0 (E4). */
+    if(accepted && request->iter>=ITERMAX)
+        stage_end=VISCO_PSV_EXACT_STAGE_MAX_ITERATIONS;
+    /* PSV-PRO-01: J(k) = base objective over all shots of the model with
+     * which iteration k started (E1), recorded after the accepted step; the
+     * rule ends the stage with this model (CONVERGED before MAX_ITERATIONS).
+     * A failed line search records nothing and ended the stage above. */
+    if(accepted && pro_on){
+        fwi_misfit_record(&pro_history,request->iter,base_max);
+        if(visco_psv_exact_pro_stagnated(&pro_history,request->iter,MIN_ITER,
+                                         PRO,&pro_decrease)){
+            stage_end=VISCO_PSV_EXACT_STAGE_CONVERGED;
+            stop_sub=VISCO_PSV_EXACT_STOP_NONE;
+            pro_converged=1;
+        }
     }
 
     if(accepted && p2_enabled && OPT_BOUNDS==1 && OPT_DIAG_OUT==1){
@@ -777,6 +817,15 @@ double visco_psv_exact_active_step(
             else
                 fprintf(report,"\"stage_end\": null},\n");
         }
+        if(pro_on){
+            fprintf(report,"  \"pro_rule\": {\"pro\": %.9g, \"min_iter\": %d, \"objective\": %.17g, \"recorded\": %s, ",
+                    (double)PRO,MIN_ITER,base_max,accepted?"true":"false");
+            if(isfinite(pro_decrease))
+                fprintf(report,"\"relative_decrease\": %.17g, ",pro_decrease);
+            else
+                fprintf(report,"\"relative_decrease\": null, ");
+            fprintf(report,"\"converged\": %s},\n",pro_converged?"true":"false");
+        }
         fprintf(report,"  \"decision_consensus\": true,\n");
         fprintf(report,"  \"line_search_control_identical\": true,\n");
         fprintf(report,"  \"trial_forwards_forward_only\": true,\n");
@@ -790,6 +839,15 @@ double visco_psv_exact_active_step(
             printf("Exact PSV line search: stage %d iteration %d alpha_start %.8e trials %d trial_forwards %d vpvs_rejected %d\n",
                    request->stage,request->iter,alpha_start,trial_count,forward_max,
                    vpvs_trials);
+        if(pro_on && accepted){
+            if(isfinite(pro_decrease))
+                printf("Exact PSV PRO rule: stage %d iteration %d J %.17g relative_decrease %.9e PRO %.9e MIN_ITER %d stop %d\n",
+                       request->stage,request->iter,base_max,pro_decrease,
+                       (double)PRO,MIN_ITER,pro_converged);
+            else
+                printf("Exact PSV PRO rule: stage %d iteration %d J %.17g relative_decrease none PRO %.9e MIN_ITER %d stop 0\n",
+                       request->stage,request->iter,base_max,(double)PRO,MIN_ITER);
+        }
     }
     free(trial_alpha); free(trial_objective); free(trial_valid);
     free(trial_decision); free(trial_forward); free(invalid_rank_count);

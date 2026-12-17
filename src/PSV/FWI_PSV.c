@@ -726,6 +726,13 @@ void FWI_PSV()
                   L2t[1],L2t[4],nstage);
           fclose(FPL2);
         }
+        if(visco_psv_exact_stage_converged()){
+          /* PSV-PRO-01: the PRO rule ended the stage after this accepted
+           * step; its model and misfit row are written, the next stage
+           * starts with iteration 1 and empty optimizer memory. */
+          iter_true++;
+          break;
+        }
         iter++;
         iter_true++;
         continue;
