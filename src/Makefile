@@ -336,6 +336,7 @@ DENISE += alloc_fwiSH.c \
 	  saveseis_glob_SH.c \
 	  sh.c \
 	  sh_visc.c \
+	  sh_topo_fs.c \
 	  surface_elastic_SH.c \
 	  surface_elastic_SH_adjoint.c \
           step_length_est_sh.c \

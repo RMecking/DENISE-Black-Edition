@@ -119,6 +119,8 @@ extern int OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, SWS_TAPER_GRAD_TOPO;
 extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
 extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
 extern int OPT_LS_PARABOLA;
+extern int SH_TOPO_FS;
+extern char SH_TOPO_FS_FILE[STRING_SIZE2];
 extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
 extern float RTM_ILLUM_EPS;
 extern int LSRTM_ITER, RTM_DATA_RESIDUAL, LSRTM_PRECOND;
@@ -778,6 +780,15 @@ int  c=0, lineno=0, l, nread, next;
 	 case 199 :
 	   if(fscanf(fp_in,"%s =%i",s,&OPT_LS_PARABOLA)!=2)
 	      err(" PSV-OPT-WERKZEUGE-01 record 199 OPT_LS_PARABOLA is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 /* SH-TOPO-FS-01: optional, 0 if absent. */
+	 case 200 :
+	   if(fscanf(fp_in,"%s =%i",s,&SH_TOPO_FS)!=2)
+	      err(" SH-TOPO-FS-01 record 200 SH_TOPO_FS is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 case 201 :
+	   if(fscanf(fp_in,"%s =%255s",s,SH_TOPO_FS_FILE)!=2)
+	      err(" SH-TOPO-FS-01 record 201 SH_TOPO_FS_FILE is missing (check the line). ");
 	    break;
 	 default:
 	    break;

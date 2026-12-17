@@ -1779,6 +1779,38 @@ void surface_elastic_SH_velocity_adjoint(
 void surface_elastic_SH_stress_adjoint(
         float **bar_syz, int nx, int half_order);
 
+/* SH-TOPO-FS-01: staircase free surface from a soil mask
+ * (docs/sh_topo_fs_01_contract.md); every function is inactive with
+ * SH_TOPO_FS = 0. */
+struct sh_topo_fs_plan;
+const struct sh_topo_fs_plan *sh_topo_fs_prepare(void);
+void sh_topo_fs_check_points(float **srcpos_loc, int nsrc_loc, int **recpos_loc, int ntr);
+int sh_topo_fs_is_air(int i, int j);
+/* The forward hooks are weak, as the SH-CUDA-01 hooks above: unit harnesses
+ * that link src/SH/sh_visc.c without sh_topo_fs.c keep the step unchanged
+ * (there record 200 cannot be read either).  The program always links
+ * sh_topo_fs.c (src/Makefile). */
+void sh_topo_fs_velocity(float **vz) __attribute__((weak));
+void sh_topo_fs_stress(float **sxz, float **syz) __attribute__((weak));
+void sh_topo_fs_check_shot(int mode, float **srcpos_loc, int nsrc_loc,
+        int **recpos_loc, int ntr) __attribute__((weak));
+static inline void sh_topo_fs_velocity_hook(float **vz) {
+   if (sh_topo_fs_velocity) sh_topo_fs_velocity(vz);
+}
+static inline void sh_topo_fs_stress_hook(float **sxz, float **syz) {
+   if (sh_topo_fs_stress) sh_topo_fs_stress(sxz, syz);
+}
+static inline void sh_topo_fs_check_shot_hook(int mode, float **srcpos_loc,
+        int nsrc_loc, int **recpos_loc, int ntr) {
+   if (sh_topo_fs_check_shot) sh_topo_fs_check_shot(mode, srcpos_loc, nsrc_loc, recpos_loc, ntr);
+}
+int sh_topo_fs_velocity_adjoint(float **bar_vz, int nx, int ny, int fdorder);
+int sh_topo_fs_stress_adjoint(float **bar_sxz, float **bar_syz, int nx, int ny, int fdorder);
+/* stage 3b: the plan lists for the CUDA path (include/denise_cuda_sh.h);
+ * 0 when the switch is off, 1 when filled */
+struct dsh_topo;
+int sh_topo_fs_lists(struct dsh_topo *lists);
+
 void update_s_elastic_PML_SH(int nx1, int nx2, int ny1, int ny2,
 	float ** vz, float **  uz, float **  uzx, float **   syz, float **   sxz,
 	float ** ujp, float ** uip, float **rho, float *hc, int infoout,

@@ -35,6 +35,12 @@ extern int visco_sh_material_timestep_vjp(
         const struct visco_sh_material_timestep_vjp_input *input,
         struct visco_sh_material_timestep_vjp_output *output)
         __attribute__((weak));
+/* SH-TOPO-FS-01 transposes; weak so that harnesses without the topography
+ * file keep the step unchanged (both return 0 when the switch is off). */
+extern int sh_topo_fs_stress_adjoint(float **bar_sxz, float **bar_syz,
+        int nx, int ny, int fdorder) __attribute__((weak));
+extern int sh_topo_fs_velocity_adjoint(float **bar_vz, int nx, int ny,
+        int fdorder) __attribute__((weak));
 #endif
 
 static int state_complete(
@@ -1059,6 +1065,15 @@ static int visco_sh_full_state_adjoint_step_internal(
     if (cfg->free_surface && (cfg->pos[2] == 0))
         surface_elastic_SH_stress_adjoint(
                 bar_next_work->syz, cfg->nx, h);
+#if defined(__GNUC__)
+    if (sh_topo_fs_stress_adjoint != NULL)
+#endif
+    {
+        status = sh_topo_fs_stress_adjoint(bar_next_work->sxz,
+                bar_next_work->syz, cfg->nx, cfg->ny, cfg->fdorder);
+        if (status != 0) return exact_sh_reverse_step_failure(cfg, material,
+                "reverse topography stress map", status);
+    }
 
     if (material != NULL) {
         status = capture_material_stress_cotangents(
@@ -1082,6 +1097,15 @@ static int visco_sh_full_state_adjoint_step_internal(
     if (cfg->free_surface && (cfg->pos[2] == 0))
         surface_elastic_SH_velocity_adjoint(
                 bar_next_work->vz, cfg->nx, h);
+#if defined(__GNUC__)
+    if (sh_topo_fs_velocity_adjoint != NULL)
+#endif
+    {
+        status = sh_topo_fs_velocity_adjoint(bar_next_work->vz,
+                cfg->nx, cfg->ny, cfg->fdorder);
+        if (status != 0) return exact_sh_reverse_step_failure(cfg, material,
+                "reverse topography velocity map", status);
+    }
     status = exchange_v_SH_adjoint(
             bar_next_work->vz, cfg->nx, cfg->ny, cfg->fdorder,
             cfg->boundary, cfg->pos, cfg->nproc_x, cfg->nproc_y,
