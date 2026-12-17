@@ -386,6 +386,18 @@ void denise_sh_cuda_forward(struct waveSH *waveSH, struct waveSH_PML *waveSH_PML
     in.src_x = geo; in.src_y = geo + nsrc_loc; in.src_type = geo + 2 * nsrc_loc;
     in.signals = signals;
     in.rec_x = geo + 3 * nsrc_loc; in.rec_y = geo + 3 * nsrc_loc + ntr;
+    {   /* SH-TOPO-FS-01 stage 3b: staircase lists (dsh_create drops them) */
+        extern int SH_TOPO_FS;
+        struct dsh_topo topo;
+        if (SH_TOPO_FS) {
+            sh_topo_fs_check_points(acq->srcpos_loc, nsrc_loc, acq->recpos_loc, ntr);
+            if (!sh_topo_fs_lists(&topo)) err(" CUDA SH: staircase lists missing.");
+        }
+        if (dsh_upload_topo(SH_TOPO_FS ? &topo : NULL) != 0) {
+            snprintf(message, sizeof(message), " CUDA SH staircase upload failed: %s", dsh_last_error());
+            err(message);
+        }
+    }
     if (dsh_upload_forward(&in) != 0) {
         snprintf(message, sizeof(message), " CUDA SH upload failed: %s", dsh_last_error());
         err(message);

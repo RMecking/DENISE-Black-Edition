@@ -172,6 +172,7 @@ extern int GRAD_FILTER, MODEL_FILTER, TAPER, TRKILL;
 extern int SWS_TAPER_GRAD_VERT, SWS_TAPER_GRAD_HOR;
 extern int SWS_TAPER_GRAD_SOURCES, SWS_TAPER_CIRCULAR_PER_SHOT;
 extern int SWS_TAPER_FILE;
+extern int SH_TOPO_FS;
 extern int SRTSHAPE, FILTSIZE;          /* SH-MASK source taper */
 extern float SRTRADIUS, DH;
 extern char TFILE[STRING_SIZE];         /* SH-MASK mask file basename */
@@ -872,6 +873,16 @@ if(SWS_TAPER_FILE==1){
              "Exact viscoelastic SH FWI: SWS_TAPER_FILE = 1, mask files %s_u.bin and %s_rho.bin "
              "rejected: %s (status %d).",TFILE,TFILE,exact_mask_reason,exact_mask_status_all);
     exact_sh_require_collective_success(exact_mask_status_all,exact_mask_message);
+    if(SH_TOPO_FS==1){
+        /* SH-TOPO-FS-01: the update mask is 0 on every air node. */
+        int exact_air_free=0;
+        for(exact_j=1;exact_j<=NY;exact_j++)
+            for(exact_i=1;exact_i<=NX;exact_i++)
+                if(sh_topo_fs_is_air(exact_i,exact_j) && exact_update_mask[exact_j][exact_i]!=0.0f)
+                    exact_air_free=1;
+        exact_sh_require_collective_success(exact_air_free,
+                "Exact viscoelastic SH FWI: SH_TOPO_FS = 1 and SWS_TAPER_FILE = 1, but the update mask is not 0 on every air node of the soil mask.");
+    }
 }
 if(SWS_TAPER_GRAD_TOPO==1){
     /* SH-PRECOND-TOPO-01 C: depth taper below the first free cell of each

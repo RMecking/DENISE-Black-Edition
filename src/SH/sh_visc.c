@@ -118,6 +118,7 @@ static void sh_replay_run(void *context, int first_step, int last_step) {
 		if(FREE_SURF && (POS[2]==0)){
 			surface_elastic_SH_velocity((*waveSH).pvz, NX, FDORDER/2);
 		}
+		sh_topo_fs_velocity_hook((*waveSH).pvz);   /* SH-TOPO-FS-01, inactive when off */
 
 		update_s_visc_PML_SH(1, NX, 1, NY, (*waveSH).pvz, (*waveSH).uz, (*waveSH).uzx, (*waveSH).psyz, (*waveSH).psxz, (*matSH).pujp, (*matSH).puip, (*matSH).prho, hc, infoout,
 				    (*waveSH).pr, (*waveSH).pp, (*waveSH).pq, (*matSH).fipjp, (*matSH).f, (*matSH).g, (*matSH).bip, (*matSH).bjm, (*matSH).cip, (*matSH).cjm, (*matSH).d,
@@ -128,6 +129,7 @@ static void sh_replay_run(void *context, int first_step, int last_step) {
 	   if(FREE_SURF && (POS[2]==0)){
 		surface_elastic_SH_stress((*waveSH).psyz, NX, FDORDER/2);
 	   }
+	   sh_topo_fs_stress_hook((*waveSH).psxz, (*waveSH).psyz);   /* SH-TOPO-FS-01 */
 
 	   exchange_s_SH((*waveSH).psxz,(*waveSH).psyz, (*mpiPSV).bufferlef_to_rig, (*mpiPSV).bufferrig_to_lef,
 	      (*mpiPSV).buffertop_to_bot, (*mpiPSV).bufferbot_to_top, req_send, req_rec);
@@ -167,6 +169,10 @@ void sh_visc_with_material_trajectory(struct waveSH *waveSH, struct waveSH_PML *
 	         ntr,Ws,DTINV_help,mode,0);
 	   return;
 	}
+
+	/* SH-TOPO-FS-01: sources and receivers on soil nodes; the legacy
+	 * adjoint (mode 1) has no staircase surface. */
+	sh_topo_fs_check_shot_hook(mode, (*acq).srcpos_loc, nsrc_loc, (*acq).recpos_loc, ntr);
 
 	/* C8b2-a exposes the already locked C7a capture hooks only for the
 	 * physical forward trajectory on which their time indexing was verified. */
@@ -298,6 +304,7 @@ void sh_visc_with_material_trajectory(struct waveSH *waveSH, struct waveSH_PML *
 		if(FREE_SURF && (POS[2]==0)){
 			surface_elastic_SH_velocity((*waveSH).pvz, NX, FDORDER/2);
 		}
+		sh_topo_fs_velocity_hook((*waveSH).pvz);   /* SH-TOPO-FS-01, inactive when off */
 
                 /* stress update */
 		update_s_visc_PML_SH(1, NX, 1, NY, (*waveSH).pvz, (*waveSH).uz, (*waveSH).uzx, (*waveSH).psyz, (*waveSH).psxz, (*matSH).pujp, (*matSH).puip, (*matSH).prho, hc, infoout,
@@ -309,6 +316,7 @@ void sh_visc_with_material_trajectory(struct waveSH *waveSH, struct waveSH_PML *
 	   if(FREE_SURF && (POS[2]==0)){
 		surface_elastic_SH_stress((*waveSH).psyz, NX, FDORDER/2);
 	   }
+	   sh_topo_fs_stress_hook((*waveSH).psxz, (*waveSH).psyz);   /* SH-TOPO-FS-01 */
 
 
 	   /*if ((FREE_SURF) && (POS[2]==0)){

@@ -15,6 +15,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "denise_cuda_sh.h"
@@ -563,6 +564,73 @@ __global__ void k_rev_gather_velocity(Grid g, State prev, Rev v) {
     prev.syz[o] = sy;
 }
 
+/* ------------------------------------------- SH-TOPO-FS-01 staircase */
+
+/* Field offsets of the lists (fidx of the host), device pointers. */
+struct Topo {
+    int on;
+    int nvm, nvz, nxz, nyz, nxm, nym;
+    int *vm_dst, *vm_n, *vm_src;      /* vm_src: 3 per mirror */
+    float *vm_w;
+    int *vz, *xz, *yz;                /* zero lists */
+    int *xm_dst, *xm_src, *ym_dst, *ym_src;
+    /* transposes: targets with their contributions in CPU order */
+    int nvt, nxt, nyt;
+    int *vt_tgt, *vt_start, *vt_dst;  /* velocity: tgt += w * bar[dst] */
+    float *vt_w;
+    int *xt_tgt, *xt_start, *xt_dst;  /* stress: tgt -= bar[dst] */
+    int *yt_tgt, *yt_start, *yt_dst;
+};
+
+__global__ void k_topo_zero(float *field, const int *idx, int n) {
+    int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t < n) field[idx[t]] = 0.0f;
+}
+
+/* sh_topo_fs_velocity: v = w0 x0 (+ w1 x1 (+ w2 x2)) in float, n = 1 copies */
+__global__ void k_topo_fwd_v(float *vz, const int *dst, const int *nsrc, const int *src,
+                             const float *w, int n) {
+    int t = blockIdx.x * blockDim.x + threadIdx.x, k;
+    float v;
+    if (t >= n) return;
+    if (nsrc[t] == 1) {
+        vz[dst[t]] = vz[src[3 * t]];
+    } else {
+        v = w[3 * t] * vz[src[3 * t]];
+        for (k = 1; k < nsrc[t]; ++k) v += w[3 * t + k] * vz[src[3 * t + k]];
+        vz[dst[t]] = v;
+    }
+}
+
+__global__ void k_topo_fwd_s(float *field, const int *dst, const int *src, int n) {
+    int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t < n) field[dst[t]] = -field[src[t]];
+}
+
+/* sh_topo_fs_velocity_adjoint: bar[tgt] += w * bar[dst] in mirror order
+ * (n = 1 adds bar[dst]; w = 1 there, 1.0f * g == g) */
+__global__ void k_topo_rev_v(float *vz, const int *tgt, const int *start, const int *dst,
+                             const float *w, int n) {
+    int t = blockIdx.x * blockDim.x + threadIdx.x, m;
+    float v;
+    if (t >= n) return;
+    v = vz[tgt[t]];
+    for (m = start[t]; m < start[t + 1]; ++m) v += w[m] * vz[dst[m]];
+    vz[tgt[t]] = v;
+}
+
+/* sh_topo_fs_stress_adjoint: bar[tgt] -= bar[dst] in mirror order */
+__global__ void k_topo_rev_s(float *field, const int *tgt, const int *start, const int *dst, int n) {
+    int t = blockIdx.x * blockDim.x + threadIdx.x, m;
+    float v;
+    if (t >= n) return;
+    v = field[tgt[t]];
+    for (m = start[t]; m < start[t + 1]; ++m) v -= field[dst[m]];
+    field[tgt[t]] = v;
+}
+
+#define TOPO_LAUNCH(n) (unsigned)(((n) + 127) / 128), 128
+
 /* ------------------------------------------------------------ host side */
 
 struct Ctx {
@@ -588,6 +656,8 @@ struct Ctx {
     int *flags;
     int have_history;
     dsh_timing timing;
+    Topo topo;                      /* SH-TOPO-FS-01 lists (device) */
+    void *topo_mem;                 /* one block for all lists */
 };
 
 static Ctx C;
@@ -647,6 +717,7 @@ extern "C" void dsh_destroy(void) {
     size_t k;
     for (k = 0; k < sizeof(ptrs) / sizeof(ptrs[0]); ++k)
         if (ptrs[k]) cudaFree(ptrs[k]);
+    if (C.topo_mem) cudaFree(C.topo_mem);
     memset(&C, 0, sizeof(C));
 }
 
@@ -660,6 +731,7 @@ extern "C" int dsh_create(const struct dsh_dims *d, const struct dsh_plan *p) {
             d->nx < 2 || d->ny < 2 || d->nt < 1 || d->nrec < 0 || d->nsrc < 0)
         return fail("invalid SH CUDA dimensions");
     bytes_for(d, p, parts);
+    if (C.topo_mem) cudaFree(C.topo_mem);
     memset(&C, 0, sizeof(C));
     C.plan = *p;
     C.g.nx = d->nx; C.g.ny = d->ny; C.g.h = d->h; C.g.L = d->mechanisms; C.g.fw = d->fw;
@@ -769,12 +841,24 @@ static void forward_step(State s, int n, float *qsum, float *sx, float *sy,
     if (g.nsrc > 0)
         k_fwd_source<<<1, 1>>>(g, s, C.geo, C.geo + g.nsrc, C.geo + 2 * g.nsrc, C.signals, n);
     if (g.fs) k_fwd_surface_v<<<line, 128>>>(g, s);
+    if (C.topo.on) {                       /* SH-TOPO-FS-01 V */
+        const Topo &t = C.topo;
+        if (t.nvm) k_topo_fwd_v<<<TOPO_LAUNCH(t.nvm)>>>(s.vz, t.vm_dst, t.vm_n, t.vm_src, t.vm_w, t.nvm);
+        if (t.nvz) k_topo_zero<<<TOPO_LAUNCH(t.nvz)>>>(s.vz, t.vz, t.nvz);
+    }
     switch (g.h) {
     case 2: k_fwd_stress<2><<<grd, blk>>>(g, s, m, p, sx, sy); break;
     case 4: k_fwd_stress<4><<<grd, blk>>>(g, s, m, p, sx, sy); break;
     default: break;
     }
     if (g.fs) k_fwd_surface_s<<<line, 128>>>(g, s);
+    if (C.topo.on) {                       /* SH-TOPO-FS-01 S */
+        const Topo &t = C.topo;
+        if (t.nxz) k_topo_zero<<<TOPO_LAUNCH(t.nxz)>>>(s.sxz, t.xz, t.nxz);
+        if (t.nyz) k_topo_zero<<<TOPO_LAUNCH(t.nyz)>>>(s.syz, t.yz, t.nyz);
+        if (t.nxm) k_topo_fwd_s<<<TOPO_LAUNCH(t.nxm)>>>(s.sxz, t.xm_dst, t.xm_src, t.nxm);
+        if (t.nym) k_topo_fwd_s<<<TOPO_LAUNCH(t.nym)>>>(s.syz, t.ym_dst, t.ym_src, t.nym);
+    }
     if (energy) k_fwd_energy<<<grd, blk>>>(g, s, energy);
     if (seismo && g.nrec > 0)
         k_fwd_seismo<<<(g.nrec + 127) / 128, 128>>>(g, s, C.geo + 3 * g.nsrc,
@@ -879,6 +963,15 @@ static void reverse_step(State cur, State prev, int n, const dsh_reverse_inputs 
                 g, cur, gi, gi + in->ncells, gi + 2 * in->ncells, gi + 3 * in->ncells + 1,
                 C.bar + (size_t)n * g.nrec, in->ncells, v);
     if (g.fs) k_rev_surface_s<<<line, 128>>>(g, cur);
+    if (C.topo.on) {                       /* SH-TOPO-FS-01 S^T: fold, then zero */
+        const Topo &t = C.topo;
+        if (t.nxt) k_topo_rev_s<<<TOPO_LAUNCH(t.nxt)>>>(cur.sxz, t.xt_tgt, t.xt_start, t.xt_dst, t.nxt);
+        if (t.nyt) k_topo_rev_s<<<TOPO_LAUNCH(t.nyt)>>>(cur.syz, t.yt_tgt, t.yt_start, t.yt_dst, t.nyt);
+        if (t.nxm) k_topo_zero<<<TOPO_LAUNCH(t.nxm)>>>(cur.sxz, t.xm_dst, t.nxm);
+        if (t.nym) k_topo_zero<<<TOPO_LAUNCH(t.nym)>>>(cur.syz, t.ym_dst, t.nym);
+        if (t.nxz) k_topo_zero<<<TOPO_LAUNCH(t.nxz)>>>(cur.sxz, t.xz, t.nxz);
+        if (t.nyz) k_topo_zero<<<TOPO_LAUNCH(t.nyz)>>>(cur.syz, t.yz, t.nyz);
+    }
     k_rev_copy_stress<<<full, blk>>>(g, cur, prev);
     k_rev_stress<<<grd, blk>>>(g, cur, prev, m, v, slot(sl, 1), slot(sl, 2));
     switch (g.h) {
@@ -887,6 +980,12 @@ static void reverse_step(State cur, State prev, int n, const dsh_reverse_inputs 
     default: break;
     }
     if (g.fs) k_rev_surface_v<<<line, 128>>>(g, cur);
+    if (C.topo.on) {                       /* SH-TOPO-FS-01 V^T: fold, then zero */
+        const Topo &t = C.topo;
+        if (t.nvt) k_topo_rev_v<<<TOPO_LAUNCH(t.nvt)>>>(cur.vz, t.vt_tgt, t.vt_start, t.vt_dst, t.vt_w, t.nvt);
+        if (t.nvm) k_topo_zero<<<TOPO_LAUNCH(t.nvm)>>>(cur.vz, t.vm_dst, t.nvm);
+        if (t.nvz) k_topo_zero<<<TOPO_LAUNCH(t.nvz)>>>(cur.vz, t.vz, t.nvz);
+    }
     k_rev_source<<<full, blk>>>(g, cur, prev, v);
     k_rev_velocity<<<grd, blk>>>(g, cur, prev, m, v, slot(sl, 0));
     switch (g.h) {
@@ -1052,3 +1151,157 @@ extern "C" int dsh_reverse(const struct dsh_reverse_inputs *in, double *const su
 }
 
 extern "C" void dsh_get_timing(struct dsh_timing *t) { *t = C.timing; }
+
+/* SH-TOPO-FS-01: lists to field offsets; transposes as targets with their
+ * contributions in the order the CPU loops visit them. */
+static int topo_offset(int j, int i) {
+    return (int)((size_t)(j + C.g.h) * C.g.P + (size_t)(i + C.g.h));
+}
+
+/* gather lists: for each contribution c (in CPU order) target tgt[c], source
+ * dst[c], weight w[c]; targets ordered by first occurrence */
+static void topo_gather(int nc, const int *tgt, const int *dst, const float *w, int *ntarget,
+                        int *out_tgt, int *out_start, int *out_dst, float *out_w, int *slot) {
+    int c, t, n = 0, *count = out_start;
+    for (c = 0; c < nc; ++c)
+        if (slot[tgt[c]] < 0) { slot[tgt[c]] = n; out_tgt[n] = tgt[c]; count[n + 1] = 0; ++n; }
+    count[0] = 0;
+    for (c = 0; c < nc; ++c) count[slot[tgt[c]] + 1]++;
+    for (t = 0; t < n; ++t) count[t + 1] += count[t];
+    {
+        int *fill = (int *)malloc((size_t)(n + 1) * sizeof(int));
+        for (t = 0; t < n; ++t) fill[t] = count[t];
+        for (c = 0; c < nc; ++c) {
+            int k = fill[slot[tgt[c]]]++;
+            out_dst[k] = dst[c];
+            if (out_w) out_w[k] = w[c];
+        }
+        free(fill);
+    }
+    for (t = 0; t < n; ++t) slot[out_tgt[t]] = -1;
+    *ntarget = n;
+}
+
+extern "C" int dsh_upload_topo(const struct dsh_topo *t) {
+    const Grid &g = C.g;
+    Topo T;
+    int *hi, *slot, nv3, k, m, nvc, nint, nflt, *p;
+    float *hf, *pf;
+    int *vc_tgt, *vc_dst, *xc_tgt, *xc_dst, *yc_tgt, *yc_dst;
+    float *vc_w;
+    void *dev;
+    if (!C.ready) return fail("SH CUDA context not created");
+    if (C.topo_mem) { cudaFree(C.topo_mem); C.topo_mem = NULL; }
+    memset(&C.topo, 0, sizeof(C.topo));
+    if (t == NULL) return 0;
+    memset(&T, 0, sizeof(T));
+    T.nvm = t->nvm; T.nvz = t->nvz; T.nxz = t->nxz; T.nyz = t->nyz; T.nxm = t->nxm; T.nym = t->nym;
+    nv3 = 3 * t->nvm;
+    nvc = 0;
+    for (m = 0; m < t->nvm; ++m) nvc += t->vm_n[m];
+    /* forward ints: vm_dst, vm_n, vm_src(3), vz, xz, yz, xm_dst, xm_src, ym_dst, ym_src;
+     * reverse ints: vt_tgt, vt_start, vt_dst (nvc each, start +1), same for x, y */
+    nint = t->nvm * 2 + nv3 + t->nvz + t->nxz + t->nyz + 2 * t->nxm + 2 * t->nym
+         + (2 * nvc + 1) + (2 * t->nxm + 1) + (2 * t->nym + 1) + nvc + t->nxm + t->nym;
+    nflt = nv3 + nvc;
+    hi = (int *)calloc((size_t)nint + 1, sizeof(int));
+    hf = (float *)calloc((size_t)nflt + 1, sizeof(float));
+    slot = (int *)malloc(g.F * sizeof(int));
+    vc_tgt = (int *)malloc(((size_t)nvc + 1) * sizeof(int));
+    vc_dst = (int *)malloc(((size_t)nvc + 1) * sizeof(int));
+    vc_w = (float *)malloc(((size_t)nvc + 1) * sizeof(float));
+    xc_tgt = (int *)malloc(((size_t)t->nxm + 1) * sizeof(int));
+    xc_dst = (int *)malloc(((size_t)t->nxm + 1) * sizeof(int));
+    yc_tgt = (int *)malloc(((size_t)t->nym + 1) * sizeof(int));
+    yc_dst = (int *)malloc(((size_t)t->nym + 1) * sizeof(int));
+    if (!hi || !hf || !slot || !vc_tgt || !vc_dst || !vc_w || !xc_tgt || !xc_dst || !yc_tgt || !yc_dst)
+        return fail("SH CUDA staircase: host allocation failed");
+    for (size_t q = 0; q < g.F; ++q) slot[q] = -1;
+    p = hi; pf = hf;
+    /* forward lists */
+    int *h_vm_dst = p; p += t->nvm;
+    int *h_vm_n = p; p += t->nvm;
+    int *h_vm_src = p; p += nv3;
+    float *h_vm_w = pf; pf += nv3;
+    int *h_vz = p; p += t->nvz;
+    int *h_xz = p; p += t->nxz;
+    int *h_yz = p; p += t->nyz;
+    int *h_xm_dst = p; p += t->nxm;
+    int *h_xm_src = p; p += t->nxm;
+    int *h_ym_dst = p; p += t->nym;
+    int *h_ym_src = p; p += t->nym;
+    for (m = 0; m < t->nvm; ++m) {
+        h_vm_dst[m] = topo_offset(t->vm_j[m], t->vm_i[m]);
+        h_vm_n[m] = t->vm_n[m];
+        if (t->vm_n[m] < 1 || t->vm_n[m] > 3) return fail("SH CUDA staircase: mirror with %d sources", t->vm_n[m]);
+        for (k = 0; k < 3; ++k) {
+            h_vm_src[3 * m + k] = k < t->vm_n[m] ? topo_offset(t->vm_sj[3 * m + k], t->vm_si[3 * m + k]) : 0;
+            h_vm_w[3 * m + k] = k < t->vm_n[m] ? t->vm_w[3 * m + k] : 0.0f;
+        }
+    }
+    for (m = 0; m < t->nvz; ++m) h_vz[m] = topo_offset(t->vz_j[m], t->vz_i[m]);
+    for (m = 0; m < t->nxz; ++m) h_xz[m] = topo_offset(t->xz_j[m], t->xz_i[m]);
+    for (m = 0; m < t->nyz; ++m) h_yz[m] = topo_offset(t->yz_j[m], t->yz_i[m]);
+    for (m = 0; m < t->nxm; ++m) {
+        h_xm_dst[m] = topo_offset(t->xm_j[m], t->xm_i[m]);
+        h_xm_src[m] = topo_offset(t->xm_sj[m], t->xm_si[m]);
+    }
+    for (m = 0; m < t->nym; ++m) {
+        h_ym_dst[m] = topo_offset(t->ym_j[m], t->ym_i[m]);
+        h_ym_src[m] = topo_offset(t->ym_sj[m], t->ym_si[m]);
+    }
+    /* contributions in CPU order */
+    k = 0;
+    for (m = 0; m < t->nvm; ++m) {
+        int n;
+        for (n = 0; n < t->vm_n[m]; ++n) {
+            vc_tgt[k] = h_vm_src[3 * m + n];
+            vc_dst[k] = h_vm_dst[m];
+            vc_w[k] = t->vm_n[m] == 1 ? 1.0f : t->vm_w[3 * m + n];
+            ++k;
+        }
+    }
+    for (m = 0; m < t->nxm; ++m) { xc_tgt[m] = h_xm_src[m]; xc_dst[m] = h_xm_dst[m]; }
+    for (m = 0; m < t->nym; ++m) { yc_tgt[m] = h_ym_src[m]; yc_dst[m] = h_ym_dst[m]; }
+    int *h_vt_tgt = p; p += nvc;
+    int *h_vt_start = p; p += nvc + 1;
+    int *h_vt_dst = p; p += nvc;
+    float *h_vt_w = pf; pf += nvc;
+    int *h_xt_tgt = p; p += t->nxm;
+    int *h_xt_start = p; p += t->nxm + 1;
+    int *h_xt_dst = p; p += t->nxm;
+    int *h_yt_tgt = p; p += t->nym;
+    int *h_yt_start = p; p += t->nym + 1;
+    int *h_yt_dst = p; p += t->nym;
+    topo_gather(nvc, vc_tgt, vc_dst, vc_w, &T.nvt, h_vt_tgt, h_vt_start, h_vt_dst, h_vt_w, slot);
+    topo_gather(t->nxm, xc_tgt, xc_dst, NULL, &T.nxt, h_xt_tgt, h_xt_start, h_xt_dst, NULL, slot);
+    topo_gather(t->nym, yc_tgt, yc_dst, NULL, &T.nyt, h_yt_tgt, h_yt_start, h_yt_dst, NULL, slot);
+    if ((size_t)(p - hi) > (size_t)nint || (size_t)(pf - hf) > (size_t)nflt)
+        return fail("SH CUDA staircase: list layout overflow");
+    /* one device block: ints, then floats */
+    CK(cudaMalloc(&dev, ((size_t)nint + 1) * sizeof(int) + ((size_t)nflt + 1) * sizeof(float)));
+    C.topo_mem = dev;
+    CK(cudaMemcpy(dev, hi, ((size_t)nint + 1) * sizeof(int), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy((int *)dev + nint + 1, hf, ((size_t)nflt + 1) * sizeof(float), cudaMemcpyHostToDevice));
+    {
+        int *di = (int *)dev;
+        float *df = (float *)((int *)dev + nint + 1);
+#define DEVI(hp) (di + ((hp) - hi))
+#define DEVF(hp) (df + ((hp) - hf))
+        T.vm_dst = DEVI(h_vm_dst); T.vm_n = DEVI(h_vm_n); T.vm_src = DEVI(h_vm_src); T.vm_w = DEVF(h_vm_w);
+        T.vz = DEVI(h_vz); T.xz = DEVI(h_xz); T.yz = DEVI(h_yz);
+        T.xm_dst = DEVI(h_xm_dst); T.xm_src = DEVI(h_xm_src);
+        T.ym_dst = DEVI(h_ym_dst); T.ym_src = DEVI(h_ym_src);
+        T.vt_tgt = DEVI(h_vt_tgt); T.vt_start = DEVI(h_vt_start); T.vt_dst = DEVI(h_vt_dst);
+        T.vt_w = DEVF(h_vt_w);
+        T.xt_tgt = DEVI(h_xt_tgt); T.xt_start = DEVI(h_xt_start); T.xt_dst = DEVI(h_xt_dst);
+        T.yt_tgt = DEVI(h_yt_tgt); T.yt_start = DEVI(h_yt_start); T.yt_dst = DEVI(h_yt_dst);
+#undef DEVI
+#undef DEVF
+    }
+    T.on = 1;
+    C.topo = T;
+    free(hi); free(hf); free(slot); free(vc_tgt); free(vc_dst); free(vc_w);
+    free(xc_tgt); free(xc_dst); free(yc_tgt); free(yc_dst);
+    return 0;
+}
