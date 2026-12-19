@@ -609,8 +609,10 @@ def invert_markdown(s: dict) -> str:
                   f"Modell: `{r['model']['path']}` (sha256 {r['model']['sha256'][:12]}…). Abbruch: {_stop_de(r['stop'])}.", "",
                   "| Durchgang | Rest rms (ms) | Median (ms) | größte Änderung | angenommen |", "|---:|---:|---:|---:|---|"]
         for h in r["history"]:
-            lines.append(f"| {h['pass']} | {h['rms_ms']:.2f} | {h['median_ms']:.2f} | "
-                         f"{'' if 'max_change' not in h else f'{100 * h['max_change']:.1f} %'} | {'' if 'accepted' not in h else ('ja' if h['accepted'] else 'nein')} |")
+            # computed outside the f-string: nested quotes need Python >= 3.12, CI has 3.10
+            change = "" if "max_change" not in h else f"{100 * h['max_change']:.1f} %"
+            accepted = "" if "accepted" not in h else ("ja" if h["accepted"] else "nein")
+            lines.append(f"| {h['pass']} | {h['rms_ms']:.2f} | {h['median_ms']:.2f} | {change} | {accepted} |")
         vc = r["velocity_change"]
         lines += ["", f"Geschwindigkeitsänderung im Boden: Median {100 * vc['median']:+.1f} %, 1–99 % "
                       f"{100 * vc['p1']:+.1f} … {100 * vc['p99']:+.1f} %, höchstens {100 * vc['max']:+.1f} %. "
