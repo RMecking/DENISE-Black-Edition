@@ -67,3 +67,7 @@ model_*
 
 # Optional M9 elastic CUDA build outputs
 src/.cuda/m9/
+
+# S6-STARTMODELL-01: travel-time kernel built on request
+tools/denise_tomo/_eikonal.so
+tools/denise_tomo/_eikonal.dll

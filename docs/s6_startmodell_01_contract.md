@@ -1,0 +1,353 @@
+# S6-STARTMODELL-01: start model from first arrivals (travel-time tomography as preprocessing)
+
+Status: stage 2 (implementation and reference). Owner decisions of 2026-12-18
+(E1-E9 of the stage 1 proposal): eikonal solver, rays, relative measure as
+default with an absolute mode, phase check and start report as proposed, a
+stand-alone helper program, SciPy as a new dependency, references R1 and R2
+with the proposed limits, a `build` command that creates a start model
+`v0 + g * depth below the terrain` with `v0` and `g` estimated from the picks.
+Base `4dc0af2a327142ffc8ae934dcf5c089ee3e2443f`. This contract was written
+before the first line of code and before any candidate output.
+
+## 1. Scope
+
+`python -m tools.denise_tomo <command> <config.json>` is a preprocessing tool
+that runs before the FWI. It reads and writes files in the formats of the
+program and never changes `denise`, its kernels, its records or a deck.
+
+| Command | Purpose |
+| --- | --- |
+| `mask` | write a soil mask from a velocity threshold and check it |
+| `build` | create a start model `v = v0 + g * d`, `d` = depth below the terrain |
+| `invert` | correct a start model with first-arrival travel times |
+| `check` | phase check and start report from a forward run of `denise` |
+
+Valid for SH (Vs) and PSV (Vp; Vs only with S picks). The tool updates exactly
+one velocity file; every other model file is copied byte for byte or left
+alone. No input records are used.
+
+## 2. Grid and files
+
+- Model files: FP32, global grid `NX x NY`, x outer, y inner (the layout of
+  `tools/denise_case/model_io.py`). In memory `[y, x]`, row 0 shallow.
+- Node `(j, i)` (0-based) lies at `x = (i + 1) DH`, `y = (j + 1) DH`, the
+  `iround(coordinate / DH)` one-based mapping of the program.
+- Sources and receivers: the program's `SOURCE_FILE` (8 columns, x in column
+  1, y in column 3) and `REC_FILE` (x, y). Their coordinates are used exactly,
+  not rounded; the node the program would use must be a soil node.
+- Soil mask: the file of `SH_TOPO_FS_FILE` (`docs/sh_topo_fs_01_contract.md`,
+  section 3). Without a mask every node is soil. The tool checks the height
+  function, rule 4 always and rules 1-2 when `FW` and `FDORDER` are given.
+  `mask` only writes a mask on request; a mask is never derived silently.
+- Seismograms (`check` and FD onsets): SU files as `denise` writes them;
+  sample `k` (0-based) lies at `t = (k + 1) dt`.
+
+## 3. Picks
+
+Two formats; times in seconds after the shot instant.
+
+1. DENISE: `<prefix><shot>.dat`, one time per receiver in receiver order (as
+   `src/time_window.c` reads it). A value that is not finite or `<= 0` means
+   "no pick".
+2. SeisSorc pick CSV (columns `FFID`, `CHANNEL`, ..., `PICK_TIME_MS`,
+   `UNCERTAINTY_MS`). A missing pick is a missing row. Shot and receiver come
+   from two integer columns named in the config (default `SRC_ID`,
+   `REC_ID`, 1-based ordinals of the DENISE files) or from a mapping table.
+   `UNCERTAINTY_MS`, if present, becomes the weight `1 / sigma`.
+
+## 4. Travel-time solver
+
+Factored eikonal equation `|grad T| = s` with `T = T0 tau`,
+`T0 = s_src |x - x_src|`, `s_src` the slowness at the source node.
+Fast sweeping (four alternating sweep orders) on the propagation domain: the
+soil nodes plus, by default (`surface_skin = true`), one layer of air nodes
+next to the soil (4-neighbour dilation) with the mean slowness of their soil
+neighbours. In the FWI the staircase surface lies half a node above the first
+soil node (`docs/sh_topo_fs_01_contract.md`, section 4); without this layer the
+surface nodes see only one-sided updates and slopes other than 0 and 45 degrees
+accumulate a staircase error. Further air nodes do not take part; the model is
+changed on soil nodes only. Boundary nodes of the domain (an axis neighbour
+outside it) also use the same update in the frame rotated by 45 degrees
+(diagonal neighbours, spacing `sqrt(2) DH`, first order) and an unfactored
+first-order update from the 8 triangles of axis and adjacent diagonal
+neighbours; the smallest valid candidate is taken. Each sweep visits anti-diagonals and updates the nodes of
+one anti-diagonal from the values at its start. Upwind updates per dimension from the neighbour with the
+smaller `T`; one-sided differences of first order
+(`tau_x = sigma (tau - tau_a) / h`) or of second order
+(`sigma (3 tau - 4 tau_a + tau_aa) / (2 h)`, used only if `tau_aa` is a soil
+node with `T_aa <= T_a`). The quadratic for `tau` is solved; the 2-D root is
+accepted only if both upwind conditions hold, otherwise the 1-D roots are used.
+First order is iterated to convergence, then second order. Convergence: the
+largest change of `tau` in a full set of four sweeps is below `1e-12`, or that
+change has not reached a new minimum for 5 sets (the second-order stage can
+settle into a small limit cycle when an upwind choice flips), or 200 sets;
+sets and last change are reported. Nodes within `r0 = 2 DH` of the exact
+source position are fixed at the straight-path value
+`tau = (s_src + s) / (2 s_src)` (trapezoidal slowness; 1 in a homogeneous
+neighbourhood).
+
+Receiver times: `tau` interpolated bilinearly over the soil nodes of the
+receiver's cell (weights renormalised), times `T0` at the exact receiver
+position.
+
+Two implementations of the same discrete scheme and order: a C kernel (built
+on request with a C compiler) and a NumPy kernel; their results are bitwise
+equal per source (NumPy `batch = 1`). With the default `batch = 16` the NumPy
+kernel tests convergence for the whole batch, and tau differs from the C
+kernel by at most about 3e-12 (independent review, 19.12.). The
+tool uses the C kernel when it is built, else NumPy; the report says which.
+A graph solver (Dijkstra, 16 neighbours, as in the exploratory script) is
+available for comparison only (`solver = "graph"`).
+
+## 5. Inversion
+
+Unknowns: relative slowness change `x_k` on a coarse grid of nodes spaced
+`cell_m`, interpolated bilinearly to the fine grid:
+`s_new = s_start (1 + x(p))`. Only coarse nodes hit by at least `min_hits`
+rays are free; all others are 0, so the model keeps its start values where no
+data support it.
+
+Rays: from each receiver along `-grad T` (step `DH / 2`), bilinear gradient
+over soil nodes; if a step would leave the soil, the ray moves to the soil
+neighbour (8 neighbours) with the smallest `T`; inside `r0` a straight
+segment to the source. `G_ik = sum over segments of dl s_start(p) phi_k(p)`.
+
+Each outer pass solves with LSQR (SciPy, `atol = btol = 1e-10`)
+
+    [ W G      ]       [ W r                  ]
+    [ lx Dxx   ] dx =  [ -lx Dxx x_tot        ]
+    [ lz Dzz   ]       [ -lz Dzz x_tot        ]
+    [ mu I     ]       [ -mu x_tot            ]
+
+with `W = 1 / sigma` (sigma in ms, default 1 ms), residual `r` in ms,
+`Dxx`, `Dzz` second differences over free and fixed coarse nodes. Then
+`x_tot += dx`, each increment clipped to `max_change_per_pass` (default 0.15)
+and the velocity to `[vmin, vmax]`; times and rays are recomputed.
+
+Measures:
+
+- relative (default): `d = pick - onset_FD - c`, `onset_FD` = first time
+  the envelope (Hilbert magnitude) of the unfiltered synthetic of the start
+  model reaches 10 % of its trace maximum; `c` = median of `pick - onset_FD`
+  over offsets `0.55 .. bias_offset_max` (default 5 m). The residual of pass
+  `n` is `d - (T_n - T_start)`.
+- absolute: `d = pick - T_start`, one free unregularised constant shift.
+
+Selection: live pick, offset `> min_offset` (default 0.55 m),
+`|d| < max_abs_residual` (default 60 ms).
+
+Stop rule: after a pass, stop when the rms residual fell by less than 5 %, or
+is below the mean pick uncertainty, or the largest model change of the pass is
+below 1 %, or `max_passes` (default 5) is reached. The reason is reported.
+
+A list of `(lx, lz)` gives one result per pair and an L-curve table; the user
+chooses.
+
+`build`: `v = min(v0 + g d, vmax)`, `d` = depth below the first soil node of
+the column. `v0` and `g` are given or estimated from the picks: least squares
+(soft-L1 loss) of the analytic times of a linear gradient
+`t = arcosh(1 + g^2 r^2 / (2 v_s v_r)) / g + c` over all selected picks, with
+source and receiver depths below the terrain; the eikonal rms of the result is
+reported. Density and Q: constants or ratios given in the config; air nodes
+get the air values of the config.
+
+Outputs: the model file, coverage (ray length and hits on the fine grid),
+depth of penetration per column (deepest coarse node with `min_hits`),
+per-trace residual table (CSV), report (Markdown and JSON) with residuals per
+offset class before and after, inputs with sha256.
+
+## 6. Check (report only)
+
+From observed and synthetic SU files of a `denise` forward run with the
+corrected model, the picks, the start frequency `f` and the deck's filter and
+window settings: causal Butterworth low pass (`ORDER`, default 6) at `f` on
+data and synthetic; per shot a causal-support Wiener filter from synthetic to
+data (lags `-0.05 .. 0.2 s`, offsets below `offsetc_stf`, eps `1e-3` of the
+mean diagonal); window 1 on `[pick - TWLENGTH_MINUS, pick + TWLENGTH_PLUS]`,
+`exp(-GAMMA dt^2)` outside. `T = 1 / f`. Per trace:
+
+| Measure | Definition |
+| --- | --- |
+| M1 | lag of the local maximum of the normalised cross-correlation reached uphill from lag 0, within `+-T/2`; positive = data later |
+| M2 | phase rotation (5 degree steps) of the synthetic with the largest correlation at lag 0 |
+| M3 | correlation at lag 0 |
+| M4 | `(pick - onset_FD - c) - M1` |
+
+Same phase: `|M2| <= 45 deg` and `|M4| <= T/8`. Per offset class (default
+edges 0.55, 10, 25, 40, 80 m): kinematics met if at least 90 % of the traces
+have `|pick - onset_FD - c| <= T/4` and `|median| <= T/8`; phase met if at
+least 80 % have the same phase. The tool writes nothing into a deck and
+changes no setting; the user decides on offsets and frequencies.
+
+## 7. References (fixed before candidate outputs)
+
+R1, solver against analytic solutions (second-order solver, C and NumPy):
+
+| Case | Set-up | Limit |
+| --- | --- | --- |
+| R1a | `v(z) = 200 m/s + 10 1/s z`, 100 m x 40 m, flat top, sources at the top and at depth; `t = arcosh(1 + g^2 r^2 / (2 v_s v_r)) / g` | relative error <= 0.3 % at distances >= 1 m on the 0.1 m grid; observed order >= 1.5 from 0.2 / 0.1 / 0.05 m |
+| R1b | 200 m/s over 600 m/s, interface at 5 m, source and receivers at the top; minimum of direct wave and head wave | relative error <= 0.5 % |
+| R1c | homogeneous 300 m/s below an inclined plane (0, 15, 30, 45 degrees) as a staircase mask, source and receivers on the plane; `t = distance / v` | relative error <= 1 % at distances >= 2 m |
+
+The graph solver is run on R1 and only reported.
+
+R2, synthetic case with the wave computation of the program: hill, about
+60 m x 25 m on the 0.1 m grid; true Vs with a gradient 200 -> 450 m/s below the
+terrain and a fast layer (+30 %) at 2-6 m depth below the crest, 20 m wide;
+start = true without the layer and 10 % slower in the upper 8 m; picks = FD
+onsets (section 5) of `denise` MODE 0 runs of the true model with
+`SH_TOPO_FS = 1`, Ricker 25 Hz, 12 shots, receivers every 0.5 m. PSV: the
+same with `Vp = 2 Vs` and a flat free surface (`FREE_SURF`). The picks never
+come from the tomography solver.
+
+| Measure | Limit |
+| --- | --- |
+| S1 | rms of `pick - onset_FD` recomputed with `denise` in the corrected model <= 40 % of the start value |
+| S2 | rms of the relative model error on covered nodes <= 50 % of the start value |
+| S3 | change outside the covered area <= 0.5 % in every node |
+| S4 | air, density and Q byte-identical |
+| S5 | ray residual against FD residual: reported only |
+
+If a limit is missed it is reported; a change of a limit afterwards is a new
+Owner decision, not tuning.
+
+## 8. Not included
+
+No reflection tomography, no picker, no change of FWI kernels or decks, no
+coupling into the FWI loop, no Q, no anisotropy, no Vs for PSV without S
+picks, no correction of frequency-independent phase rotations, no layered
+model in `build`.
+
+## 9. Notes added during stage 2 (notes 1-3 before any R2 output, note 4 after the first R2 run)
+
+1. R1a: the analytic time holds only where the circular ray stays inside the
+   40 m model; points whose ray would leave it through the bottom are not
+   evaluated (an error of the evaluation, found from an h-independent error of
+   0.35 %; the limits are unchanged).
+2. R1c: with soil-only propagation the solver missed the 1 % limit at 15 and 30
+   degrees (1.05 % and 1.87 %, growing absolute error along the slope). The
+   surface skin and the rotated frame of section 4 were added to the solver;
+   the limit is unchanged. The values without the skin are reported.
+3. R2 settings, fixed before any R2 output (`tests/utilities/s6_r2_case.py`):
+   grid 660 x 305 (SH, hill 4 m high, mask with `FW = 30`, `FD_ORDER = 4`)
+   and 660 x 280 (PSV, flat, `FREE_SURF = 1`), `DH = 0.1 m`; 12 shots two
+   nodes and 118 receivers one node below the surface; relative mode, cells of
+   1 m, `min_hits = 10`, smoothing list (10, 10), (30, 30), (100, 100). S1-S4
+   are evaluated for every setting; the setting that counts for the limits is
+   (30, 30).
+4. FD onsets: the first R2 run showed onsets at `t = dt` on far traces of
+   the start and corrected models. The envelope was computed with a circular
+   FFT Hilbert transform, so energy near the end of a trace leaked to
+   `t = 0`. The envelope is now computed on the trace padded with zeros to at
+   least twice its length; the definition of the onset (section 5) and every
+   limit are unchanged, and R2 was run again from the same `denise` runs of the
+   true and start models.
+
+5. Absolute solver error (section 10, after the Owner decision and before
+   the second R2 run): R1c at 30 degrees gave 0.48 ms against the new limit of
+   0.25 ms, and the error did not shrink with `h`. Boundary nodes of the
+   domain now also use an unfactored first-order update from the 8 triangles
+   (axis neighbour and adjacent diagonal neighbour, `T` linear between them),
+   in both kernels and bitwise equal. R1c at 30 degrees: 0.24 ms at
+   `h = 0.1 m`. The error still does not converge with `h` (0.22 / 0.24 /
+   0.29 ms at 0.2 / 0.1 / 0.05 m); this is reported, and the limit is
+   unchanged.
+6. Mask rule 3: the shared mask test (F6) found that the tool did not check
+   the distance of a vertical face from the left and right edge, which the
+   program checks in its row scan. The tool now checks it.
+
+## 10. Second reference run (Owner decisions 18.12., fixed before its outputs)
+
+**Picks ("first break").** On the unfiltered trace `u` of the true model:
+
+1. `k10` is the 10 % envelope onset of section 5.
+2. The search starts at `ks = max(0, k10 - round(0.030 / dt))`.
+3. `A = max |u|` over `ks .. k10 + round(0.040 / dt)`.
+4. The pick is at the first `k >= ks` with `|u_k| >= 0.02 A`; its time is `t = (k + 1) dt`.
+
+The tool's FD onset (section 5) is unchanged.
+
+**Components.** SH uses the velocity trace. PSV uses the divergence trace
+(`SEISMO = 3`, `SEIS_FILE_DIV`) for the picks and for the FD onsets.
+
+**Noise variant.** Every pick gets Gaussian noise with `sigma = 1.5 ms`
+(NumPy `default_rng(20261218)`), and the inversion uses `sigma_ms = 1.5`. It
+is run for the evaluated smoothing (30, 30) only. It is reported only. Its
+S1/A1 is also given against the noise-free picks.
+
+**Arm R (relative).** The start model and the limits are those of section 7,
+with one change to S1:
+
+- S1 = `rms(pick - onset_FD - c)` in the corrected model divided by the same
+  quantity in the start model;
+- `c` = median of `pick - onset_FD` at offsets `<= 5 m`, taken in each model
+  separately;
+- the value without `c` is reported as well.
+
+**Arm A (absolute, F1).**
+
+- Start: the `build` model. It uses the picks, `rho` and Q as in the true
+  model, and the air values of the R2 case.
+- `invert`: `mode = absolute`, the same cells and smoothing list.
+- F4 conversion: `pick_frequency_hz = 25` (the Ricker frequency) and
+  `reference_frequency_hz = 5` (`FL[1]` of the deck).
+
+| Measure | Definition | Limit |
+| --- | --- | --- |
+| A0 | `v0`, `g` of `build` against a least-squares line through the true model, soil depth `<= 15 m` | reported |
+| A1 | `rms(pick - onset_FD - c)` in the result divided by the same in the `build` model | `<= 0.40` |
+| A2 | rms relative model error on covered nodes, result divided by the `build` model | `<= 0.50` |
+| A3 | change outside the covered area against the `build` model | `<= 0.5 %` |
+| A4 | air, density and Q byte-identical to the `build` model | exact |
+| A5 | the inverted shift minus the median of `pick - T_eik(true model)` (order 2, skin) | `<= 2.5 ms` |
+
+**R1 addition.** The absolute solver error at `h = 0.1 m` in R1a, R1b and R1c
+is `<= 0.25 ms`.
+
+**Check (F3).** The test uses a grid of rotations `{-90, -45, 0, 30, 60}`
+degrees and shifts `{-5, 0, 3, 8}` ms on far traces, with near traces
+unchanged.
+
+- For pure shifts: M1 is within one decimated sample of the shift, and
+  `|M4| <= T/16`.
+- For pure rotations with `|phi| <= 60`: M2 is within 5 degrees of `phi`.
+- At +-90 degrees, and for combined cases, results are reported only. M2 at
+  lag 0 also contains `360 f tau`.
+
+**Masks (F6).** The masks of `tests/test_sh_topo_fs_01.py` go to the C check
+and to the tool. Both must give the same verdict and the same rule.
+
+## 11. FD onsets with the pick rule (Owner decision E11, 18.12.)
+
+The second reference run (section 10) compared first-break picks with FD
+onsets taken at 10 % of the envelope. With the true model this left a rest
+of 2.4 ms (SH) and 12.9 ms (PSV). The rest came from the two rules, not from
+the model. This was seen after the outputs of that run. The Owner then decided
+that FD onsets use the rule the picks were made with.
+
+- `onsets.rule`: `envelope` (default, as before) or `first_break` (the rule
+  of section 10, started from the envelope onset). `check` takes the same key.
+- The reference run is repeated with `first_break` for the FD onsets, both in
+  the relative-mode data and in S1/A1. Arm A inverts eikonal times, so its
+  models are unchanged; only its S1/A1 values change.
+- Limits, picks, noise, models and smoothing stay as in section 10. The
+  results of the section-10 run stay in the record.
+
+Owner decisions E12 and E13 (19.12.). Correction after the independent
+review: the section-11 run had already finished when the Owner gave E12 and
+E13, but its results had not been read or reported yet; E12 and E13 were
+proposed with the section-10 results. Their content: PSV is recorded as a limited claim of this package; the tool
+is shown for SH start models, and PSV (picks at 30-40 m offset, fast top
+layer) needs a separate investigation. S2/A2 for SH stay "narrowly missed";
+the limits are not changed.
+
+The Owner confirmed on 19.12. the two clarifications of section 10: the M1
+tolerance of the `check` test is one decimated sample (not 0.5 ms), and S1 is
+measured with the constant `c` removed, with the value without `c` reported
+as well.
+
+Owner decision 19.12. on the wording of S2 (after the independent review):
+in the section-11 run S2 for SH, arm R, is recorded as "narrowly met, not
+robust" (0.487 against 0.50; 0.536 with noise, report only). The section-10
+value (0.513, narrowly missed) stays in the record. A2 for SH, arm A, stays
+missed (0.584).
