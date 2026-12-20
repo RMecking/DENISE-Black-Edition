@@ -1692,6 +1692,11 @@ struct visco_sh_exact_lbfgs_request {
    float **precond;                               /* P_k, or NULL: P == 1 */
    float weight_primary, weight_rho, weight_q;    /* effective weights */
    float **step_primary, **step_rho, **step_q;    /* in: fallback; out */
+   /* SH-SPATFILTER-01: optional symmetric operator S of the initial metric
+    * H0 = D^(1/2) S D^(1/2); applied in place to one class field in the
+    * layout (j-1)*nx + (i-1), collective. NULL: H0 = D (unchanged). */
+   int (*metric_apply)(void *context, double *field);
+   void *metric_context;
 };
 
 struct visco_sh_exact_lbfgs_report {
@@ -1713,6 +1718,33 @@ void visco_sh_exact_lbfgs_get_sigma(const struct visco_sh_exact_lbfgs *lbfgs,
 int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
         const struct visco_sh_exact_lbfgs_request *request,
         struct visco_sh_exact_lbfgs_report *report);
+
+/* SH-SPATFILTER-01 (docs/sh_spatfilter_01_contract.md): S = K^T K, a
+ * row-normalised Gaussian K over the update mask, in the initial metric of
+ * the exact SH search direction. Zero-initialise the state. */
+struct visco_sh_exact_spatfilter {
+   int ready, mode;
+   int nx, ny, pos_x, pos_y, nxg, nyg;
+   double cbar;                       /* mean Vs over the mask */
+   double sx_min, sx_max, sz_min, sz_max;   /* widths in cells */
+   double *mask, *norm;               /* global nyg x nxg */
+   double *sx, *sz;                   /* global widths (mode 4) */
+   double *a, *b, *c;                 /* global work */
+   double *local;                     /* own cells, nx*ny */
+};
+
+int visco_sh_exact_spatfilter_begin_stage(struct visco_sh_exact_spatfilter *f,
+        int mode, float wd_damp, float wd_damp1, float fc_end, float dh,
+        int invmat1, float **base_primary, float **base_rho, float **update_mask,
+        int nx, int ny, int pos_x, int pos_y, int nxg, int nyg);
+void visco_sh_exact_spatfilter_free(struct visco_sh_exact_spatfilter *f);
+int visco_sh_exact_spatfilter_apply(void *context, double *field);
+int visco_sh_exact_spatfilter_apply_global(const struct visco_sh_exact_spatfilter *f,
+        const double *in, double *out);
+int visco_sh_exact_spatfilter_build_step(struct visco_sh_exact_spatfilter *f,
+        const struct visco_sh_exact_optimizer_boundary *boundary,
+        const struct visco_sh_exact_step_scaling *scaling, float **metric,
+        float **work_primary, float **work_rho, float **work_q);
 
 int visco_sh_exact_build_trial_parameter_state(
         const struct visco_sh_exact_trial_state_request *request);

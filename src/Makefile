@@ -309,6 +309,7 @@ DENISE += alloc_fwiSH.c \
 	  visco_sh_exact_precond_topo.c \
 	  visco_sh_exact_shot_groups.c \
 	  visco_sh_exact_lbfgs.c \
+	  visco_sh_exact_spatfilter.c \
 	  visco_sh_exact_data_operators.c \
 	  visco_sh_exact_stf.c \
 	  visco_sh_exact_stf_shot.c \

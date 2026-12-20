@@ -436,6 +436,7 @@ int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
     }
     slot = lbfgs_slot(lbfgs, n - 1);
     yDy = 0.0;
+    if (request->metric_apply == NULL) {
     for (c = 0; c < 3; ++c) {
         const float *yf = lbfgs_pair_field(lbfgs, slot, 1, c);
         for (j = 1; j <= lbfgs->ny; ++j)
@@ -445,8 +446,30 @@ int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
                 yDy += diag_d(&v, c, j, i) * (double)yf[idx] * (double)yf[idx];
             }
     }
+    } else {
+        /* SH-SPATFILTER-01: y.H0 y with H0 = D^(1/2) S D^(1/2), r as scratch. */
+        for (c = 0; c < 3; ++c) {
+            const float *yf = lbfgs_pair_field(lbfgs, slot, 1, c);
+            double *t = lbfgs_work_field(lbfgs, 1, c);
+            if (!v.active[c]) continue;
+            for (j = 1; j <= lbfgs->ny; ++j)
+                for (i = 1; i <= lbfgs->nx; ++i) {
+                    idx = lbfgs_index(lbfgs, j, i);
+                    t[idx] = entry_in_e(&v, c, j, i)
+                             ? sqrt(diag_d(&v, c, j, i)) * (double)yf[idx] : 0.0;
+                }
+            if (request->metric_apply(request->metric_context, t) != 0) return -40;
+            for (j = 1; j <= lbfgs->ny; ++j)
+                for (i = 1; i <= lbfgs->nx; ++i) {
+                    if (!entry_in_e(&v, c, j, i)) continue;
+                    idx = lbfgs_index(lbfgs, j, i);
+                    yDy += sqrt(diag_d(&v, c, j, i)) * (double)yf[idx] * t[idx];
+                }
+        }
+    }
     if (lbfgs_sum(&yDy, 1) != 0) return -39;
     gamma = lbfgs->sy[slot] / yDy;
+    if (request->metric_apply == NULL) {
     for (c = 0; c < 3; ++c) {
         const double *q = lbfgs_work_field(lbfgs, 0, c);
         double *r = lbfgs_work_field(lbfgs, 1, c);
@@ -456,6 +479,27 @@ int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
                 r[idx] = entry_in_e(&v, c, j, i)
                          ? gamma * diag_d(&v, c, j, i) * q[idx] : 0.0;
             }
+    }
+    } else {
+        /* r = gamma D^(1/2) S D^(1/2) q */
+        for (c = 0; c < 3; ++c) {
+            const double *q = lbfgs_work_field(lbfgs, 0, c);
+            double *r = lbfgs_work_field(lbfgs, 1, c);
+            for (j = 1; j <= lbfgs->ny; ++j)
+                for (i = 1; i <= lbfgs->nx; ++i) {
+                    idx = lbfgs_index(lbfgs, j, i);
+                    r[idx] = entry_in_e(&v, c, j, i)
+                             ? sqrt(diag_d(&v, c, j, i)) * q[idx] : 0.0;
+                }
+            if (!v.active[c]) continue;
+            if (request->metric_apply(request->metric_context, r) != 0) return -40;
+            for (j = 1; j <= lbfgs->ny; ++j)
+                for (i = 1; i <= lbfgs->nx; ++i) {
+                    idx = lbfgs_index(lbfgs, j, i);
+                    r[idx] = entry_in_e(&v, c, j, i)
+                             ? gamma * sqrt(diag_d(&v, c, j, i)) * r[idx] : 0.0;
+                }
+        }
     }
     for (k = 0; k < n; ++k) {
         double yr;
@@ -484,6 +528,22 @@ int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
             }
     }
     if (lbfgs_sum(sums, 4) != 0) return -39;
+    if (request->metric_apply != NULL) {
+        /* SH-SPATFILTER-01 E5: Euclidean descent test, D^-1 of H0 is not
+         * available; sums[1], sums[2] become g.g and d.d. */
+        double gg = 0.0;
+        for (c = 0; c < 3; ++c)
+            for (j = 1; j <= lbfgs->ny; ++j)
+                for (i = 1; i <= lbfgs->nx; ++i) {
+                    double g;
+                    if (!entry_in_e(&v, c, j, i)) continue;
+                    g = lbfgs->sigma[c] * (double)v.grad[c][j][i];
+                    gg += g * g;
+                }
+        if (lbfgs_sum(&gg, 1) != 0) return -39;
+        sums[1] = gg;
+        sums[2] = sums[3];
+    }
     out.gamma = gamma;
     out.pairs_used = n;
     if ((sums[1] > 0.0) && (sums[2] > 0.0)) {

@@ -179,6 +179,7 @@ extern char TFILE[STRING_SIZE];         /* SH-MASK mask file basename */
 extern int RUN_MULTIPLE_SHOTS, NSHOTS;
 extern int TESTSHOT_START, TESTSHOT_END, TESTSHOT_INCR;
 extern int SPATFILTER, TIMEWIN, INV_STF, N_ORDER, OFFSET_MUTE;
+extern float WD_DAMP, WD_DAMP1;         /* SH-SPATFILTER-01 */
 extern int NORMALIZE, INV_VS_ITER, INV_RHO_ITER, INV_QS_ITER;
 extern int NKK_SCOPE;     /* SH-S4 records 176-177 */
 extern float NKK_FLOOR, AGC_HALF_WINDOW, AGC_FLOOR_REL;
@@ -247,6 +248,9 @@ float exact_w_primary=0.0f, exact_w_rho=0.0f, exact_w_q=0.0f;
 struct visco_sh_exact_precond_request exact_precond_request;
 float **exact_energy=NULL, **exact_precond=NULL, **exact_receiver_term=NULL;
 float **exact_work_primary=NULL, **exact_work_rho=NULL, **exact_work_q=NULL;
+struct visco_sh_exact_spatfilter exact_spatfilter;   /* SH-SPATFILTER-01 */
+int exact_spatfilter_any=0;
+float **exact_spatfilter_mask=NULL;   /* update mask without air (SH_TOPO_FS 1) */
 float exact_previous_alpha=0.0f, exact_initial_alpha=0.0f;
 double exact_receiver_x_min=0.0, exact_receiver_x_max=0.0;
 /* SH-LBFGS-01: limited-memory BFGS direction. */
@@ -536,7 +540,27 @@ for(nstage=1;nstage<=stagemax;nstage++){
             "STF_LENGTH giving at least one sample, OFFSETC_STF >= 0 and "
             "OFFSETC_STF = 0 with INV_STF = 1).");
     exact_sh_require_config_int("N_ORDER",N_ORDER,0,0,nstage);
-    exact_sh_require_config_int("SPATFILTER",SPATFILTER,0,0,nstage);
+    {
+        /* SH-SPATFILTER-01: SPATFILTER 0, 3 or 4 (docs/sh_spatfilter_01_contract.md). */
+        char reason[STRING_SIZE2];
+        const char *violated=NULL;
+        if(SPATFILTER!=0 && SPATFILTER!=3 && SPATFILTER!=4)
+            violated="SPATFILTER must be 0, 3 or 4";
+        else if(SPATFILTER!=0 && (!isfinite(WD_DAMP) || !(WD_DAMP>0.0f)))
+            violated="WD_DAMP must be finite and > 0";
+        else if(SPATFILTER==4 && (!isfinite(WD_DAMP1) || !(WD_DAMP1>0.0f)))
+            violated="WD_DAMP1 must be finite and > 0 with SPATFILTER 4";
+        else if(SPATFILTER!=0 && (!isfinite(FC_END) || !(FC_END>0.0f)))
+            violated="FC_high must be finite and > 0";
+        else if(SPATFILTER!=0 && OPT_STEP_SCALING==0)
+            violated="OPT_STEP_SCALING must be != 0";
+        snprintf(reason,sizeof(reason),
+                 "Exact viscoelastic SH FWI: SPATFILTER=%d at stage %d (WD_DAMP %g, WD_DAMP1 %g, "
+                 "FC_high %g, OPT_STEP_SCALING %d): %s.",SPATFILTER,nstage,WD_DAMP,WD_DAMP1,
+                 FC_END,OPT_STEP_SCALING,violated!=NULL ? violated : "accepted");
+        exact_sh_require_collective_success(violated!=NULL,reason);
+        if(SPATFILTER!=0) exact_spatfilter_any=1;
+    }
     exact_sh_require_config_int("ROWI",ROWI,0,0,nstage);
     exact_sh_require_config_int("NORMALIZE",NORMALIZE,0,0,nstage);
     if(OPT_STEP_SCALING==0){
@@ -825,6 +849,7 @@ if(OPT_PRECOND!=0){
     }
 }
 
+memset(&exact_spatfilter,0,sizeof(exact_spatfilter));
 memset(&exact_lbfgs,0,sizeof(exact_lbfgs));
 if(OPT_LBFGS==1){
     /* SH-LBFGS-01: pair storage for OPT_LBFGS_M pairs. */
@@ -951,6 +976,12 @@ if(exact_rec_taper!=NULL || exact_topo_taper!=NULL){
         exact_sh_require_collective_success(
                 visco_sh_exact_apply_topo_gain(exact_taper,exact_topo_gain,NX,NY),
                 "Exact SH topography-gain product failed.");
+}
+if(exact_spatfilter_any && exact_work_primary==NULL){
+    /* SH-SPATFILTER-01: work fields of the smoothed fallback direction. */
+    exact_work_primary = matrix(1,NY,1,NX);
+    exact_work_rho = matrix(1,NY,1,NX);
+    exact_work_q = matrix(1,NY,1,NX);
 }
 if(exact_mask_active){
     double exact_free_local=0.0, exact_free_global=0.0;
@@ -1132,6 +1163,37 @@ if(OPT_LBFGS==1){
         printf("Exact SH L-BFGS: stage %d sigma %e %e %e\n",nstage,
                exact_lbfgs_sigma[0],exact_lbfgs_sigma[1],exact_lbfgs_sigma[2]);
     }
+}
+if(SPATFILTER!=0){
+    /* SH-SPATFILTER-01: widths frozen from the stage's start model. The cell
+       set M is the update mask without the air nodes of SH_TOPO_FS
+       (contract 3); without a mask file the update mask holds air cells. */
+    float **exact_spatfilter_cells=exact_update_mask;
+    if(SH_TOPO_FS==1){
+        if(exact_spatfilter_mask==NULL) exact_spatfilter_mask=matrix(1,NY,1,NX);
+        for(exact_j=1;exact_j<=NY;exact_j++)
+            for(exact_i=1;exact_i<=NX;exact_i++)
+                exact_spatfilter_mask[exact_j][exact_i]=sh_topo_fs_is_air(exact_i,exact_j)
+                        ? 0.0f : exact_update_mask[exact_j][exact_i];
+        exact_spatfilter_cells=exact_spatfilter_mask;
+    }
+    exact_sh_require_collective_success(
+            visco_sh_exact_spatfilter_begin_stage(&exact_spatfilter,SPATFILTER,WD_DAMP,
+                    WD_DAMP1,FC_END,DH,INVMAT1,exact_base_primary,exact_base_rho,
+                    exact_spatfilter_cells,NX,NY,POS[1],POS[2],NXG,NYG),
+            "Exact SH spatial filter stage start failed.");
+    if(MYID==0){
+        printf("Exact SH spatial filter: stage %d SPATFILTER %d WD_DAMP %e WD_DAMP1 %e "
+               "FC_high %e Cbar %e sigma_x %e .. %e cells (%e .. %e m) "
+               "sigma_z %e .. %e cells (%e .. %e m)\n",nstage,SPATFILTER,WD_DAMP,
+               SPATFILTER==4 ? WD_DAMP1 : WD_DAMP,FC_END,exact_spatfilter.cbar,
+               exact_spatfilter.sx_min,exact_spatfilter.sx_max,
+               exact_spatfilter.sx_min*DH,exact_spatfilter.sx_max*DH,
+               exact_spatfilter.sz_min,exact_spatfilter.sz_max,
+               exact_spatfilter.sz_min*DH,exact_spatfilter.sz_max*DH);
+    }
+} else {
+    visco_sh_exact_spatfilter_free(&exact_spatfilter);
 }
 if(ITERMAX==0){
     /* FWI-OBJECTIVE-ONLY-01: objective of every shot at the loaded model with
@@ -1506,7 +1568,12 @@ exact_status=visco_sh_exact_build_steepest_subtractive_step(
     exact_step_scaling.weight_primary=exact_w_primary;
     exact_step_scaling.weight_rho=exact_w_rho;
     exact_step_scaling.weight_q=exact_w_q;
-    if(OPT_PRECOND==0 && exact_taper==NULL){
+    if(OPT_PRECOND==0 && SPATFILTER!=0){
+        /* SH-SPATFILTER-01: q = T^(1/2) S T^(1/2) g (T = 1 without tapers). */
+        exact_status=visco_sh_exact_spatfilter_build_step(&exact_spatfilter,
+                &exact_optimizer_boundary,&exact_step_scaling,exact_taper,
+                exact_work_primary,exact_work_rho,exact_work_q);
+    } else if(OPT_PRECOND==0 && exact_taper==NULL){
     exact_status=visco_sh_exact_build_scaled_steepest_step(
             &exact_optimizer_boundary,&exact_step_scaling);
     } else if(OPT_PRECOND==0){
@@ -1533,9 +1600,16 @@ exact_status=visco_sh_exact_build_steepest_subtractive_step(
                     visco_sh_exact_apply_taper_metric(exact_precond,exact_taper,NX,NY),
                     "Exact SH source-taper metric failed.");
         }
+        if(SPATFILTER!=0){
+            /* SH-SPATFILTER-01: q = P^(1/2) S P^(1/2) g with P the metric above. */
+            exact_status=visco_sh_exact_spatfilter_build_step(&exact_spatfilter,
+                    &exact_optimizer_boundary,&exact_step_scaling,exact_precond,
+                    exact_work_primary,exact_work_rho,exact_work_q);
+        } else {
         exact_status=visco_sh_exact_build_preconditioned_step(
                 &exact_optimizer_boundary,&exact_step_scaling,exact_precond,
                 exact_work_primary,exact_work_rho,exact_work_q);
+        }
     }
 }
 exact_sh_require_collective_success(exact_status,
@@ -1560,6 +1634,11 @@ if(OPT_LBFGS==1){
     exact_lbfgs_request.step_primary=exact_step_primary;
     exact_lbfgs_request.step_rho=exact_step_rho;
     exact_lbfgs_request.step_q=exact_step_q;
+    if(SPATFILTER!=0){
+        /* SH-SPATFILTER-01: H0 = D^(1/2) S D^(1/2), Euclidean descent test. */
+        exact_lbfgs_request.metric_apply=visco_sh_exact_spatfilter_apply;
+        exact_lbfgs_request.metric_context=&exact_spatfilter;
+    }
     exact_sh_require_collective_success(
             visco_sh_exact_lbfgs_step(&exact_lbfgs,&exact_lbfgs_request,
                     &exact_lbfgs_report),
@@ -1853,6 +1932,8 @@ if(exact_work_primary!=NULL) free_matrix(exact_work_primary,1,NY,1,NX);
 if(exact_work_rho!=NULL) free_matrix(exact_work_rho,1,NY,1,NX);
 if(exact_work_q!=NULL) free_matrix(exact_work_q,1,NY,1,NX);
 visco_sh_exact_lbfgs_free(&exact_lbfgs);
+visco_sh_exact_spatfilter_free(&exact_spatfilter);
+if(exact_spatfilter_mask!=NULL) free_matrix(exact_spatfilter_mask,1,NY,1,NX);
 free_matrix(exact_trial_primary,1,NY,1,NX);
 free_matrix(exact_trial_rho,1,NY,1,NX);
 free_matrix(exact_trial_q,1,NY,1,NX);
