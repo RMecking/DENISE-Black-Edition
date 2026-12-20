@@ -1,5 +1,14 @@
 """S6-STARTMODELL-01 F6: the soil-mask rules of the program (C) and of the tool (Python)
-give the same verdict and the same rule for the same masks (contract section 10)."""
+give the same verdict and the same rule for the same masks (contract section 10).
+
+The C check (``src/SH/sh_topo_fs.c``) stops at the first violated rule and checks
+in three stages: values, then column by column (no soil, height function,
+rule 1), then row by row (rules 2 and 3).  The tool lists every violated rule.
+A defect of an early stage can also break a later rule (an overhang leaves a
+narrow soil run), so the test takes the tool's rules of the earliest stage it
+reports and asks that this set equals the C rule.
+Marked ``integration``: it needs the program's C harness and MPI, so it runs
+locally and not in the hosted non-physics CI step."""
 
 from __future__ import annotations
 
@@ -24,6 +33,15 @@ CATEGORY = {
     "a vertical face is closer than h nodes to the left edge": "rule 3",
     "a vertical face is closer than h nodes to the right edge": "rule 3",
 }
+
+
+# stage of each rule in the C check
+STAGE = {"value": 0, "no soil": 1, "height function": 1, "rule 1": 1, "rule 2": 2, "rule 3": 2}
+
+
+def _first_stage(rules: set[str]) -> set[str]:
+    first = min(STAGE[r] for r in rules)
+    return {r for r in rules if STAGE[r] == first}
 
 
 def _python_verdict(mask: np.ndarray, root: Path, fd: int) -> set[str]:
@@ -55,7 +73,8 @@ def test_rejected_masks_agree(harness: Path, mpiexec: str, tmp_path: Path, fd: i
     c = _c_verdict(_harness(harness, mpiexec, mask, tmp_path, fd))
     py = _python_verdict(mask, tmp_path, fd)
     assert c and len(c) == 1, c
-    assert c <= py, (name, c, py)
+    assert py, (name, c, py)
+    assert _first_stage(py) == c, (name, c, py)
 
 
 @pytest.mark.integration
