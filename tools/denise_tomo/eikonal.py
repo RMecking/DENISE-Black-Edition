@@ -1,10 +1,12 @@
 """Factored eikonal solver by fast sweeping (contract section 4).
 
 ``T = T0 * tau`` with ``T0 = s_src * |x - x_src|``.  The same discrete scheme is
-implemented twice: a NumPy kernel that sweeps anti-diagonal by anti-diagonal and
-handles several sources at once, and a C kernel (``_eikonal.c``) that sweeps in
-lexicographic order.  Both orders read the same mix of updated and old neighbour
-values, so both converge to the same discrete solution.
+implemented twice: a NumPy kernel that handles several sources at once and a C
+kernel (``_eikonal.c``).  Both sweep anti-diagonal by anti-diagonal and update the
+nodes of one anti-diagonal from the values at its start (a buffer), so with
+``batch = 1`` they give bitwise equal times per source.  With a larger batch the
+NumPy kernel tests convergence for the whole batch, and ``tau`` may differ from
+the C kernel in the last digits (at most about 3e-12).
 
 Grid convention: arrays are ``[y, x]``; node ``(j, i)`` (0-based) lies at
 ``x = (i + 1) dh``, ``y = (j + 1) dh``.
@@ -44,7 +46,7 @@ class TravelTimes:
     tau: np.ndarray          # [nsrc, ny, nx], inf on air nodes
     sources: np.ndarray      # [nsrc, 2] exact (x, y) in m
     s_src: np.ndarray        # [nsrc] slowness at the source node
-    soil: np.ndarray         # [ny, nx] bool
+    soil: np.ndarray         # [ny, nx] bool, propagation domain (soil, plus skin nodes with surface_skin)
     dh: float
     sets: list               # sweep sets per source (or per batch) used
     backend: str
@@ -66,7 +68,7 @@ class TravelTimes:
         return self.tau[k] * self.t0(k, x[None, :], y[:, None])
 
     def tau_at(self, k: int, x: np.ndarray, y: np.ndarray) -> np.ndarray:
-        """``tau`` interpolated bilinearly over the soil nodes of each point's cell."""
+        """``tau`` interpolated bilinearly over the domain nodes (``soil``) of each point's cell."""
         return interpolate_soil(self.tau[k], self.soil, self.dh, x, y)
 
     def at(self, k: int, x, y) -> np.ndarray:

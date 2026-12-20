@@ -97,7 +97,11 @@ def check(cfg: dict, base: Path, *, progress=print) -> dict:
     raw = inp.picks - onset
     use = np.isfinite(raw) & (inp.offset > min_offset)
     near = use & (inp.offset <= bias_max)
-    c = float(np.median(raw[near])) if near.any() else 0.0
+    n_near = int(near.sum())
+    c = float(np.median(raw[near])) if n_near else 0.0
+    if not n_near:
+        # invert stops here; check is report-only, so it goes on with c = 0 and says so
+        progress(f"check: warning: no picks with {min_offset:g} m < offset <= {bias_max:g} m, constant c set to 0")
     kin = raw - c
     M1 = np.full((nshot, nrec), np.nan)
     M2 = M1.copy()
@@ -160,7 +164,7 @@ def check(cfg: dict, base: Path, *, progress=print) -> dict:
                        f"{M2[s, r]:.0f},{M3[s, r]:.4f},{M4[s, r] * 1e3:.3f},{int(same[s, r])}\n")
     summary = {"command": "check", "contract": "docs/s6_startmodell_01_contract.md", "f_start_hz": f, "T_ms": T * 1e3,
                "filter_order": order, "window_s": [minus, plus], "gamma": gamma, "offsetc_stf_m": offc,
-               "constant_c_ms": c * 1e3, "decimated_dt_s": dt_dec, "inputs": inp.files, "classes": rows}
+               "constant_c_ms": c * 1e3, "constant_c_traces": n_near, "decimated_dt_s": dt_dec, "inputs": inp.files, "classes": rows}
     (out_dir / "check.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
     (out_dir / "check.md").write_text(check_markdown(summary), encoding="utf-8")
     return summary
@@ -170,7 +174,9 @@ def check_markdown(s: dict) -> str:
     T = s["T_ms"]
     lines = ["# Phasenprüfung und Startbericht (S6-STARTMODELL-01)", "",
              f"Startfrequenz {s['f_start_hz']:g} Hz, T = {T:.1f} ms; kausaler Tiefpass Ordnung {s['filter_order']}; "
-             f"Fenster Pick − {1e3 * s['window_s'][0]:g} ms … + {1e3 * s['window_s'][1]:g} ms; Konstante c {s['constant_c_ms']:.2f} ms.", "",
+             f"Fenster Pick − {1e3 * s['window_s'][0]:g} ms … + {1e3 * s['window_s'][1]:g} ms; Konstante c {s['constant_c_ms']:.2f} ms "
+             + (f"(Median aus {s['constant_c_traces']} nahen Spuren)." if s.get("constant_c_traces", 1)
+                else "(keine nahen Spuren: c auf 0 gesetzt, Kinematik ohne Abgleich)."), "",
              f"Kinematik erfüllt: mindestens 90 % der Spuren mit |Pick − FD-Einsatz − c| ≤ T/4 ({T / 4:.1f} ms) und |Median| ≤ T/8 ({T / 8:.1f} ms).",
              f"Phase erfüllt: mindestens 80 % der Spuren mit gleicher Phase (|M2| ≤ 45° und |M4| ≤ T/8).", "",
              "| Offset (m) | Spuren | Kinematik | Anteil ≤ T/4 | Median (ms) | Phase | gleiche Phase | M1 (ms) | M2 (°) | M3 |",

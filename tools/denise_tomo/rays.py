@@ -1,9 +1,10 @@
 """Rays along -grad T and the travel-time sensitivity on a coarse grid (contract section 5).
 
 All rays of one shot are traced together.  A step of ``dh / 2`` goes along
-``-grad T`` (bilinear over soil nodes); if it would leave the soil or not lower
-``T``, the ray moves to the soil neighbour (8 neighbours) of its nearest node
-with the smallest ``T``.  Within ``r0`` of the source a straight segment ends it.
+``-grad T`` (bilinear over the propagation domain: soil nodes, plus skin nodes
+when ``surface_skin`` is on); if it would leave that domain or not lower ``T``,
+the ray moves to the domain neighbour (8 neighbours) of its nearest node with
+the smallest ``T``.  The model itself changes on soil nodes only.  Within ``r0`` of the source a straight segment ends it.
 """
 
 from __future__ import annotations

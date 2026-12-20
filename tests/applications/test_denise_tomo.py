@@ -1,6 +1,10 @@
 """S6-STARTMODELL-01: tests of the start-model tool (contract docs/s6_startmodell_01_contract.md).
 
 Synthetic cases only.  The full reference R1 runs with the ``extended`` marker.
+Note: the hosted non-physics CI step selects ``-m 'not integration'`` only, so the
+``extended`` R1 tests run there too (they build the C kernel with gcc; about
+2.5 minutes for this file).  Excluding them there would be a CI decision, not a
+change of these tests.
 """
 
 from __future__ import annotations
@@ -319,6 +323,14 @@ def test_check_end_to_end_flags_rotated_far_offsets(tmp_path):
     assert rows[(10, 25)]["kinematics_met"] and rows[(10, 25)]["phase_met"]
     assert rows[(25, 40)]["kinematics_met"] and not rows[(25, 40)]["phase_met"]
     assert abs(rows[(25, 40)]["M2_median_deg"]) >= 60
+    assert summary["constant_c_traces"] == 5      # offsets 1..5 m
+    # without traces below bias_offset_max check goes on with c = 0 and says so
+    cfg["inversion"] = {"bias_offset_max_m": 0.6}
+    said = []
+    summary = check(cfg, tmp_path, progress=said.append)
+    assert summary["constant_c_traces"] == 0 and summary["constant_c_ms"] == 0.0
+    assert any("constant c set to 0" in m for m in said)
+    assert "keine nahen Spuren" in (tmp_path / "out" / "check.md").read_text(encoding="utf-8")
 
 
 # F3 (contract section 10): grid of known rotations and shifts on far traces

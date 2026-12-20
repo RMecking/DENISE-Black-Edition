@@ -86,9 +86,11 @@ source position are fixed at the straight-path value
 `tau = (s_src + s) / (2 s_src)` (trapezoidal slowness; 1 in a homogeneous
 neighbourhood).
 
-Receiver times: `tau` interpolated bilinearly over the soil nodes of the
-receiver's cell (weights renormalised), times `T0` at the exact receiver
-position.
+Receiver times: `tau` interpolated bilinearly over the nodes of the
+propagation domain in the receiver's cell (soil nodes, and skin nodes when
+`surface_skin = true`; weights renormalised), times `T0` at the exact receiver
+position. Rays (section 5) may likewise pass through skin nodes; the model is
+still changed on soil nodes only.
 
 Two implementations of the same discrete scheme and order: a C kernel (built
 on request with a C compiler) and a NumPy kernel; their results are bitwise
@@ -108,8 +110,9 @@ rays are free; all others are 0, so the model keeps its start values where no
 data support it.
 
 Rays: from each receiver along `-grad T` (step `DH / 2`), bilinear gradient
-over soil nodes; if a step would leave the soil, the ray moves to the soil
-neighbour (8 neighbours) with the smallest `T`; inside `r0` a straight
+over the nodes of the propagation domain (section 4); if a step would leave
+that domain, the ray moves to the domain neighbour (8 neighbours) with the
+smallest `T`; inside `r0` a straight
 segment to the source. `G_ik = sum over segments of dl s_start(p) phi_k(p)`.
 
 Each outer pass solves with LSQR (SciPy, `atol = btol = 1e-10`)
@@ -129,7 +132,8 @@ Measures:
 - relative (default): `d = pick - onset_FD - c`, `onset_FD` = first time
   the envelope (Hilbert magnitude) of the unfiltered synthetic of the start
   model reaches 10 % of its trace maximum; `c` = median of `pick - onset_FD`
-  over offsets `0.55 .. bias_offset_max` (default 5 m). The residual of pass
+  over offsets `min_offset < offset <= bias_offset_max` (defaults 0.55 m
+  and 5 m). The residual of pass
   `n` is `d - (T_n - T_start)`.
 - absolute: `d = pick - T_start`, one free unregularised constant shift.
 
@@ -172,6 +176,10 @@ mean diagonal); window 1 on `[pick - TWLENGTH_MINUS, pick + TWLENGTH_PLUS]`,
 | M2 | phase rotation (5 degree steps) of the synthetic with the largest correlation at lag 0 |
 | M3 | correlation at lag 0 |
 | M4 | `(pick - onset_FD - c) - M1` |
+
+`c` is the constant of section 5 (median over offsets `min_offset < offset <= bias_offset_max`). Without
+such traces `invert` stops, while `check` sets `c = 0`, warns and writes the number
+of traces behind `c` into its report.
 
 Same phase: `|M2| <= 45 deg` and `|M4| <= T/8`. Per offset class (default
 edges 0.55, 10, 25, 40, 80 m): kinematics met if at least 90 % of the traces
