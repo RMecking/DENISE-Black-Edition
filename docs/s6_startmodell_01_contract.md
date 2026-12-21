@@ -359,3 +359,53 @@ in the section-11 run S2 for SH, arm R, is recorded as "narrowly met, not
 robust" (0.487 against 0.50; 0.536 with noise, report only). The section-10
 value (0.513, narrowly missed) stays in the record. A2 for SH, arm A, stays
 missed (0.584).
+
+## 12. Fixed constant (TOMO-FIXC-01, Owner decisions 21.12.)
+
+A slow cover layer and a constant time shift are hard to tell apart. The
+Owner decided that the constant can be prescribed. Sections 1-11, their limits
+and their references are unchanged, and so are all results without the option.
+
+- `inversion.constant_c_ms`: the constant in ms. Missing or `null` means
+  "estimate", as before. **Zero is a prescribed constant of 0 ms.** Anything
+  but a finite number is refused.
+- Absolute mode: `c` is the prescribed value and the free shift is no unknown
+  of the system; the total shift equals the prescribed value.
+- Relative mode (also the default when `mode` is missing): the option is
+  refused. Its `c` ties the picks to the FD onsets and is another quantity.
+- `build` holds the shift at the same value and fits `v0` and `g` only.
+- Report: `constant_c_source` is `fixed` or `estimated`. With a fixed constant
+  `near_offset_check` gives the median start residual in the smallest occupied
+  offset class; beyond 10 ms the report shows a warning, not an error. The
+  median is taken before the `max_abs_residual` selection, so that a wrong
+  constant cannot hide itself by dropping the near picks. If no pick
+  is left, `invert` stops.
+
+**Reference K3** (`tests/utilities/s6_fixc_case.py`, fixed before its run):
+600 m/s, 15 m thick, over 1500 m/s; picks from the closed formula, 8 ms
+constant, 0.5 ms noise; both arms start from `v = 900 m/s + 4 1/s d`.
+Criterion: the error of the cover base in arm X (fixed 8 ms) is at most half
+of that in arm F (estimated), and arm F puts more than half of the cover delay
+(22.9 ms) into the constant.
+
+| Arm | Constant (ms) | Base (m), true 15 | Error (m) | rms start / end (ms) |
+| --- | --- | --- | --- | --- |
+| F, estimated | 25.5 (17.5 too much) | 10.0 | 5.0 | 28.2 / 4.0 |
+| X, fixed 8 | 8.0 | 7.5 | 7.5 | 28.1 / 14.4 |
+| X3, fixed 3 (report only) | 3.0 | 7.5 | 7.5 | 28.6 / 16.3 |
+| X13, fixed 13 (report only) | 13.0 | 10.0 | 5.0 | 27.8 / 11.1 |
+
+**K3 is missed in both parts.** The case and the criterion were not changed.
+The fixed constant alone does not find the cover from this start: the
+inversion stops after a rejected pass far above the noise.
+
+Report only, estimated gradient of `build` in the same case (true surface
+velocity 600 m/s): 1427 m/s with the constant estimated (50.0 ms), 770 m/s with
+the constant fixed at 8 ms.
+
+Diagnosis after the miss (exploratory, no criterion): each arm started from
+its own `build` model. With the constant fixed at 8 ms in `build` and `invert`
+the rms falls from 8.4 to 0.52 ms and the base lies at 17.5 m (error 2.5 m).
+With the constant estimated the total shift is 50.0 ms and no cover is found.
+The option should therefore be used in `build` and `invert` together; this is
+an observation in one case, not a passed reference.

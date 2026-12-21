@@ -21,7 +21,7 @@ import pytest
 from tools.denise_case.model_io import read_grid, write_grid
 from tools.denise_tomo import eikonal, reference
 from tools.denise_tomo.check import check, trace_measures
-from tools.denise_tomo.core import fd_onsets, build, gradient_times, invert, write_invert_outputs
+from tools.denise_tomo.core import ConfigError, fd_onsets, build, gradient_times, invert, write_invert_outputs
 from tools.denise_tomo.mask import check_mask, depth_below_terrain
 from tools.denise_tomo.picks import PickError, read_denise_picks, read_seissorc_csv
 from tools.denise_tomo.rays import CoarseGrid, sensitivity
@@ -226,6 +226,118 @@ def test_build_and_invert_small_case(tmp_path):
     assert np.array_equal(v[soil & ~supported], vb[soil & ~supported])
     assert np.array_equal(v[~soil], vb[~soil])
     assert (tmp_path / "out" / "report.md").read_text(encoding="utf-8").startswith("# Startmodell-Korrektur")
+
+
+# ---------------------------------------------------------------------------
+# fixed constant (TOMO-FIXC-01, contract section 12)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def fixc_case(tmp_path_factory, request):
+    """Small flat case; formula picks of a slow cover (150 over 300 m/s) with a true constant of 2 ms.
+    Uses the C kernel where a compiler exists, otherwise the (bitwise equal, slower) NumPy kernel."""
+    if _compiler():
+        request.getfixturevalue("c_kernel")
+    root = tmp_path_factory.mktemp("fixc")
+    dh, nx, ny = 0.5, 60, 24
+    soil = np.repeat((np.arange(ny) >= 1)[:, None], nx, axis=1)
+    write_grid(root / "mask.bin", soil.astype(np.float32))
+    xs, xr = np.array([5.0, 15.0, 25.0]), np.arange(2.0, 29.5, 1.0)
+    (root / "src.dat").write_text("3\n" + "".join(f"{x} 0.0 1.0 0.0 25.0 1.0 0.0 1\n" for x in xs), encoding="ascii")
+    (root / "rec.dat").write_text("".join(f"{x} 1.0\n" for x in xr), encoding="ascii")
+    for k, x in enumerate(xs):
+        r = np.abs(xr - x)
+        t = np.minimum(r / 150.0, r / 300.0 + 0.020) + 0.002
+        (root / f"pick{k + 1}.dat").write_text("".join(f"{v:.7f}\n" for v in t), encoding="ascii")
+    cfg = {"grid": {"nx": nx, "ny": ny, "dh": dh}, "wave": "SH", "mask": "mask.bin", "sources": "src.dat",
+           "receivers": "rec.dat", "picks": {"format": "denise", "prefix": "pick"}, "overwrite": True,
+           "offset_classes_m": [0.55, 5, 30],
+           "build": {"out_prefix": "start", "v0_m_s": 180, "g_1_s": 10, "overwrite": True, "qs": 30,
+                     "air": {"vs": 40, "rho": 1.25, "qs": 1000}},
+           "model": {"velocity_in": "start.vs", "velocity_out": "tomo.vs"},
+           "inversion": {"mode": "absolute", "cell_m": 1.0, "smoothing": [[10, 10]], "min_hits": 3,
+                         "max_passes": 1},
+           "output_dir": "out"}
+    build(cfg, root)
+    return root, cfg
+
+
+def _run_fixc(case, name, **inversion):
+    root, cfg = case
+    cfg = json.loads(json.dumps(cfg))
+    cfg["inversion"].update(inversion)
+    cfg["model"]["velocity_out"] = f"{name}.vs"
+    cfg["output_dir"] = f"out_{name}"
+    summary = write_invert_outputs(invert(cfg, root, progress=lambda m: None), cfg, root)
+    return summary, (root / f"{name}.vs").read_bytes(), (root / f"out_{name}" / "report.md").read_text(encoding="utf-8")
+
+
+def test_constant_missing_or_null_is_estimated(fixc_case):
+    a, model_a, text = _run_fixc(fixc_case, "missing")
+    b, model_b, _ = _run_fixc(fixc_case, "null", constant_c_ms=None)
+    assert model_a == model_b
+    for s in (a, b):
+        assert s["constant_c_source"] == "estimated" and s["near_offset_check"] is None
+        h = s["results"][0]["history"][1]
+        assert h["unknowns"] == h["free_nodes"] + 1
+    assert "ms (geschätzt)" in text and "Hinweis" not in text
+
+
+@pytest.mark.parametrize("value", [2.0, 0, 0.0, -1.5])
+def test_fixed_constant_is_held_without_a_free_unknown(fixc_case, value):
+    s, _, text = _run_fixc(fixc_case, f"fixed_{value}", constant_c_ms=value)
+    r = s["results"][0]
+    assert s["constant_c_source"] == "fixed" and s["constant_c_ms"] == value
+    assert r["absolute_total_shift_ms"] == value and r["absolute_shift_ms"] == 0.0
+    h = r["history"][1]
+    assert h["unknowns"] == h["free_nodes"] > 0
+    assert "ms (fest vorgegeben)" in text
+
+
+@pytest.mark.parametrize("value", [2.0, 0, 0.0])
+def test_build_uses_the_fixed_constant(fixc_case, value):
+    root, cfg = fixc_case
+    cfg = json.loads(json.dumps(cfg))
+    del cfg["build"]["v0_m_s"], cfg["build"]["g_1_s"]
+    free = build(dict(cfg, build=dict(cfg["build"], out_prefix="b_free")), root)["estimate"]
+    cfg["inversion"]["constant_c_ms"] = value
+    fixed = build(dict(cfg, build=dict(cfg["build"], out_prefix="b_fixed")), root)["estimate"]
+    assert free["constant_c_source"] == "estimated" and free["shift_ms"] != value
+    assert fixed["constant_c_source"] == "fixed" and fixed["shift_ms"] == value
+    assert (fixed["v0_m_s"], fixed["g_1_s"]) != (free["v0_m_s"], free["g_1_s"])
+
+
+@pytest.mark.parametrize("value", ["8", True, False, float("nan"), float("inf"), [8.0]])
+def test_invalid_constant_is_refused(fixc_case, value):
+    root, cfg = fixc_case
+    cfg = dict(cfg, inversion=dict(cfg["inversion"], constant_c_ms=value))
+    for command in (build, invert):
+        with pytest.raises(ConfigError, match="constant_c_ms must be a finite number"):
+            command(cfg, root)
+
+
+@pytest.mark.parametrize("mode", [{"mode": "relative"}, {}])
+@pytest.mark.parametrize("value", [8.0, 0])
+def test_fixed_constant_is_refused_in_the_relative_mode(fixc_case, mode, value):
+    root, cfg = fixc_case
+    cfg = dict(cfg, inversion={"constant_c_ms": value, **mode})
+    for command in (build, invert):
+        with pytest.raises(ConfigError, match="needs inversion.mode = absolute"):
+            command(cfg, root)
+
+
+def test_fixed_constant_near_offset_warning(fixc_case):
+    s, _, text = _run_fixc(fixc_case, "near_ok", constant_c_ms=2.0)
+    assert s["near_offset_check"]["warning"] is False and "Hinweis" not in text
+    # with -20 ms the near residuals lie beyond max_abs_residual_ms; the check still sees them
+    s, _, text = _run_fixc(fixc_case, "near_bad", constant_c_ms=-20.0, max_abs_residual_ms=15.0)
+    near = s["near_offset_check"]
+    assert near["warning"] is True and near["median_ms"] > 15.0
+    assert s["results"][0]["classes_before"][0]["n"] < near["n"]
+    assert "**Hinweis:**" in text
+    with pytest.raises(ConfigError, match="no picks left"):
+        _run_fixc(fixc_case, "none", constant_c_ms=500.0)
 
 
 # ---------------------------------------------------------------------------
