@@ -645,14 +645,26 @@ def _near_offset_de(check: dict | None) -> list[str]:
         return []
     return [f"- **Hinweis:** Bei der festen Konstante liegt der Median der Start-Reste bei {check['offset_m'][0]:g}–"
             f"{check['offset_m'][1]:g} m Offset ({check['n']} Spuren) bei {check['median_ms']:+.1f} ms, also mehr als "
-            f"{check['limit_ms']:g} ms neben null. Konstante, Picks oder Startmodell prüfen."]
+            f"{check['limit_ms']:g} ms neben null. Der Wert misst Konstante, Picks und Startmodell zusammen. Er zeigt nicht, "
+            "welches davon abweicht: Auch bei richtiger Konstante erscheint der Hinweis, wenn das Startmodell oben nicht "
+            "passt, und ohne Hinweis kann die Konstante falsch sein."]
+
+
+def _constant_de(s: dict) -> str:
+    """The constant as text.  Estimated in the absolute mode, ``constant_c_ms`` is only the start value: the free
+    shift of the passes comes on top, and the total differs per smoothing."""
+    if s["constant_c_source"] == "fixed":
+        return f"Konstante c: {s['constant_c_ms']:.2f} ms (fest vorgegeben)"
+    if s["mode"] == "relative":
+        return f"Konstante c: {s['constant_c_ms']:.2f} ms (geschätzt)"
+    return (f"Konstante c, nur Startwert: {s['constant_c_ms']:.2f} ms (Median der Start-Reste); "
+            "geschätzte Gesamtverschiebung je Glättung siehe unten")
 
 
 def invert_markdown(s: dict) -> str:
-    source = "fest vorgegeben" if s["constant_c_source"] == "fixed" else "geschätzt"
     lines = ["# Startmodell-Korrektur (S6-STARTMODELL-01)", "",
              f"- Welle: {s['wave']}; Messgröße: {'relativ (Pick − FD-Einsatz)' if s['mode'] == 'relative' else 'absolut (Pick − Löserzeit)'}",
-             f"- Löser: {s['solver']} ({s['backend']}), Ordnung {s['order']}; Spuren: {s['n_obs']}; Konstante c: {s['constant_c_ms']:.2f} ms ({source})",
+             f"- Löser: {s['solver']} ({s['backend']}), Ordnung {s['order']}; Spuren: {s['n_obs']}; {_constant_de(s)}",
              *_near_offset_de(s["near_offset_check"]),
              "- Dispersion: " + (f"umgerechnet von {s['dispersion']['pick_frequency_hz']:g} Hz (Picks) auf "
                                  f"{s['dispersion']['reference_frequency_hz']:g} Hz (FL[1]); Faktor "
@@ -666,8 +678,10 @@ def invert_markdown(s: dict) -> str:
         lines.append("")
     for r in s["results"]:
         lines += [f"## Glättung {r['smoothing'][0]:g} / {r['smoothing'][1]:g}", "",
-                  f"Modell: `{r['model']['path']}` (sha256 {r['model']['sha256'][:12]}…). Abbruch: {_stop_de(r['stop'])}.", "",
-                  "| Durchgang | Rest rms (ms) | Median (ms) | größte Änderung | angenommen |", "|---:|---:|---:|---:|---|"]
+                  f"Modell: `{r['model']['path']}` (sha256 {r['model']['sha256'][:12]}…). Abbruch: {_stop_de(r['stop'])}.", ""]
+        if s["mode"] == "absolute" and s["constant_c_source"] == "estimated":
+            lines += [f"Geschätzte Gesamtverschiebung (Startwert und freie Verschiebung): {r['absolute_total_shift_ms']:.2f} ms.", ""]
+        lines += ["| Durchgang | Rest rms (ms) | Median (ms) | größte Änderung | angenommen |", "|---:|---:|---:|---:|---|"]
         for h in r["history"]:
             # computed outside the f-string: nested quotes need Python >= 3.12, CI has 3.10
             change = "" if "max_change" not in h else f"{100 * h['max_change']:.1f} %"

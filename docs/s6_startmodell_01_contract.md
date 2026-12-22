@@ -379,7 +379,12 @@ and their references are unchanged, and so are all results without the option.
   offset class; beyond 10 ms the report shows a warning, not an error. The
   median is taken before the `max_abs_residual` selection, so that a wrong
   constant cannot hide itself by dropping the near picks. If no pick
-  is left, `invert` stops.
+  is left, `invert` stops. The median contains the error of the start model as
+  well, so the warning neither proves nor excludes a wrong constant: in K3
+  below it appears with the true 8 ms (+11.1 ms) and not with 13 ms (+6.1 ms).
+- With the constant estimated in absolute mode, `constant_c_ms` is only the
+  start value. `report.md` says so and gives the total shift per smoothing
+  (`absolute_total_shift_ms` in `report.json`).
 
 **Reference K3** (`tests/utilities/s6_fixc_case.py`, fixed before its run):
 600 m/s, 15 m thick, over 1500 m/s; picks from the closed formula, 8 ms

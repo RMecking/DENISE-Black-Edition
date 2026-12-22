@@ -21,7 +21,8 @@ import pytest
 from tools.denise_case.model_io import read_grid, write_grid
 from tools.denise_tomo import eikonal, reference
 from tools.denise_tomo.check import check, trace_measures
-from tools.denise_tomo.core import ConfigError, fd_onsets, build, gradient_times, invert, write_invert_outputs
+from tools.denise_tomo.core import (ConfigError, _constant_de, fd_onsets, build, gradient_times, invert,
+                                    write_invert_outputs)
 from tools.denise_tomo.mask import check_mask, depth_below_terrain
 from tools.denise_tomo.picks import PickError, read_denise_picks, read_seissorc_csv
 from tools.denise_tomo.rays import CoarseGrid, sensitivity
@@ -281,7 +282,12 @@ def test_constant_missing_or_null_is_estimated(fixc_case):
         assert s["constant_c_source"] == "estimated" and s["near_offset_check"] is None
         h = s["results"][0]["history"][1]
         assert h["unknowns"] == h["free_nodes"] + 1
-    assert "ms (geschätzt)" in text and "Hinweis" not in text
+    # the start value must not pass for the result: the report shows the total shift as well
+    total = a["results"][0]["absolute_total_shift_ms"]
+    assert abs(total - a["constant_c_ms"]) > 0.01
+    assert f"nur Startwert: {a['constant_c_ms']:.2f} ms" in text and "(geschätzt)" not in text
+    assert f"Geschätzte Gesamtverschiebung (Startwert und freie Verschiebung): {total:.2f} ms." in text
+    assert "Hinweis" not in text
 
 
 @pytest.mark.parametrize("value", [2.0, 0, 0.0, -1.5])
@@ -292,7 +298,7 @@ def test_fixed_constant_is_held_without_a_free_unknown(fixc_case, value):
     assert r["absolute_total_shift_ms"] == value and r["absolute_shift_ms"] == 0.0
     h = r["history"][1]
     assert h["unknowns"] == h["free_nodes"] > 0
-    assert "ms (fest vorgegeben)" in text
+    assert f"Konstante c: {value:.2f} ms (fest vorgegeben)" in text and "Gesamtverschiebung" not in text
 
 
 @pytest.mark.parametrize("value", [2.0, 0, 0.0])
@@ -327,6 +333,11 @@ def test_fixed_constant_is_refused_in_the_relative_mode(fixc_case, mode, value):
             command(cfg, root)
 
 
+def test_relative_report_keeps_the_estimated_constant():
+    s = {"mode": "relative", "constant_c_source": "estimated", "constant_c_ms": 26.64}
+    assert _constant_de(s) == "Konstante c: 26.64 ms (geschätzt)"
+
+
 def test_fixed_constant_near_offset_warning(fixc_case):
     s, _, text = _run_fixc(fixc_case, "near_ok", constant_c_ms=2.0)
     assert s["near_offset_check"]["warning"] is False and "Hinweis" not in text
@@ -335,7 +346,7 @@ def test_fixed_constant_near_offset_warning(fixc_case):
     near = s["near_offset_check"]
     assert near["warning"] is True and near["median_ms"] > 15.0
     assert s["results"][0]["classes_before"][0]["n"] < near["n"]
-    assert "**Hinweis:**" in text
+    assert "**Hinweis:**" in text and "Er zeigt nicht, welches davon abweicht" in text
     with pytest.raises(ConfigError, match="no picks left"):
         _run_fixc(fixc_case, "none", constant_c_ms=500.0)
 
