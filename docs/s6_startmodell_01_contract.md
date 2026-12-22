@@ -409,3 +409,9 @@ the rms falls from 8.4 to 0.52 ms and the base lies at 17.5 m (error 2.5 m).
 With the constant estimated the total shift is 50.0 ms and no cover is found.
 The option should therefore be used in `build` and `invert` together; this is
 an observation in one case, not a passed reference.
+
+**Acceptance with a limited claim (Owner, 22.12.):** the constant can be
+prescribed, and without the option the results are bitwise unchanged. It is
+**not** claimed that the option alone recovers a cover layer better: the
+evidence fixed for that in advance, K3, is missed. The benefit depends on the
+start model.
