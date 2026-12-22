@@ -1,0 +1,209 @@
+/*------------------------------------------------------------------------
+ *  P6-C1-VORWAERTS-01: one shot on the terrain-following SBP grid, called by
+ *  FD_PSV() instead of psv() when PSV_TOPO_C1 = 1
+ *  (docs/p6_c1_vorwaerts_01_contract.md).
+ *  ----------------------------------------------------------------------*/
+
+#include "fd.h"
+#include "psv_topo_c1.h"
+
+#define TEXT 512
+#define ENERGY_SAMPLES 400
+
+double *psv_topo_c1_traces = NULL;
+
+/* bilinear weights in grid coordinates; h_rows: rows 0, DH/2, 3DH/2, ..;
+ * offset: position of column 0 */
+static struct psv_c1_point locate(const struct psv_topo_c1 *g, double x, double eta, int h_rows, double offset) {
+	struct psv_c1_point p;
+	double fi = (x - offset) / g->dh, fj = eta / g->dh, a, b;
+	int i0, j0, rows = h_rows ? g->nh : g->nr;
+	if (h_rows) fj = fj < 0.5 ? 2.0 * fj : (fj > g->N - 0.5 ? g->N + 2.0 * (fj - g->N + 0.5) : fj + 0.5);
+	if (fabs(fi - floor(fi + 0.5)) < 1.0e-9) fi = floor(fi + 0.5);
+	if (fabs(fj - floor(fj + 0.5)) < 1.0e-9) fj = floor(fj + 0.5);
+	i0 = min((int)floor(fi), g->nx - 2);
+	j0 = min((int)floor(fj), rows - 2);
+	if (i0 < 0 || j0 < 0) err(" P6-C1: a source or receiver lies outside the grid. ");
+	a = fi - i0;
+	b = fj - j0;
+	p.j[0] = j0;     p.i[0] = i0;     p.w[0] = (1.0 - a) * (1.0 - b);
+	p.j[1] = j0;     p.i[1] = i0 + 1; p.w[1] = a * (1.0 - b);
+	p.j[2] = j0 + 1; p.i[2] = i0;     p.w[2] = (1.0 - a) * b;
+	p.j[3] = j0 + 1; p.i[3] = i0 + 1; p.w[3] = a * b;
+	return p;
+}
+
+/* x, y in the coordinates of the input files; returns eta */
+static double place(const struct psv_topo_c1 *g, const char *what, int k, double x, double y, double *depth) {
+	char text[TEXT];
+	double xe = (g->nx - 1) * g->dh, xr = x - g->dh, yr = y - g->dh;
+	if (!isfinite(x) || !isfinite(y) || xr < g->sponge_w || xr > xe - g->sponge_w || yr > g->N * g->dh - g->sponge_w) {
+		snprintf(text, TEXT, " P6-C1: %s %d at x = %.6g m, y = %.6g m lies in the sponge or outside the model. ", what, k, x, y);
+		err(text);
+	}
+	*depth = psv_topo_c1_normal_depth(g, xr, yr);
+	if (*depth < g->dh * (1.0 - 1.0e-6)) {
+		snprintf(text, TEXT, " P6-C1: %s %d at x = %.6g m, y = %.6g m has normal depth %.6g m below the surface (surface at y = %.6g m); at least DH = %.6g m is required. ",
+		         what, k, x, y, *depth, g->dh + psv_topo_c1_surface(g, xr, NULL), g->dh);
+		err(text);
+	}
+	return psv_topo_c1_eta(g, xr, yr);
+}
+
+/* receiver positions once more, in double precision and not rounded */
+static double *read_receivers(int ishot, int ntr) {
+	extern char REC_FILE[STRING_SIZE];
+	extern int READREC;
+	extern float REFREC[4];
+	char name[STRING_SIZE + 32];
+	double *xy = (double *)malloc((size_t)(2 * ntr + 1) * sizeof(double)), x, y;
+	int k = 0, found = 0;
+	FILE *fp;
+	if (READREC == 1) snprintf(name, sizeof(name), "%s.dat", REC_FILE);
+	else snprintf(name, sizeof(name), "%s_shot_%i.dat", REC_FILE, ishot);
+	fp = fopen(name, "r");
+	if (!fp || !xy) err(" P6-C1: the receiver file could not be opened. ");
+	while (fscanf(fp, "%lf%lf", &x, &y) == 2) {
+		if (k < ntr) { xy[2 * k] = x + (double)REFREC[1]; xy[2 * k + 1] = y + (double)REFREC[2]; k++; }
+		found++;
+	}
+	fclose(fp);
+	if (found != ntr) err(" P6-C1: the number of receivers differs from the receiver file (two receivers on the same grid node are not supported, and every line needs x and y). ");
+	return xy;
+}
+
+/* DENISE rate (s[n+1] - s[n-1])/DT of psource.c for one source */
+static void source_rate(double *rate, const float *spos, const float *signal) {
+	extern int NT, QUELLART, N_ORDER;
+	extern float DT;
+	double dt = (double)DT, fc = (double)spos[5], ts = 1.0 / fc, tau;
+	double *s = (double *)calloc((size_t)NT + 2, sizeof(double));
+	int n;
+	if (!s) err(" PSV_TOPO_C1: allocation of the source signal failed. ");
+	for (n = 1; n <= NT; n++) {
+		if (QUELLART == 1 && N_ORDER == 0) {
+			tau = PI * (n * dt - 1.5 * ts - (double)spos[4]) / (1.5 * ts);
+			s[n] = (double)spos[6] * (1.0 - 4.0 * tau * tau) * exp(-2.0 * tau * tau);
+		} else s[n] = (double)signal[n];
+	}
+	for (n = 1; n <= NT; n++) rate[n] = (s[n + 1] - s[n - 1]) / dt;
+	free(s);
+}
+
+static void add_source(struct psv_topo_c1 *g, const struct psv_c1_point *p, double amp) {
+	int k;
+	for (k = 0; k < 4; k++) {
+		int j = p->j[k], i = p->i[k];
+		double v;
+		if (p->w[k] == 0.0) continue;
+		v = amp * p->w[k] / (g->H[j] * (1.0 + g->s_i[i] * g->dw_r[j]));
+		psv_c1_row(g, g->sxx, j)[i] += v;
+		psv_c1_row(g, g->syy, j)[i] += v;
+	}
+}
+
+static double pick(struct psv_topo_c1 *g, double *f, const struct psv_c1_point *p) {
+	double v = 0.0;
+	int k;
+	for (k = 0; k < 4; k++) v += p->w[k] * psv_c1_row(g, f, p->j[k])[p->i[k]];
+	return v;
+}
+
+void psv_topo_c1(struct matPSV *matPSV, struct seisPSV *seisPSV, struct acq *acq, int ishot, int nsrc, int ntr) {
+	extern int NT, NDT, RUN_MULTIPLE_SHOTS;
+	extern char SEIS_FILE_VX[STRING_SIZE];
+	extern FILE *FP;
+	struct psv_topo_c1 grid, *g = &grid;
+	struct psv_c1_point *src, *rx, *ry;
+	double **rate, *xy, *vx_old = NULL, *vy_old = NULL, fc_min = INFINITY, eta, depth, es = 0.0;
+	double t0 = MPI_Wtime();
+	size_t bytes;
+	int k, n, ns = RUN_MULTIPLE_SHOTS ? 1 : nsrc, every = max(1, NT / ENERGY_SAMPLES);
+	char name[STRING_SIZE + 32], text[TEXT];
+	FILE *out;
+
+	for (k = 1; k <= ns; k++) {
+		int l = RUN_MULTIPLE_SHOTS ? ishot : k;
+		if ((int)acq->srcpos[8][l] != 1) err(" P6-C1: PSV_TOPO_C1=1 supports explosive sources only (source type 1). ");
+		if (!(acq->srcpos[5][l] > 0.0f)) err(" P6-C1: the source frequency must be > 0. ");
+		fc_min = fmin(fc_min, (double)acq->srcpos[5][l]);
+	}
+	psv_topo_c1_setup(g, matPSV->ppi, matPSV->pu, matPSV->prho, fc_min, FP);
+
+	snprintf(name, sizeof(name), "%s.topo_c1.shot%d", SEIS_FILE_VX, ishot);
+	out = fopen(name, "w");
+	if (!out) { snprintf(text, TEXT, " P6-C1: the report file could not be written: %s ", name); err(text); }
+	fprintf(out, "# P6-C1-VORWAERTS-01 report; positions in the coordinates of the input files (node i at i*DH)\n");
+	fprintf(out, "grid nx %d ny %d dh %.17g dt %.17g nt %d ndt %d\n", g->nx, g->nr, g->dh, g->dt, NT, NDT);
+	fprintf(out, "time sample n of the solver belongs to t = n*DT\n");
+	fprintf(out, "surface_range h_max %.17g relief %.17g slope_max %.17g radius_min %.17g\n", g->h_max, g->s_max, g->slope_max, g->radius_min);
+	fprintf(out, "strip eta_d %.17g j_min %.17g\n", g->eta_d, g->j_min);
+	fprintf(out, "step omega %.17g vp_max %.17g dt_max %.17g\n", g->omega, g->vp_max, g->dt_max);
+	fprintf(out, "sponge width %.17g rate %.17g\n", g->sponge_w, g->sponge_rate);
+
+	src = (struct psv_c1_point *)malloc((size_t)ns * sizeof(*src));
+	rx = (struct psv_c1_point *)malloc((size_t)(ntr + 1) * sizeof(*rx));
+	ry = (struct psv_c1_point *)malloc((size_t)(ntr + 1) * sizeof(*ry));
+	rate = dmatrix(1, ns, 1, NT);
+	if (!src || !rx || !ry) err(" PSV_TOPO_C1: allocation of the acquisition failed. ");
+	fprintf(out, "# source k x y eta normal_depth\n");
+	for (k = 1; k <= ns; k++) {
+		float spos[9];
+		int l = RUN_MULTIPLE_SHOTS ? ishot : k;
+		for (n = 1; n <= 8; n++) spos[n] = acq->srcpos[n][l];
+		eta = place(g, "source", l, (double)spos[1], (double)spos[2], &depth);
+		src[k - 1] = locate(g, (double)spos[1] - g->dh, eta, 0, 0.0);
+		source_rate(rate[k], spos, acq->signals[k]);
+		fprintf(out, "source %d %.17g %.17g %.17g %.17g\n", l, (double)spos[1], (double)spos[2], eta, depth);
+	}
+	xy = read_receivers(ishot, ntr);
+	fprintf(out, "# receiver k x y eta normal_depth\n");
+	for (k = 0; k < ntr; k++) {
+		eta = place(g, "receiver", k + 1, xy[2 * k], xy[2 * k + 1], &depth);
+		rx[k] = locate(g, xy[2 * k] - g->dh, eta, 0, 0.5 * g->dh);
+		ry[k] = locate(g, xy[2 * k] - g->dh, eta, 1, 0.0);
+		fprintf(out, "receiver %d %.17g %.17g %.17g %.17g\n", k + 1, xy[2 * k], xy[2 * k + 1], eta, depth);
+	}
+	fprintf(out, "# surface i x y slope (y = DH + s)\n");
+	for (k = 0; k < g->nx; k++)
+		fprintf(out, "surface %d %.17g %.17g %.17g\n", k + 1, (k + 1) * g->dh, g->dh + g->s_i[k], g->ds_i[k]);
+	fprintf(out, "# energy n (per DH^2, before the source of step n+1)\n");
+
+	bytes = (size_t)g->nh * g->stride * sizeof(double);
+	vx_old = (double *)malloc(bytes);
+	vy_old = (double *)malloc(bytes);
+	if (!vx_old || !vy_old) err(" PSV_TOPO_C1: allocation of the energy fields failed. ");
+	for (n = 1; n <= NT; n++) {
+		int energy = (n > 1 && (n - 1) % every == 0);
+		if (energy) {
+			es = psv_topo_c1_stress_energy(g);
+			memcpy(vx_old, g->vx, bytes);
+			memcpy(vy_old, g->vy, bytes);
+		}
+		psv_topo_c1_velocity(g);
+		if (energy) {
+			es += psv_topo_c1_kinetic(g, vx_old, vy_old);
+			fprintf(out, "energy %d %.17g\n", n - 1, es);
+			if (!isfinite(es)) { fclose(out); err(" P6-C1: the wavefield is not finite; simulation is unstable. "); }
+		}
+		psv_topo_c1_stress(g);
+		for (k = 0; k < ns; k++) add_source(g, &src[k], rate[k + 1][n]);
+		psv_topo_c1_sponge(g);
+		for (k = 0; k < ntr; k++) {
+			double u = pick(g, g->vx, &rx[k]), v = pick(g, g->vy, &ry[k]);
+			(*seisPSV).sectionvx[k + 1][n] = (float)u;
+			(*seisPSV).sectionvy[k + 1][n] = (float)v;
+			if (psv_topo_c1_traces) {
+				size_t at = 2 * ((size_t)k * NT + n - 1);
+				psv_topo_c1_traces[at] = u;
+				psv_topo_c1_traces[at + 1] = v;
+			}
+		}
+	}
+	fclose(out);
+	fprintf(FP, " P6-C1: shot %d, %d steps in %.1f s; report in %s\n", ishot, NT, MPI_Wtime() - t0, name);
+	fflush(FP);
+	free(vx_old); free(vy_old); free(xy); free(src); free(rx); free(ry);
+	free_dmatrix(rate, 1, ns, 1, NT);
+	psv_topo_c1_free(g);
+}

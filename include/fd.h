@@ -687,6 +687,10 @@ void psv_fluid_contact_end(void);
 int psv_fluid_contact_seafloor_row(void);
 int psv_fluid_contact_fluid_row(int gj);
 void psv_fluid_contact_check_receivers(int **recpos, int ntr);
+
+/* P6-C1-VORWAERTS-01 (records 202-206): forward run over smooth topography. */
+void psv_topo_c1_check_config(void);
+void psv_topo_c1(struct matPSV *matPSV, struct seisPSV *seisPSV, struct acq *acq, int ishot, int nsrc, int ntr);
 float visco_psv_exact_surface_weight(int r);
 float visco_psv_exact_surface_sum(const float *hc);
 float visco_psv_exact_surface_ey(float ex, float q_old, float f, float g,
