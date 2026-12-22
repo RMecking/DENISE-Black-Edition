@@ -7,7 +7,7 @@
  *  mirror image.  Dh and Ph follow from
  *     Hh Dh = -(H D)^T + B,   Hh Ph = (H P)^T,
  *  B = e_{N+1} e_N^T - e_0 e_0^T.  The table is checked against its defining
- *  accuracy conditions in tests/test_psv_topo_c1.py.
+ *  accuracy conditions in tests/physics/test_psv_topo_c1.py.
  *  ----------------------------------------------------------------------*/
 
 #include "fd.h"

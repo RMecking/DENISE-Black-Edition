@@ -68,7 +68,7 @@ static double *read_receivers(int ishot, int ntr) {
 		found++;
 	}
 	fclose(fp);
-	if (found != ntr) err(" P6-C1: the number of receivers differs from the receiver file (two receivers on the same grid node are not supported, and every line needs x and y). ");
+	if (found != ntr) err(" P6-C1: the number of receivers differs from the receiver file (two receivers on the same grid node are not supported, every line needs x and y, and the last line needs a line end). ");
 	return xy;
 }
 

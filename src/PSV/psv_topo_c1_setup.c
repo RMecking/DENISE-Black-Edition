@@ -233,7 +233,7 @@ static void geometry(struct psv_topo_c1 *g, double lambda_s) {
 		double x = i * g->dh;
 		if ((x <= zone || x >= xe - zone) && fmax(fabs(g->ds_i[i]), fabs(g->ds_h[i])) > SLOPE_FLAT) {
 			snprintf(text, TEXT, " P6-C1: the surface must be level (slope <= %.0e) in the side sponge and one S wavelength (%.6g m) before it; slope %.4g at x = %.6g m. ",
-			         SLOPE_FLAT, lambda_s, g->ds_i[i], x + g->dh);
+			         SLOPE_FLAT, lambda_s, fabs(g->ds_h[i]) > fabs(g->ds_i[i]) ? g->ds_h[i] : g->ds_i[i], x + g->dh);
 			err(text);
 		}
 	}
