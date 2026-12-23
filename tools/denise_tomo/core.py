@@ -24,6 +24,7 @@ from .rays import CoarseGrid, sensitivity
 WAVES = {"SH": ("vs", ("vs", "rho", "qs")), "PSV-P": ("vp", ("vp", "vs", "rho", "qp", "qs")),
          "PSV-S": ("vs", ("vp", "vs", "rho", "qp", "qs"))}
 DEFAULT_CLASSES = (0.55, 10.0, 25.0, 40.0, 80.0)
+NEAR_OFFSET_WARNING_MS = 10.0
 
 
 class ConfigError(ValueError):
@@ -59,6 +60,21 @@ def load_config(path) -> tuple[dict, Path]:
     p = Path(path)
     cfg = json.loads(p.read_text(encoding="utf-8"))
     return cfg, p.resolve().parent
+
+
+def fixed_constant_ms(cfg: dict) -> float | None:
+    """``inversion.constant_c_ms`` (contract section 12): the prescribed constant in ms, or ``None``
+    if it is missing or null, i.e. to be estimated.  Zero is a prescribed constant."""
+    iv = cfg.get("inversion", {})
+    value = iv.get("constant_c_ms")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ConfigError(f"inversion.constant_c_ms must be a finite number in ms or null, not {value!r}")
+    if iv.get("mode", "relative") != "absolute":
+        raise ConfigError("inversion.constant_c_ms needs inversion.mode = absolute; "
+                          "the relative mode always estimates its constant")
+    return float(value)
 
 
 def _path(base: Path, value) -> Path:
@@ -216,8 +232,9 @@ def gradient_times(v0, g, r, ds, dr):
     return np.arccosh(1.0 + g * g * r * r / (2.0 * vs * vr)) / g
 
 
-def estimate_gradient(inp: Inputs, min_offset: float) -> dict:
-    """Least squares (soft-L1) of ``v0``, ``g`` and a constant shift to all selected picks."""
+def estimate_gradient(inp: Inputs, min_offset: float, constant_ms: float | None = None) -> dict:
+    """Least squares (soft-L1) of ``v0``, ``g`` and a constant shift to all selected picks.
+    With ``constant_ms`` the shift is held at that value and only ``v0`` and ``g`` are fitted."""
     sel = np.isfinite(inp.picks) & (inp.offset > min_offset)
     si, ri = np.nonzero(sel)
     t = inp.picks[sel]
@@ -230,13 +247,21 @@ def estimate_gradient(inp: Inputs, min_offset: float) -> dict:
     def res(p):
         return (gradient_times(p[0], p[1], r, ds, dr) + p[2] * 1e-3 - t) * 1e3
 
-    sol = least_squares(res, [v_init, 1.0, 0.0], bounds=([1.0, 0.0, -100.0], [1e4, 1e3, 100.0]), loss="soft_l1", f_scale=1.0)
-    v0, g, c = (float(x) for x in sol.x)
-    return {"v0_m_s": v0, "g_1_s": g, "shift_ms": c, "n_picks": int(sel.sum()),
-            "rms_ms": float(np.sqrt(np.mean(res(sol.x) ** 2)))}
+    if constant_ms is None:
+        x = least_squares(res, [v_init, 1.0, 0.0], bounds=([1.0, 0.0, -100.0], [1e4, 1e3, 100.0]),
+                          loss="soft_l1", f_scale=1.0).x
+    else:
+        fit = least_squares(lambda p: res((p[0], p[1], constant_ms)), [v_init, 1.0], bounds=([1.0, 0.0], [1e4, 1e3]),
+                            loss="soft_l1", f_scale=1.0).x
+        x = np.array([fit[0], fit[1], constant_ms])
+    v0, g, c = (float(q) for q in x)
+    return {"v0_m_s": v0, "g_1_s": g, "shift_ms": c,
+            "constant_c_source": "estimated" if constant_ms is None else "fixed", "n_picks": int(sel.sum()),
+            "rms_ms": float(np.sqrt(np.mean(res(x) ** 2)))}
 
 
 def build(cfg: dict, base: Path) -> dict:
+    constant = fixed_constant_ms(cfg)
     inp = load_inputs(cfg, base, need_picks=bool(cfg.get("picks")))
     b = cfg.get("build", {})
     min_offset = float(cfg.get("inversion", {}).get("min_offset_m", 0.55))
@@ -245,7 +270,7 @@ def build(cfg: dict, base: Path) -> dict:
     if v0 is None or g is None:
         if not cfg.get("picks"):
             raise ConfigError("build needs v0_m_s and g_1_s or picks to estimate them")
-        est = estimate_gradient(inp, min_offset)
+        est = estimate_gradient(inp, min_offset, constant)
         v0 = est["v0_m_s"] if v0 is None else float(v0)
         g = est["g_1_s"] if g is None else float(g)
     vmax = float(b.get("vmax_m_s", 1e9))
@@ -285,7 +310,8 @@ def build(cfg: dict, base: Path) -> dict:
         tm = np.full(inp.picks.shape, np.nan)
         for k in range(len(inp.sources)):
             tm[k] = tt.at(k, inp.receivers[:, 0], inp.receivers[:, 1])
-        resid = inp.picks - tm - (est["shift_ms"] * 1e-3 if est else 0.0)
+        shift_ms = est["shift_ms"] if est else (0.0 if constant is None else constant)
+        resid = inp.picks - tm - shift_ms * 1e-3
         resid[~sel] = np.nan
         result["eikonal_rms_ms"] = float(np.sqrt(np.nanmean(resid ** 2)) * 1e3)
         result["backend"] = tt.backend
@@ -334,7 +360,17 @@ def _times(tt, inp, obs_s, obs_r):
     return out
 
 
+def near_offset_check(offset, residual, edges, limit_ms: float = NEAR_OFFSET_WARNING_MS) -> dict | None:
+    """Median start residual in the smallest occupied offset class (contract section 12); ``None`` without one."""
+    for row in classes_table(offset, residual, edges):
+        if row["n"]:
+            return {"offset_m": row["offset_m"], "n": row["n"], "median_ms": row["median_ms"], "limit_ms": limit_ms,
+                    "warning": bool(abs(row["median_ms"]) > limit_ms)}
+    return None
+
+
 def invert(cfg: dict, base: Path, *, progress=print) -> dict:
+    constant = fixed_constant_ms(cfg)
     inp = load_inputs(cfg, base)
     iv = cfg.get("inversion", {})
     mode = iv.get("mode", "relative")
@@ -370,6 +406,8 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
     max_abs = float(iv.get("max_abs_residual_ms", 60.0)) * 1e-3
     bias_max = float(iv.get("bias_offset_max_m", 5.0))
     sigma_default = float(iv.get("sigma_ms", 1.0))
+    free_shift = mode == "absolute" and constant is None
+    near_check = None
     sel = np.isfinite(inp.picks) & (inp.offset > min_offset)
     progress("travel times in the start model")
     tt0 = solve(s0)
@@ -389,10 +427,19 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
         d_all = raw - c
     else:
         raw = inp.picks - T0_all
-        near = sel & (inp.offset <= bias_max)
-        c = float(np.median(raw[near])) if near.any() else float(np.median(raw[sel]))
+        if constant is None:
+            near = sel & (inp.offset <= bias_max)
+            c = float(np.median(raw[near])) if near.any() else float(np.median(raw[sel]))
+        else:
+            c = constant * 1e-3
         d_all = raw - c
+        if constant is not None:
+            # before the residual limit: a wrong constant must not hide itself by dropping the near picks
+            near_check = near_offset_check(inp.offset, np.where(sel, d_all, np.nan),
+                                           tuple(cfg.get("offset_classes_m", DEFAULT_CLASSES)))
     sel &= np.isfinite(d_all) & (np.abs(d_all) < max_abs)
+    if constant is not None and not sel.any():
+        raise ConfigError("no picks left: with the fixed constant_c_ms every residual exceeds max_abs_residual_ms")
     obs_s, obs_r = np.nonzero(sel)
     d = d_all[sel]
     sig = np.where(np.isfinite(inp.sigma[sel]), inp.sigma[sel], sigma_default)
@@ -446,13 +493,13 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
             fidx = np.nonzero(free)[0]
             Gf = (rr.G[:, fidx] * 1e3)
             blocks = [W @ Gf]
-            if mode == "absolute":
+            if free_shift:
                 blocks = [sparse.hstack([W @ Gf, W @ np.ones((len(d), 1))])]
-            ncol = fidx.size + (1 if mode == "absolute" else 0)
+            ncol = fidx.size + (1 if free_shift else 0)
 
             def pad(M):
                 M = M[:, fidx]
-                return sparse.hstack([M, sparse.csr_matrix((M.shape[0], 1))]) if mode == "absolute" else M
+                return sparse.hstack([M, sparse.csr_matrix((M.shape[0], 1))]) if free_shift else M
 
             A = sparse.vstack(blocks + [lx * pad(Dxx), lz * pad(Dzz), mu * pad(sparse.eye(cg.size, format="csr")[fidx])]).tocsr()
             b = np.concatenate([(r * 1e3) / sig, -lx * (Dxx @ x_tot), -lz * (Dzz @ x_tot), -mu * x_tot[fidx]])
@@ -463,7 +510,7 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
             x_new = x_tot.copy()
             x_new[fidx] += dx
             x_new = np.maximum(x_new, -0.9)
-            shift_new = shift + (float(sol[-1]) * 1e-3 if mode == "absolute" and ncol else 0.0)
+            shift_new = shift + (float(sol[-1]) * 1e-3 if free_shift and ncol else 0.0)
             v_old, _ = model_from(x_tot)
             v_new, s_new = model_from(x_new)
             progress(f"smoothing ({lx:g}, {lz:g}): pass {n}, travel times")
@@ -474,7 +521,7 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
             change = float(np.max(np.abs(v_new - v_old)[inp.soil] / v_old[inp.soil]))
             accepted = rms_new < rms
             history.append({"pass": n, "rms_ms": rms_new, "median_ms": float(np.median(r_new) * 1e3),
-                            "max_change": change, "free_nodes": int(free.sum()), "failed_rays": rr.failed,
+                            "max_change": change, "free_nodes": int(free.sum()), "unknowns": int(ncol), "failed_rays": rr.failed,
                             "accepted": accepted})
             free_last, hits_last, length_last, failed_last = free, rr.hits, rr.length_fine, rr.failed
             if not accepted:
@@ -497,7 +544,9 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
                         "shift_s": shift, "v": v_fin, "free": free_ever, "hits": hits_last,
                         "length_fine": length_last, "failed_rays": failed_last, "residual": r,
                         "roughness": float(np.sqrt(np.sum((Dxx @ x_tot) ** 2) + np.sum((Dzz @ x_tot) ** 2)))})
-    meta = {"mode": mode, "dispersion": disp, "surface_skin": skin, "constant_c_ms": c * 1e3, "n_obs": int(len(d)), "solver": solver,
+    meta = {"mode": mode, "dispersion": disp, "surface_skin": skin, "constant_c_ms": c * 1e3 if constant is None else constant,
+            "constant_c_source": "estimated" if constant is None else "fixed", "near_offset_check": near_check,
+            "n_obs": int(len(d)), "solver": solver,
             "backend": tt0.backend, "order": order, "main": main, "obs_shot": obs_s, "obs_rec": obs_r,
             "d": d, "t_start": t_start, "coarse": cg, "inputs": inp, "v0": v0, "sets_start": tt0.sets}
     return {"meta": meta, "results": results}
@@ -533,7 +582,8 @@ def write_invert_outputs(res: dict, cfg: dict, base: Path) -> dict:
     vout = cfg["model"]["velocity_out"]
     summary = {"command": "invert", "contract": "docs/s6_startmodell_01_contract.md", "wave": inp.wave,
                "mode": meta["mode"], "dispersion": meta["dispersion"], "surface_skin": meta["surface_skin"], "solver": meta["solver"], "backend": meta["backend"], "order": meta["order"],
-               "constant_c_ms": meta["constant_c_ms"], "n_obs": meta["n_obs"], "inputs": inp.files,
+               "constant_c_ms": meta["constant_c_ms"], "constant_c_source": meta["constant_c_source"],
+               "near_offset_check": meta["near_offset_check"], "n_obs": meta["n_obs"], "inputs": inp.files,
                "start_solver_sets": meta["sets_start"], "results": []}
     off = inp.offset[meta["obs_shot"], meta["obs_rec"]]
     before = classes_table(off, meta["d"], edges)
@@ -590,10 +640,32 @@ def _fmt(v, nd=1):
     return "–" if v is None else f"{v:.{nd}f}"
 
 
+def _near_offset_de(check: dict | None) -> list[str]:
+    if not check or not check["warning"]:
+        return []
+    return [f"- **Hinweis:** Bei der festen Konstante liegt der Median der Start-Reste bei {check['offset_m'][0]:g}–"
+            f"{check['offset_m'][1]:g} m Offset ({check['n']} Spuren) bei {check['median_ms']:+.1f} ms, also mehr als "
+            f"{check['limit_ms']:g} ms neben null. Der Wert misst Konstante, Picks und Startmodell zusammen. Er zeigt nicht, "
+            "welches davon abweicht: Auch bei richtiger Konstante erscheint der Hinweis, wenn das Startmodell oben nicht "
+            "passt, und ohne Hinweis kann die Konstante falsch sein."]
+
+
+def _constant_de(s: dict) -> str:
+    """The constant as text.  Estimated in the absolute mode, ``constant_c_ms`` is only the start value: the free
+    shift of the passes comes on top, and the total differs per smoothing."""
+    if s["constant_c_source"] == "fixed":
+        return f"Konstante c: {s['constant_c_ms']:.2f} ms (fest vorgegeben)"
+    if s["mode"] == "relative":
+        return f"Konstante c: {s['constant_c_ms']:.2f} ms (geschätzt)"
+    return (f"Konstante c, nur Startwert: {s['constant_c_ms']:.2f} ms (Median der Start-Reste); "
+            "geschätzte Gesamtverschiebung je Glättung siehe unten")
+
+
 def invert_markdown(s: dict) -> str:
     lines = ["# Startmodell-Korrektur (S6-STARTMODELL-01)", "",
              f"- Welle: {s['wave']}; Messgröße: {'relativ (Pick − FD-Einsatz)' if s['mode'] == 'relative' else 'absolut (Pick − Löserzeit)'}",
-             f"- Löser: {s['solver']} ({s['backend']}), Ordnung {s['order']}; Spuren: {s['n_obs']}; Konstante c: {s['constant_c_ms']:.2f} ms",
+             f"- Löser: {s['solver']} ({s['backend']}), Ordnung {s['order']}; Spuren: {s['n_obs']}; {_constant_de(s)}",
+             *_near_offset_de(s["near_offset_check"]),
              "- Dispersion: " + (f"umgerechnet von {s['dispersion']['pick_frequency_hz']:g} Hz (Picks) auf "
                                  f"{s['dispersion']['reference_frequency_hz']:g} Hz (FL[1]); Faktor "
                                  f"{s['dispersion']['factor_min']:.4f}–{s['dispersion']['factor_max']:.4f}"
@@ -606,8 +678,10 @@ def invert_markdown(s: dict) -> str:
         lines.append("")
     for r in s["results"]:
         lines += [f"## Glättung {r['smoothing'][0]:g} / {r['smoothing'][1]:g}", "",
-                  f"Modell: `{r['model']['path']}` (sha256 {r['model']['sha256'][:12]}…). Abbruch: {_stop_de(r['stop'])}.", "",
-                  "| Durchgang | Rest rms (ms) | Median (ms) | größte Änderung | angenommen |", "|---:|---:|---:|---:|---|"]
+                  f"Modell: `{r['model']['path']}` (sha256 {r['model']['sha256'][:12]}…). Abbruch: {_stop_de(r['stop'])}.", ""]
+        if s["mode"] == "absolute" and s["constant_c_source"] == "estimated":
+            lines += [f"Geschätzte Gesamtverschiebung (Startwert und freie Verschiebung): {r['absolute_total_shift_ms']:.2f} ms.", ""]
+        lines += ["| Durchgang | Rest rms (ms) | Median (ms) | größte Änderung | angenommen |", "|---:|---:|---:|---:|---|"]
         for h in r["history"]:
             # computed outside the f-string: nested quotes need Python >= 3.12, CI has 3.10
             change = "" if "max_change" not in h else f"{100 * h['max_change']:.1f} %"
