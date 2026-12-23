@@ -481,3 +481,10 @@ repository: first-arrival tomography of Marmousi-II (100 shots, 40000 picks,
 8 ms noise, smoothing (600, 300)). Limit S5: the relative rms error of Vp with
 the rule is at most 1.02 times that without. 0-1 km below the sea floor:
 10.81 % without, 10.49 % with; whole model: 12.76 % and 12.66 %; met.
+
+**Acceptance with a limited claim (Owner, 23.12.):** a pass that makes the
+residual grow can be repeated with a shorter step, and without the options all
+output files are byte-identical. In the synthetic case K3 with the correct
+constant prescribed, the inversion then finds the cover base and lowers the
+velocity in the cover. Its residual stays far above the noise: S3b is missed.
+**No** benefit is claimed for an estimated constant or for field data.
