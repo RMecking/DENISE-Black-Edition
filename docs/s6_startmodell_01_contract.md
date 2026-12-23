@@ -420,3 +420,64 @@ prescribed, and without the option the results are bitwise unchanged. It is
 **not** claimed that the option alone recovers a cover layer better: the
 evidence fixed for that in advance, K3, is missed. The benefit depends on the
 start model.
+
+## 13. Step halving and the constant of `check` (TOMO-SCHRITT-01, Owner decisions 23.12.)
+
+Without the two options every output file is byte-identical to before.
+Sections 1-12, their limits and their references are unchanged.
+
+**`inversion.step_halvings`**, an integer from 0 to 4. Missing, `null` or 0:
+a pass that makes the rms residual grow is rejected and the inversion stops,
+as in section 5. With `n > 0`:
+
+- The pass computes its increment as in section 5, clipping included. If the
+  rms does not fall, the same increment is tried again with the factors 1/2,
+  1/4, ... `2^-n`. Rays and solution of the system are kept; a free shift is
+  scaled by the same factor. The first trial with a smaller rms is taken.
+- The next pass starts again with the full increment. If no trial helps, the
+  pass is rejected and the inversion stops as before.
+- After a pass with a factor below 1 the two stop rules "rms fell by less than
+  5 %" and "largest model change below 1 %" do not count: a short step gains
+  little by itself. After a full step they count unchanged; "below the mean
+  pick uncertainty" and `max_passes` count for every pass.
+- Report, only with the option: `step_halvings`, and per pass `step_factor`,
+  `trials` and `rejected_rms_ms`.
+
+The rms of the data decides, not the regularised objective, so a smaller step
+need not help.
+
+**`check.constant_c_ms`**: the constant of `check` in ms; missing or `null`
+means the median of the near traces, as before; 0 is a prescribed constant.
+`inversion.constant_c_ms` is not used here: it refers to the travel times of
+the solver, the constant of `check` to the FD onsets.
+
+**Reference** (limits fixed by the Owner before any output): case K3 of section
+12, unchanged, constant fixed at 8 ms, `step_halvings = 4` (arm XH; FH is the
+same with the constant estimated, report only). v is the mean over the
+supported nodes of the cover, true 600 m/s, 925 m/s in the start model.
+
+| Arm | Base (m), true 15 | rms end (ms) | v in 0-15 m (m/s) | Steps |
+| --- | --- | --- | --- | --- |
+| X, without | 7.5 | 14.4 | 996 | 1, 1 (rejected) |
+| **XH, with** | **15.0** | **10.6** | **756** | 1, 1/2, 1/2, 1/2, 1 |
+| F, without | 10.0 | 4.0 | 1020 | 1, 1, 1 (rejected) |
+| FH, with | 10.0 | 4.0 | 1020 | 1, 1, 1/16 (rejected) |
+
+| Limit for XH | Result |
+| --- | --- |
+| S3a: base error <= 2.5 m | 0.0 m, met |
+| S3b: rms at the end <= 7.2 ms | 10.6 ms, **missed** |
+| S4: v in the cover <= 843 m/s | 756 m/s, met |
+
+XH stops after a full step that gains 3.7 %, still far above the noise of
+0.5 ms. In arm FH no trial helps and the model is that of F. The numbers of the
+four arms are held by a test (`test_k3_keeps_the_reported_numbers`), which is no
+passed K3: the criterion of section 12 compares X with F and was not changed.
+With the rule its first part would read 0.0 m against 5.0 m; its second part
+stays missed (17.5 ms of the delay in the constant instead of more than 22.9 ms).
+
+Control case, private evidence because the model files are not in the
+repository: first-arrival tomography of Marmousi-II (100 shots, 40000 picks,
+8 ms noise, smoothing (600, 300)). Limit S5: the relative rms error of Vp with
+the rule is at most 1.02 times that without. 0-1 km below the sea floor:
+10.81 % without, 10.49 % with; whole model: 12.76 % and 12.66 %; met.

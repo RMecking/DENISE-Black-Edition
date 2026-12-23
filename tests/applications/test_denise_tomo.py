@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 from tools.denise_case.model_io import read_grid, write_grid
-from tools.denise_tomo import eikonal, reference
+from tools.denise_tomo import core, eikonal, reference
 from tools.denise_tomo.check import check, trace_measures
 from tools.denise_tomo.core import (ConfigError, _constant_de, fd_onsets, build, gradient_times, invert,
                                     write_invert_outputs)
@@ -352,6 +352,129 @@ def test_fixed_constant_near_offset_warning(fixc_case):
 
 
 # ---------------------------------------------------------------------------
+# step halving (TOMO-SCHRITT-01, contract section 13)
+# ---------------------------------------------------------------------------
+
+def _script_times(monkeypatch, make):
+    """Replace the travel times of the trials: ``make(call, T, pick)`` gets the true ones; returns the call list."""
+    original, calls = core._times, []
+
+    def scripted(tt, inp, obs_s, obs_r):
+        calls.append(None)
+        return make(len(calls), original(tt, inp, obs_s, obs_r), inp.picks[obs_s, obs_r])
+
+    monkeypatch.setattr(core, "_times", scripted)
+    return calls
+
+
+def _script_rms(monkeypatch, rms_ms):
+    """With the constant fixed at 2 ms the residual of trial ``n`` is ``rms_ms[n]`` on every trace."""
+    return _script_times(monkeypatch, lambda n, T, pick: pick - 0.002 - rms_ms[n - 1] * 1e-3)
+
+
+@pytest.mark.parametrize("value", ["4", True, False, 2.0, -1, 5, [1]])
+def test_invalid_step_halvings_are_refused(fixc_case, value):
+    root, cfg = fixc_case
+    with pytest.raises(ConfigError, match="step_halvings must be an integer from 0 to 4"):
+        invert(dict(cfg, inversion=dict(cfg["inversion"], step_halvings=value)), root)
+
+
+def test_without_step_halvings_nothing_changes(fixc_case, monkeypatch):
+    calls = _script_times(monkeypatch, lambda n, T, pick: T + 1.0)
+    root, _ = fixc_case
+    files = []
+    for option in ({}, {"step_halvings": None}, {"step_halvings": 0}):
+        s, model, text = _run_fixc(fixc_case, "halving_off", **option)
+        assert s["results"][0]["stop"] == "residual grew; pass rejected"
+        assert "step_halvings" not in s and "trials" not in s["results"][0]["history"][1] and "Schritt" not in text
+        files.append([model] + [f.read_bytes() for f in sorted((root / "out_halving_off").iterdir())])
+    assert files[0] == files[1] == files[2] and len(files[0]) > 5
+    assert len(calls) == 3      # one trial per run
+
+
+@pytest.mark.parametrize("rejected", [0, 1, 2, 3, 4])
+def test_first_better_trial_is_taken_with_the_halved_step(fixc_case, monkeypatch, rejected):
+    root, cfg = fixc_case
+    full, model_full, _ = _run_fixc(fixc_case, "halving_ref")
+    calls = _script_times(monkeypatch, lambda n, T, pick: T + (1.0 if n <= rejected else 0.0))
+    s, model, text = _run_fixc(fixc_case, "halving_on", step_halvings=4)
+    r, factor = s["results"][0], 0.5 ** rejected
+    h = r["history"][1]
+    assert h["accepted"] and h["step_factor"] == factor and h["trials"] == rejected + 1 == len(calls)
+    assert len(h["rejected_rms_ms"]) == rejected and all(v > r["history"][0]["rms_ms"] for v in h["rejected_rms_ms"])
+    assert s["step_halvings"] == 4 and "höchstens 4 Halbierungen" in text and f" {factor:g} | {rejected + 1} |" in text
+    if not rejected:
+        assert model == model_full
+    # the slowness change and the free shift are those of the full step times the factor
+    nx, ny = cfg["grid"]["nx"], cfg["grid"]["ny"]
+    v0, v1, v = (read_grid(root / f, nx, ny)[1:].astype(float) for f in ("start.vs", "halving_ref.vs", "halving_on.vs"))
+    assert np.abs(v0 / v1 - 1).max() > 0.05
+    assert np.allclose(v0 / v - 1, factor * (v0 / v1 - 1), rtol=0, atol=1e-6)
+    shift = full["results"][0]["absolute_shift_ms"]
+    assert abs(shift) > 0.01 and r["absolute_shift_ms"] == pytest.approx(factor * shift, rel=1e-12)
+
+
+@pytest.mark.parametrize("halvings", [1, 4])
+def test_all_trials_rejected_keeps_the_model(fixc_case, monkeypatch, halvings):
+    root, cfg = fixc_case
+    calls = _script_times(monkeypatch, lambda n, T, pick: T + 1.0)
+    s, model, text = _run_fixc(fixc_case, "halving_none", step_halvings=halvings, max_passes=3)
+    r = s["results"][0]
+    assert r["stop"] == "residual grew; pass rejected" and len(calls) == halvings + 1 and len(r["history"]) == 2
+    h = r["history"][1]
+    assert not h["accepted"] and h["trials"] == halvings + 1 and h["step_factor"] == 0.5 ** halvings
+    assert model == (root / "start.vs").read_bytes() and r["absolute_shift_ms"] == 0.0
+    assert r["rms_end_ms"] == r["history"][0]["rms_ms"]
+    assert "Rest wuchs; letzter Durchgang verworfen" in text
+
+
+def test_step_halving_and_the_stop_rules(fixc_case, monkeypatch):
+    """After a shortened pass the 5 % and 1 % rules do not count, and the next pass starts with the full step."""
+    opts = {"constant_c_ms": 2.0, "sigma_ms": 0.001, "max_passes": 3, "step_halvings": 4}
+    start = _run_fixc(fixc_case, "stop_ref", constant_c_ms=2.0)[0]["results"][0]["history"][0]["rms_ms"]
+
+    def run(factors, **more):
+        with monkeypatch.context() as m:
+            calls = _script_rms(m, [f * start for f in factors])
+            r = _run_fixc(fixc_case, "stop", **{**opts, **more})[0]["results"][0]
+        assert len(calls) == len(factors)
+        return r["stop"], [h["step_factor"] for h in r["history"][1:]], r["history"]
+
+    # little gain: a full step stops, a shortened one goes on; the full step after it stops again
+    assert run([0.98])[:2] == ("rms fell by less than 5 %", [1.0])
+    assert run([2.0, 0.98, 0.97])[:2] == ("rms fell by less than 5 %", [0.5, 1.0])
+    # small model change with a large gain
+    stop, steps, history = run([0.5], max_change_per_pass=0.005)
+    assert (stop, steps) == ("largest model change below 1 %", [1.0]) and history[1]["max_change"] < 0.01
+    assert run([2.0, 0.5, 0.2], max_change_per_pass=0.005)[:2] == ("largest model change below 1 %", [0.5, 1.0])
+    # the two other rules count for every pass
+    assert run([2.0, 0.98, 2.0, 2.0, 0.97, 2.0, 0.96])[:2] == ("max_passes", [0.5, 0.25, 0.5])
+    assert run([2.0, 1e-6])[:2] == ("rms below the mean pick uncertainty", [0.5])
+
+
+# K3 of contract sections 12 and 13: the reported numbers, held against unnoticed change.  This is NOT a passed
+# K3: its criterion is missed, and so is S3b (rms of XH at most 7.2 ms).
+K3_REPORTED = {        # base (m), total constant (ms), rms at the end (ms), mean v in the cover (m/s), steps
+    "F": (10.0, 25.519, 3.988, 1019.7, [1.0, 1.0, 1.0]),
+    "X": (7.5, 8.0, 14.389, 995.5, [1.0, 1.0]),
+    "FH": (10.0, 25.519, 3.988, 1019.7, [1.0, 1.0, 0.0625]),
+    "XH": (15.0, 8.0, 10.574, 756.1, [1.0, 0.5, 0.5, 0.5, 1.0]),
+}
+
+
+@pytest.mark.parametrize("arm", list(K3_REPORTED))
+def test_k3_keeps_the_reported_numbers(c_kernel, tmp_path, arm):
+    from tests.utilities import s6_fixc_case as k3
+    k3.write_case(tmp_path)
+    r = k3.run_arm(tmp_path, arm)
+    base, constant, rms, mean, steps = K3_REPORTED[arm]
+    assert r["base_median_m"] == base and r["steps"] == steps
+    assert r["total_shift_ms"] == pytest.approx(constant, abs=0.05)
+    assert r["rms_end_ms"] == pytest.approx(rms, abs=0.05)
+    assert r["cover_v_mean_m_s"] == pytest.approx(mean, abs=1.0)
+
+
+# ---------------------------------------------------------------------------
 # check measures
 # ---------------------------------------------------------------------------
 
@@ -454,6 +577,24 @@ def test_check_end_to_end_flags_rotated_far_offsets(tmp_path):
     assert summary["constant_c_traces"] == 0 and summary["constant_c_ms"] == 0.0
     assert any("constant c set to 0" in m for m in said)
     assert "keine nahen Spuren" in (tmp_path / "out" / "check.md").read_text(encoding="utf-8")
+    # a prescribed constant (contract section 13) needs no near traces; the one of invert is another quantity
+    raw_median = {tuple(r["offset_m"]): r["kinematic_median_ms"] for r in summary["classes"] if r["n"]}
+    cfg["inversion"].update(mode="absolute", constant_c_ms=50.0)
+    assert check(cfg, tmp_path, progress=lambda m: None) == summary
+    for value in (2.0, 0):
+        cfg["check"]["constant_c_ms"] = value
+        said = []
+        fixed = check(cfg, tmp_path, progress=said.append)
+        assert fixed["constant_c_ms"] == value and fixed["constant_c_source"] == "fixed"
+        assert not any("warning" in m for m in said)
+        for r in fixed["classes"]:
+            if r["n"]:
+                assert r["kinematic_median_ms"] == pytest.approx(raw_median[tuple(r["offset_m"])] - value, abs=1e-9)
+        assert f"Konstante c {value:.2f} ms (vorgegeben)." in (tmp_path / "out" / "check.md").read_text(encoding="utf-8")
+    for value in ("2", True, float("nan")):
+        cfg["check"]["constant_c_ms"] = value
+        with pytest.raises(ConfigError, match="check.constant_c_ms must be a finite number"):
+            check(cfg, tmp_path, progress=lambda m: None)
 
 
 # F3 (contract section 10): grid of known rotations and shifts on far traces
