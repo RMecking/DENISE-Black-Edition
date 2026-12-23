@@ -441,7 +441,8 @@ as in section 5. With `n > 0`:
   little by itself. After a full step they count unchanged; "below the mean
   pick uncertainty" and `max_passes` count for every pass.
 - Report, only with the option: `step_halvings`, and per pass `step_factor`,
-  `trials` and `rejected_rms_ms`.
+  `trials` and `rejected_rms_ms`. For a rejected pass `rms_ms`, `median_ms`,
+  `max_change` and `step_factor` are those of the last, shortest trial.
 
 The rms of the data decides, not the regularised objective, so a smaller step
 need not help.
@@ -488,3 +489,10 @@ output files are byte-identical. In the synthetic case K3 with the correct
 constant prescribed, the inversion then finds the cover base and lowers the
 velocity in the cover. Its residual stays far above the noise: S3b is missed.
 **No** benefit is claimed for an estimated constant or for field data.
+
+**Exploratory, no criterion** (independent review, after the results above): arm
+XH with the 5 % rule switched off and otherwise unchanged ends at an rms of
+0.53 ms, with the cover base at 17.5 m (error 2.5 m) and 693 m/s in the cover.
+The large final rms of XH thus comes from that stop rule. This does not meet
+S3b afterwards, and the rule is not changed here; a change needs an Owner
+decision with limits fixed in advance.
