@@ -38,6 +38,10 @@ void check_mode_phys(){
 		if(SH_TOPO_FS==1 && SH_TOPO_FS_FILE[0]=='\0')
 			err(" SH-TOPO-FS-01 record 201 (SH_TOPO_FS_FILE) is missing. ");
 
+		/* P6-C1-VORWAERTS-01 records 202-206 (docs/p6_c1_vorwaerts_01_contract.md);
+		 * the height profile is checked before the first time step. */
+		psv_topo_c1_check_config();
+
 		/* PSV-P-3 record 170 selects the exact free surface for MODE=0;
 		 * the exact FWI (MODE=1) always uses it.  Only its envelope. */
 		if(FREE_SURF_EXACT!=0 && FREE_SURF_EXACT!=1)

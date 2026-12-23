@@ -13,7 +13,7 @@ void FD_PSV()
         /* global variables */
         extern int MYID, FDORDER, NX, NY, NT, L, READMOD, QUELLART, QUELLTYP, ORDER_SPIKE, RUN_MULTIPLE_SHOTS, TIME_FILT, ORDER, READREC;
         extern int LOG, SEISMO, N_STREAMER, FW, NXG, NYG, IENDX, IENDY, NTDTINV, IDXI, IDYI, NXNYI, INV_STF, DTINV, SNAP, SNAP_SHOT;
-        extern int WRITE_STF;
+        extern int WRITE_STF, PSV_TOPO_C1;
         extern float FC_SPIKE_1, FC_SPIKE_2, FC, FC_START, TIME, DT;
         extern char LOG_FILE[STRING_SIZE], MFILE[STRING_SIZE];
         extern FILE *FP;
@@ -355,7 +355,14 @@ void FD_PSV()
                 }
 
                 /* solve forward problem */
-                psv(&wavePSV, &wavePSV_PML, &matPSV, &fwiPSV, &mpiPSV, &seisPSV, &seisPSVfwi, &acq, hc, ishot, nshots, nsrc_loc, ns, ntr, Ws, Wr, hin, DTINV_help, 0, req_send, req_rec);
+                if (PSV_TOPO_C1)
+                {
+                        psv_topo_c1(&matPSV, &seisPSV, &acq, ishot, nsrc, ntr);
+                }
+                else
+                {
+                        psv(&wavePSV, &wavePSV_PML, &matPSV, &fwiPSV, &mpiPSV, &seisPSV, &seisPSVfwi, &acq, hc, ishot, nshots, nsrc_loc, ns, ntr, Ws, Wr, hin, DTINV_help, 0, req_send, req_rec);
+                }
 
                 /* output of forward model seismograms */
                 outseis_PSVfor(&seisPSV, acq.recswitch, acq.recpos, acq.recpos_loc, ntr_glob, acq.srcpos, ishot, ns, iter, FP);

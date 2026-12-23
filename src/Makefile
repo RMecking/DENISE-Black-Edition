@@ -177,6 +177,10 @@ DENISE += alloc_fwiPSV.c \
 	  readmod_elastic_PSV.c \
 	  readmod_visc_PSV.c \
 	  psv_fluid_contact.c \
+	  psv_topo_c1.c \
+	  psv_topo_c1_sbp.c \
+	  psv_topo_c1_setup.c \
+	  psv_topo_c1_step.c \
 	  RTM_PSV.c \
 	  RTM_PSV_out.c \
 	  RTM_PSV_out_shot.c \
