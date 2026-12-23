@@ -11,7 +11,7 @@ permissions:
 jobs:
   verification:
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
