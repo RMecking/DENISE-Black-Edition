@@ -496,3 +496,100 @@ XH with the 5 % rule switched off and otherwise unchanged ends at an rms of
 The large final rms of XH thus comes from that stop rule. This does not meet
 S3b afterwards, and the rule is not changed here; a change needs an Owner
 decision with limits fixed in advance.
+
+## 14. Patience of the 5 % rule (TOMO-ABBRUCH-01, Owner decision 24.12.)
+
+Without the option, and with the value 1, every output file is byte-identical
+to before, with one exception: the report of a rejected zero step with
+`step_halvings` > 0 (below); the model is the same. Sections 1-13, their limits
+and their references are otherwise unchanged.
+
+**`inversion.gain_patience`**, an integer from 1 to 5. Missing, `null` or 1:
+the first full pass that lowers the rms by less than 5 % ends the smoothing, as
+in section 5. With `n > 1`:
+
+- The smoothing ends for this reason only after `n` full passes in a row with a
+  gain below 5 %. A pass that gains 5 % or more starts the count again.
+- A shortened pass (section 13) below 5 % neither counts nor starts the count
+  again; one that gains 5 % or more starts it again.
+- Each smoothing starts its own count at zero.
+- All other stop rules are unchanged, `max_passes` = 5 included. **The option
+  only helps if `max_passes` leaves room:** in K3 the drop comes in pass 6.
+- Report, only with `n > 1`: `gain_patience`, and per pass `low_gain_passes`,
+  the count after that pass; a rejected pass leaves the count as it was.
+
+A zero step (no model change and no shift) is tried once instead of being
+"halved": the trials would be identical. The model is the same; the report of
+such a rejected pass shows one trial with the factor 1, not the last, shortest
+trial of section 13. This holds with `step_halvings` > 0, with and without
+`gain_patience`.
+
+The value 2 is the smallest that changes anything. That it suffices in K3 was
+known from the exploration at the end of section 13, before this option.
+
+**Reference cases** (limits fixed by the Owner before any output of the
+option). K3 is that of section 12 and only a repetition, because its result was
+known. K4 is new, `tests/utilities/s6_fixc_case.py`: 450 m/s, 10 m thick, over
+1800 m/s; constant 5 ms, prescribed; noise 1.0 ms; 23 shots, 229 receivers,
+offsets 8-240 m; grid 2 m, cells 4 m; `max_passes` 20; start model as in K3.
+All arms have `step_halvings = 4`; XH is without patience, XP has
+`gain_patience = 2`, XP3 has 3 (report only). v is the mean over the supported
+nodes of the cover. Model error: rms of (v - true)/true over the nodes that
+rays support in XH.
+
+| Case, arm | Base (m) | v in the cover (m/s) | rms end (ms) | Model error | Passes |
+| --- | --- | --- | --- | --- | --- |
+| K3, true | 15.0 | 600 | noise 0.5 | | |
+| K3 XH | 15.0 | 756 | 10.57 | 23.2 % | 5 |
+| **K3 XP** | **17.5** | **693** | **0.53** | **19.4 %** | 10 |
+| K4, true | 10.0 | 450 | noise 1.0 | | |
+| K4 XH | 12.0 | 776 | 15.22 | 55.0 % | 6 |
+| **K4 XP** | **14.0** | **561** | **1.12** | **32.9 %** | 13 |
+| K4 XP3 | 14.0 | 561 | 1.12 | 32.9 % | 14 |
+
+| Limit for XP | K3 | K4 |
+| --- | --- | --- |
+| Base error (A3 <= 2.5 m, A4a <= 2 m) | 2.5 m, met without margin | 4.0 m, **missed** |
+| v in the cover (A3 <= 843, A4b <= 683 m/s) | 693, met | 561, met |
+| rms at the end (A3 <= 7.2 ms, A4c <= 2.0 ms) | 0.53, met | 1.12, met |
+| rms not below 0.9 times the noise (A5a) | 0.53 >= 0.45, met | 1.12 >= 0.9, met |
+| Model error at most 1.02 times that of XH (A5b) | 0.84, met | 0.60, met |
+
+**K4 is missed in the base of the cover.** XH ends at the 5 % rule in both
+cases, so both test the option. In both the base error is larger with patience
+than without (K3 0.0 to 2.5 m, K4 2.0 to 4.0 m), although rms, cover velocity
+and model error improve. The velocity at the surface is right (K4: 452 m/s), but
+the smoothing turns the step into a gradual increase from about 10 to 18 m
+depth, and the threshold (v1 + v2)/2 is crossed too deep. This was seen after
+the runs and is no criterion. The case and its limits were not changed.
+
+S3b of section 13 stays missed for the option tested there. That K3 meets the
+same limit with patience is a repetition of a known result, no new evidence.
+
+Control case, private evidence as in section 13: Marmousi-II with
+`step_halvings = 4` and at most 12 passes with patience. The runs without it
+ended before their limit of 8: with (600, 300) the run of section 13, with
+(200, 100) a further private run of that package, not reported there. Limit A6:
+the relative rms error of Vp with patience 2 is at most 1.02 times that without.
+
+| Smoothing | Vp error 0-1 km (%) | whole model (%) | Ratio | rms end (ms) |
+| --- | --- | --- | --- | --- |
+| (600, 300) | 10.49 to 10.49 | 12.66 to 12.66 | 1.000, 1.000 | 9.36 to 9.36 |
+| (200, 100) | 10.34 to 10.37 | 12.61 to 12.63 | 1.003, 1.001 | 8.89 to 8.63 |
+
+Met in both. With (600, 300) the option changes nothing: the pass that ended the
+run by the 5 % rule now ends it by the 1 % rule. With (200, 100) one more pass
+follows; it lowers the rms towards the noise of 8 ms and does not improve Vp.
+
+The numbers are held by `test_k3_keeps_the_reported_numbers` (arm XP) and
+`test_k4_keeps_the_reported_numbers`; neither is a passed K3 or K4. The K4 test
+runs only with `DENISE_TOMO_K4=1` set, to keep the hosted run short.
+
+**Acceptance with a limited claim (Owner, 24.12.):** the 5 % rule can wait for
+several flat passes. Without the option all output files are byte-identical,
+with one exception: the report of a rejected zero step with `step_halvings` > 0
+names one trial only; the model is the same. In two synthetic cover-layer cases
+with the correct constant prescribed, the residual then falls close to the noise
+and the velocity in the cover improves. The base of the cover is **not** found
+reliably: K4 misses its limit A4a. **No** benefit is claimed for an estimated
+constant or for field data.
