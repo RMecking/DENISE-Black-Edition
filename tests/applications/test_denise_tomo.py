@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 import struct
 from pathlib import Path
@@ -351,6 +352,26 @@ def test_fixed_constant_near_offset_warning(fixc_case):
         _run_fixc(fixc_case, "none", constant_c_ms=500.0)
 
 
+def test_without_options_the_reported_numbers_stay(fixc_case):
+    """Rms per pass and report fields of commit 05f912d3.  Checksums would not do: the last digits of the model
+    differ between NumPy/SciPy versions and between the two kernels."""
+    s = _run_fixc(fixc_case, "pinned", max_passes=5)[0]
+    r = s["results"][0]
+    assert [h["rms_ms"] for h in r["history"]] == pytest.approx(
+        [11.523195587550388, 4.266534204528958, 1.7504670348326297, 1.1727405867971712, 1.190068205434847], rel=1e-6)
+    assert r["absolute_total_shift_ms"] == pytest.approx(5.608287593059266, rel=1e-6)
+    assert r["stop"] == "residual grew; pass rejected"
+    assert sorted(s) == ["backend", "command", "constant_c_ms", "constant_c_source", "contract", "dispersion", "inputs",
+                         "mode", "n_obs", "near_offset_check", "order", "results", "solver", "start_solver_sets",
+                         "surface_skin", "wave"]
+    assert sorted(r) == ["absolute_shift_ms", "absolute_total_shift_ms", "classes_after", "classes_before",
+                         "coverage_length", "damping", "history", "model", "rms_end_ms", "roughness", "smoothing", "stop",
+                         "supported", "supported_fraction_of_soil", "velocity_change"]
+    assert sorted(r["history"][0]) == ["median_ms", "pass", "rms_ms"]
+    assert all(sorted(h) == ["accepted", "failed_rays", "free_nodes", "max_change", "median_ms", "pass", "rms_ms",
+                             "unknowns"] for h in r["history"][1:])
+
+
 # ---------------------------------------------------------------------------
 # step halving (TOMO-SCHRITT-01, contract section 13)
 # ---------------------------------------------------------------------------
@@ -452,13 +473,98 @@ def test_step_halving_and_the_stop_rules(fixc_case, monkeypatch):
     assert run([2.0, 1e-6])[:2] == ("rms below the mean pick uncertainty", [0.5])
 
 
-# K3 of contract sections 12 and 13: the reported numbers, held against unnoticed change.  This is NOT a passed
-# K3: its criterion is missed, and so is S3b (rms of XH at most 7.2 ms).
+@pytest.mark.parametrize("fixed", [True, False])
+def test_a_zero_step_is_tried_once(fixc_case, monkeypatch, fixed):
+    """Halving a zero step repeats the same trial; a pass with a zero step is still rejected."""
+    root, _ = fixc_case
+    calls = _script_times(monkeypatch, lambda n, T, pick: T + 1.0)
+    options = {"constant_c_ms": 2.0} if fixed else {}
+    monkeypatch.setattr(core, "lsqr", lambda A, b, **k: (np.zeros(A.shape[1]),))
+    s, model, text = _run_fixc(fixc_case, "halving_zero", step_halvings=4, **options)
+    r = s["results"][0]
+    h = r["history"][1]
+    assert len(calls) == 1 and h["trials"] == 1 and h["step_factor"] == 1.0 and len(h["rejected_rms_ms"]) == 1
+    assert r["stop"] == "residual grew; pass rejected" and h["max_change"] == 0.0
+    assert model == (root / "start.vs").read_bytes()
+    if not fixed:           # a step of the shift alone is no zero step
+        calls.clear()
+        monkeypatch.setattr(core, "lsqr", lambda A, b, **k: (np.append(np.zeros(A.shape[1] - 1), 1.0),))
+        s = _run_fixc(fixc_case, "halving_zero", step_halvings=4)[0]
+        assert len(calls) == 5 and s["results"][0]["history"][1]["trials"] == 5
+
+
+# ---------------------------------------------------------------------------
+# patience of the 5 % rule (TOMO-ABBRUCH-01, contract section 14)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["2", True, False, 2.0, 0, -1, 6, [2]])
+def test_invalid_gain_patience_is_refused(fixc_case, value):
+    root, cfg = fixc_case
+    with pytest.raises(ConfigError, match="gain_patience must be an integer from 1 to 5"):
+        invert(dict(cfg, inversion=dict(cfg["inversion"], gain_patience=value)), root)
+
+
+def test_without_gain_patience_nothing_changes(fixc_case):
+    root, _ = fixc_case
+    files = []
+    for option in ({}, {"gain_patience": None}, {"gain_patience": 1}):
+        s, model, text = _run_fixc(fixc_case, "patience_off", max_passes=4, step_halvings=2, **option)
+        assert "gain_patience" not in s and "low_gain_passes" not in s["results"][0]["history"][1]
+        assert "Geduld" not in text and "in Folge" not in text
+        files.append([model] + [f.read_bytes() for f in sorted((root / "out_patience_off").iterdir())])
+    assert files[0] == files[1] == files[2] and len(files[0]) > 5
+
+
+LOW, GREW, SMALL, SIGMA, LAST = ("rms fell by less than 5 %", "residual grew; pass rejected", "largest model change below 1 %",
+                                 "rms below the mean pick uncertainty", "max_passes")
+
+
+@pytest.mark.parametrize("patience, factors, stop, counts, steps, more", [
+    # exactly n full passes in a row below 5 %
+    (1, [0.98], LOW, None, [1], {}),
+    (2, [0.98, 0.97], LOW, [1, 2], [1, 1], {}),
+    (3, [0.98, 0.97, 0.96], LOW, [1, 2, 3], [1, 1, 1], {}),
+    (5, [0.98, 0.97, 0.96, 0.95, 0.94], LOW, [1, 2, 3, 4, 5], [1] * 5, {}),
+    # a pass that gains 5 % or more starts the count again
+    (2, [0.98, 0.5, 0.49, 0.48], LOW, [1, 0, 1, 2], [1] * 4, {}),
+    # a shortened pass below 5 % neither counts nor resets; one with 5 % or more resets
+    (2, [0.98, 2.0, 0.97, 0.96], LOW, [1, 1, 2], [1, 0.5, 1], {}),
+    (2, [2.0, 0.98, 0.97, 0.96], LOW, [0, 1, 2], [0.5, 1, 1], {}),
+    (2, [0.98, 2.0, 0.5, 0.49, 0.48], LOW, [1, 0, 1, 2], [1, 0.5, 1, 1], {}),
+    # the other rules stop as before
+    (2, [0.98, 2.0], GREW, [1, 1], [1, 1], {"step_halvings": 0}),
+    (2, [0.98], SMALL, [1], [1], {"max_change_per_pass": 0.005}),
+    (2, [0.98], SIGMA, [1], [1], {"sigma": 0.99}),
+    (3, [0.98, 0.97], LAST, [1, 2], [1, 1], {"max_passes": 2}),
+])
+def test_patience_and_the_stop_rules(fixc_case, monkeypatch, patience, factors, stop, counts, steps, more):
+    start = _run_fixc(fixc_case, "patience_ref", constant_c_ms=2.0)[0]["results"][0]["history"][0]["rms_ms"]
+    options = {"constant_c_ms": 2.0, "max_passes": 8, "step_halvings": 4, "gain_patience": patience, **more}
+    options["sigma_ms"] = options.pop("sigma", 1e-3) * start
+    calls = _script_rms(monkeypatch, [f * start for f in factors])
+    s, _, text = _run_fixc(fixc_case, "patience", **options)
+    r = s["results"][0]
+    history = r["history"][1:]
+    assert r["stop"] == stop and len(calls) == len(factors)
+    assert [h.get("step_factor", 1.0) for h in history] == steps
+    if patience == 1:
+        assert "gain_patience" not in s and "low_gain_passes" not in history[0]
+        return
+    assert [h["low_gain_passes"] for h in history] == counts and s["gain_patience"] == patience
+    assert f"erst nach {patience} vollen Durchgängen in Folge" in text and "| unter 5 % in Folge |" in text
+    table = [line for line in text.splitlines() if line.startswith("|")][:len(history) + 3]
+    assert len({line.count("|") for line in table}) == 1 and table[-1].endswith(f" {counts[-1]} |")
+
+
+# K3 of contract sections 12 to 14: the reported numbers, held against unnoticed change.  This is NOT a passed
+# K3: its criterion is missed, and so is S3b (rms of XH at most 7.2 ms).  Arm XP (section 14) was known beforehand.
 K3_REPORTED = {        # base (m), total constant (ms), rms at the end (ms), mean v in the cover (m/s), steps
     "F": (10.0, 25.519, 3.988, 1019.7, [1.0, 1.0, 1.0]),
     "X": (7.5, 8.0, 14.389, 995.5, [1.0, 1.0]),
     "FH": (10.0, 25.519, 3.988, 1019.7, [1.0, 1.0, 0.0625]),
     "XH": (15.0, 8.0, 10.574, 756.1, [1.0, 0.5, 0.5, 0.5, 1.0]),
+    "XP": (17.5, 8.0, 0.525, 692.8, [1.0, 0.5, 0.5, 0.5] + 6 * [1.0]),
 }
 
 
@@ -472,6 +578,19 @@ def test_k3_keeps_the_reported_numbers(c_kernel, tmp_path, arm):
     assert r["total_shift_ms"] == pytest.approx(constant, abs=0.05)
     assert r["rms_end_ms"] == pytest.approx(rms, abs=0.05)
     assert r["cover_v_mean_m_s"] == pytest.approx(mean, abs=1.0)
+
+
+# ``extended`` alone would not keep this case out of the hosted run, which selects ``not integration`` here
+@pytest.mark.extended
+@pytest.mark.skipif(not os.environ.get("DENISE_TOMO_K4"), reason="set DENISE_TOMO_K4=1 to run the slow case K4")
+def test_k4_keeps_the_reported_numbers(c_kernel, tmp_path):
+    """K4 of contract section 14.  NOT a passed K4: the base error of 4 m misses its limit A4a of 2 m."""
+    from tests.utilities import s6_fixc_case as k4
+    k4.write_case(tmp_path, k4.K4)
+    r = k4.run_arm(tmp_path, "XP", k4.K4)
+    assert r["base_median_m"] == 14.0 and r["steps"] == [1.0, 1.0, 0.25, 0.25, 0.5] + 8 * [1.0]
+    assert r["rms_end_ms"] == pytest.approx(1.120, abs=0.05) and r["stop"] == "rms fell by less than 5 %"
+    assert r["cover_v_mean_m_s"] == pytest.approx(560.9, abs=1.0)
 
 
 # ---------------------------------------------------------------------------

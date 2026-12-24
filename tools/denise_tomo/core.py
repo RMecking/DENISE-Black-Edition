@@ -83,17 +83,29 @@ def fixed_constant_ms(cfg: dict) -> float | None:
 
 
 MAX_STEP_HALVINGS = 4
+MAX_GAIN_PATIENCE = 5
+
+
+def _integer_option(cfg: dict, name: str, lo: int, hi: int) -> int:
+    """``inversion.<name>``, an integer from ``lo`` to ``hi``; missing or null means ``lo``, the behaviour without it."""
+    value = cfg.get("inversion", {}).get(name)
+    if value is None:
+        return lo
+    if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+        raise ConfigError(f"inversion.{name} must be an integer from {lo} to {hi}, not {value!r}")
+    return value
 
 
 def step_halvings(cfg: dict) -> int:
     """``inversion.step_halvings`` (contract section 13): how often a pass that makes the residual grow
     may be repeated with half the step.  Missing, null or 0: never, the pass is rejected at once."""
-    value = cfg.get("inversion", {}).get("step_halvings")
-    if value is None:
-        return 0
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_STEP_HALVINGS:
-        raise ConfigError(f"inversion.step_halvings must be an integer from 0 to {MAX_STEP_HALVINGS}, not {value!r}")
-    return value
+    return _integer_option(cfg, "step_halvings", 0, MAX_STEP_HALVINGS)
+
+
+def gain_patience(cfg: dict) -> int:
+    """``inversion.gain_patience`` (contract section 14): how many full passes in a row must gain less than
+    5 % before the inversion stops for that reason.  Missing, null or 1: the first one stops it."""
+    return _integer_option(cfg, "gain_patience", 1, MAX_GAIN_PATIENCE)
 
 
 def _path(base: Path, value) -> Path:
@@ -391,6 +403,7 @@ def near_offset_check(offset, residual, edges, limit_ms: float = NEAR_OFFSET_WAR
 def invert(cfg: dict, base: Path, *, progress=print) -> dict:
     constant = fixed_constant_ms(cfg)
     halvings = step_halvings(cfg)
+    patience = gain_patience(cfg)
     inp = load_inputs(cfg, base)
     iv = cfg.get("inversion", {})
     mode = iv.get("mode", "relative")
@@ -501,6 +514,7 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
         rms = float(np.sqrt(np.mean(r ** 2)) * 1e3)
         history = [{"pass": 0, "rms_ms": rms, "median_ms": float(np.median(r) * 1e3)}]
         stop = "max_passes"
+        low_gain = 0                             # full passes in a row that gained less than 5 %
         free_ever = np.zeros(cg.size, bool)
         free_last = np.zeros(cg.size, bool)
         hits_last = np.zeros(cg.size, int)
@@ -547,6 +561,8 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
                 if accepted:
                     break
                 rejected_rms.append(rms_new)
+                if not dx.any() and dshift == 0.0:
+                    break                        # half of a zero step is the same trial again
             change = float(np.max(np.abs(v_new - v_old)[inp.soil] / v_old[inp.soil]))
             history.append({"pass": n, "rms_ms": rms_new, "median_ms": float(np.median(r_new) * 1e3),
                             "max_change": change, "free_nodes": int(free.sum()), "unknowns": int(ncol), "failed_rays": rr.failed,
@@ -554,14 +570,18 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
             if halvings:
                 history[-1].update(step_factor=factor, trials=k + 1, rejected_rms_ms=rejected_rms)
             free_last, hits_last, length_last, failed_last = free, rr.hits, rr.length_fine, rr.failed
+            gain = (rms - rms_new) / rms if rms > 0 else 0.0
+            shortened = factor < 1.0     # a short step gains little by itself, which says nothing about convergence
+            if accepted:
+                low_gain = 0 if gain >= 0.05 else low_gain if shortened else low_gain + 1
+            if patience > 1:
+                history[-1]["low_gain_passes"] = low_gain
             if not accepted:
                 stop = "residual grew; pass rejected"
                 break
-            gain = (rms - rms_new) / rms if rms > 0 else 0.0
             x_tot, shift, tt, T, r, rms = x_new, shift_new, tt_new, T_new, r_new, rms_new
             free_ever |= free
-            shortened = factor < 1.0     # a short step gains little by itself, which says nothing about convergence
-            if gain < 0.05 and not shortened:
+            if low_gain >= patience and not shortened:
                 stop = "rms fell by less than 5 %"
                 break
             if rms < mean_sigma:
@@ -577,7 +597,7 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
                         "roughness": float(np.sqrt(np.sum((Dxx @ x_tot) ** 2) + np.sum((Dzz @ x_tot) ** 2)))})
     meta = {"mode": mode, "dispersion": disp, "surface_skin": skin, "constant_c_ms": c * 1e3 if constant is None else constant,
             "constant_c_source": "estimated" if constant is None else "fixed", "near_offset_check": near_check,
-            "step_halvings": halvings, "n_obs": int(len(d)), "solver": solver,
+            "step_halvings": halvings, "gain_patience": patience, "n_obs": int(len(d)), "solver": solver,
             "backend": tt0.backend, "order": order, "main": main, "obs_shot": obs_s, "obs_rec": obs_r,
             "d": d, "t_start": t_start, "coarse": cg, "inputs": inp, "v0": v0, "sets_start": tt0.sets}
     return {"meta": meta, "results": results}
@@ -618,6 +638,8 @@ def write_invert_outputs(res: dict, cfg: dict, base: Path) -> dict:
                "start_solver_sets": meta["sets_start"], "results": []}
     if meta["step_halvings"]:
         summary["step_halvings"] = meta["step_halvings"]
+    if meta["gain_patience"] > 1:
+        summary["gain_patience"] = meta["gain_patience"]
     off = inp.offset[meta["obs_shot"], meta["obs_rec"]]
     before = classes_table(off, meta["d"], edges)
     for q, rset in enumerate(results):
@@ -699,13 +721,21 @@ def _halvings_de(s: dict) -> list[str]:
     return [f"- Schrittverkleinerung: höchstens {n} Halbierungen je Durchgang, wenn der Rest wächst."] if n else []
 
 
+def _patience_de(s: dict) -> list[str]:
+    n = s.get("gain_patience", 1)
+    return [f"- Geduld: Die 5-%-Regel beendet eine Glättung erst nach {n} vollen Durchgängen in Folge mit weniger als "
+            "5 % Gewinn."] if n > 1 else []
+
+
 def invert_markdown(s: dict) -> str:
     halving = s.get("step_halvings", 0) > 0
+    patient = s.get("gain_patience", 1) > 1
     lines = ["# Startmodell-Korrektur (S6-STARTMODELL-01)", "",
              f"- Welle: {s['wave']}; Messgröße: {'relativ (Pick − FD-Einsatz)' if s['mode'] == 'relative' else 'absolut (Pick − Löserzeit)'}",
              f"- Löser: {s['solver']} ({s['backend']}), Ordnung {s['order']}; Spuren: {s['n_obs']}; {_constant_de(s)}",
              *_near_offset_de(s["near_offset_check"]),
              *_halvings_de(s),
+             *_patience_de(s),
              "- Dispersion: " + (f"umgerechnet von {s['dispersion']['pick_frequency_hz']:g} Hz (Picks) auf "
                                  f"{s['dispersion']['reference_frequency_hz']:g} Hz (FL[1]); Faktor "
                                  f"{s['dispersion']['factor_min']:.4f}–{s['dispersion']['factor_max']:.4f}"
@@ -721,14 +751,16 @@ def invert_markdown(s: dict) -> str:
                   f"Modell: `{r['model']['path']}` (sha256 {r['model']['sha256'][:12]}…). Abbruch: {_stop_de(r['stop'])}.", ""]
         if s["mode"] == "absolute" and s["constant_c_source"] == "estimated":
             lines += [f"Geschätzte Gesamtverschiebung (Startwert und freie Verschiebung): {r['absolute_total_shift_ms']:.2f} ms.", ""]
-        lines += ["| Durchgang | Rest rms (ms) | Median (ms) | größte Änderung | angenommen |" + (" Schritt | Versuche |" if halving else ""),
-                  "|---:|---:|---:|---:|---|" + ("---:|---:|" if halving else "")]
+        lines += ["| Durchgang | Rest rms (ms) | Median (ms) | größte Änderung | angenommen |" + (" Schritt | Versuche |" if halving else "")
+                  + (" unter 5 % in Folge |" if patient else ""),
+                  "|---:|---:|---:|---:|---|" + ("---:|---:|" if halving else "") + ("---:|" if patient else "")]
         for h in r["history"]:
             # computed outside the f-string: nested quotes need Python >= 3.12, CI has 3.10
             change = "" if "max_change" not in h else f"{100 * h['max_change']:.1f} %"
             accepted = "" if "accepted" not in h else ("ja" if h["accepted"] else "nein")
             lines.append(f"| {h['pass']} | {h['rms_ms']:.2f} | {h['median_ms']:.2f} | {change} | {accepted} |"
-                         + (f" {h['step_factor']:g} | {h['trials']} |" if "trials" in h else "  |  |" if halving else ""))
+                         + (f" {h['step_factor']:g} | {h['trials']} |" if "trials" in h else "  |  |" if halving else "")
+                         + (f" {h['low_gain_passes']} |" if "low_gain_passes" in h else "  |" if patient else ""))
         vc = r["velocity_change"]
         lines += ["", f"Geschwindigkeitsänderung im Boden: Median {100 * vc['median']:+.1f} %, 1–99 % "
                       f"{100 * vc['p1']:+.1f} … {100 * vc['p99']:+.1f} %, höchstens {100 * vc['max']:+.1f} %. "
