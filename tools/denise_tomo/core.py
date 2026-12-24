@@ -62,19 +62,38 @@ def load_config(path) -> tuple[dict, Path]:
     return cfg, p.resolve().parent
 
 
+def constant_ms(value, name: str) -> float | None:
+    """A prescribed constant in ms, or ``None`` if it is missing or null, i.e. to be estimated."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ConfigError(f"{name} must be a finite number in ms or null, not {value!r}")
+    return float(value)
+
+
 def fixed_constant_ms(cfg: dict) -> float | None:
     """``inversion.constant_c_ms`` (contract section 12): the prescribed constant in ms, or ``None``
     if it is missing or null, i.e. to be estimated.  Zero is a prescribed constant."""
     iv = cfg.get("inversion", {})
-    value = iv.get("constant_c_ms")
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ConfigError(f"inversion.constant_c_ms must be a finite number in ms or null, not {value!r}")
-    if iv.get("mode", "relative") != "absolute":
+    value = constant_ms(iv.get("constant_c_ms"), "inversion.constant_c_ms")
+    if value is not None and iv.get("mode", "relative") != "absolute":
         raise ConfigError("inversion.constant_c_ms needs inversion.mode = absolute; "
                           "the relative mode always estimates its constant")
-    return float(value)
+    return value
+
+
+MAX_STEP_HALVINGS = 4
+
+
+def step_halvings(cfg: dict) -> int:
+    """``inversion.step_halvings`` (contract section 13): how often a pass that makes the residual grow
+    may be repeated with half the step.  Missing, null or 0: never, the pass is rejected at once."""
+    value = cfg.get("inversion", {}).get("step_halvings")
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_STEP_HALVINGS:
+        raise ConfigError(f"inversion.step_halvings must be an integer from 0 to {MAX_STEP_HALVINGS}, not {value!r}")
+    return value
 
 
 def _path(base: Path, value) -> Path:
@@ -371,6 +390,7 @@ def near_offset_check(offset, residual, edges, limit_ms: float = NEAR_OFFSET_WAR
 
 def invert(cfg: dict, base: Path, *, progress=print) -> dict:
     constant = fixed_constant_ms(cfg)
+    halvings = step_halvings(cfg)
     inp = load_inputs(cfg, base)
     iv = cfg.get("inversion", {})
     mode = iv.get("mode", "relative")
@@ -507,22 +527,32 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
                 raise RuntimeError("system size mismatch")
             sol = lsqr(A, b, atol=1e-10, btol=1e-10, iter_lim=20000)[0] if ncol else np.zeros(0)
             dx = np.clip(sol[:fidx.size], -max_change, max_change)
-            x_new = x_tot.copy()
-            x_new[fidx] += dx
-            x_new = np.maximum(x_new, -0.9)
-            shift_new = shift + (float(sol[-1]) * 1e-3 if free_shift and ncol else 0.0)
+            dshift = float(sol[-1]) * 1e-3 if free_shift and ncol else 0.0
             v_old, _ = model_from(x_tot)
-            v_new, s_new = model_from(x_new)
-            progress(f"smoothing ({lx:g}, {lz:g}): pass {n}, travel times")
-            tt_new = solve(s_new)
-            T_new = _times(tt_new, inp, obs_s, obs_r)
-            r_new = residual(T_new, shift_new)
-            rms_new = float(np.sqrt(np.mean(r_new ** 2)) * 1e3)
+            rejected_rms = []
+            for k in range(halvings + 1):
+                # same rays and same solution of the system; only the length of the step is halved
+                factor = 0.5 ** k
+                x_new = x_tot.copy()
+                x_new[fidx] += factor * dx
+                x_new = np.maximum(x_new, -0.9)
+                shift_new = shift + factor * dshift
+                v_new, s_new = model_from(x_new)
+                progress(f"smoothing ({lx:g}, {lz:g}): pass {n}, travel times" + (f", step {factor:g}" if k else ""))
+                tt_new = solve(s_new)
+                T_new = _times(tt_new, inp, obs_s, obs_r)
+                r_new = residual(T_new, shift_new)
+                rms_new = float(np.sqrt(np.mean(r_new ** 2)) * 1e3)
+                accepted = rms_new < rms
+                if accepted:
+                    break
+                rejected_rms.append(rms_new)
             change = float(np.max(np.abs(v_new - v_old)[inp.soil] / v_old[inp.soil]))
-            accepted = rms_new < rms
             history.append({"pass": n, "rms_ms": rms_new, "median_ms": float(np.median(r_new) * 1e3),
                             "max_change": change, "free_nodes": int(free.sum()), "unknowns": int(ncol), "failed_rays": rr.failed,
                             "accepted": accepted})
+            if halvings:
+                history[-1].update(step_factor=factor, trials=k + 1, rejected_rms_ms=rejected_rms)
             free_last, hits_last, length_last, failed_last = free, rr.hits, rr.length_fine, rr.failed
             if not accepted:
                 stop = "residual grew; pass rejected"
@@ -530,13 +560,14 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
             gain = (rms - rms_new) / rms if rms > 0 else 0.0
             x_tot, shift, tt, T, r, rms = x_new, shift_new, tt_new, T_new, r_new, rms_new
             free_ever |= free
-            if gain < 0.05:
+            shortened = factor < 1.0     # a short step gains little by itself, which says nothing about convergence
+            if gain < 0.05 and not shortened:
                 stop = "rms fell by less than 5 %"
                 break
             if rms < mean_sigma:
                 stop = "rms below the mean pick uncertainty"
                 break
-            if change < 0.01:
+            if change < 0.01 and not shortened:
                 stop = "largest model change below 1 %"
                 break
         v_fin, _ = model_from(x_tot)
@@ -546,7 +577,7 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
                         "roughness": float(np.sqrt(np.sum((Dxx @ x_tot) ** 2) + np.sum((Dzz @ x_tot) ** 2)))})
     meta = {"mode": mode, "dispersion": disp, "surface_skin": skin, "constant_c_ms": c * 1e3 if constant is None else constant,
             "constant_c_source": "estimated" if constant is None else "fixed", "near_offset_check": near_check,
-            "n_obs": int(len(d)), "solver": solver,
+            "step_halvings": halvings, "n_obs": int(len(d)), "solver": solver,
             "backend": tt0.backend, "order": order, "main": main, "obs_shot": obs_s, "obs_rec": obs_r,
             "d": d, "t_start": t_start, "coarse": cg, "inputs": inp, "v0": v0, "sets_start": tt0.sets}
     return {"meta": meta, "results": results}
@@ -585,6 +616,8 @@ def write_invert_outputs(res: dict, cfg: dict, base: Path) -> dict:
                "constant_c_ms": meta["constant_c_ms"], "constant_c_source": meta["constant_c_source"],
                "near_offset_check": meta["near_offset_check"], "n_obs": meta["n_obs"], "inputs": inp.files,
                "start_solver_sets": meta["sets_start"], "results": []}
+    if meta["step_halvings"]:
+        summary["step_halvings"] = meta["step_halvings"]
     off = inp.offset[meta["obs_shot"], meta["obs_rec"]]
     before = classes_table(off, meta["d"], edges)
     for q, rset in enumerate(results):
@@ -661,11 +694,18 @@ def _constant_de(s: dict) -> str:
             "geschätzte Gesamtverschiebung je Glättung siehe unten")
 
 
+def _halvings_de(s: dict) -> list[str]:
+    n = s.get("step_halvings", 0)
+    return [f"- Schrittverkleinerung: höchstens {n} Halbierungen je Durchgang, wenn der Rest wächst."] if n else []
+
+
 def invert_markdown(s: dict) -> str:
+    halving = s.get("step_halvings", 0) > 0
     lines = ["# Startmodell-Korrektur (S6-STARTMODELL-01)", "",
              f"- Welle: {s['wave']}; Messgröße: {'relativ (Pick − FD-Einsatz)' if s['mode'] == 'relative' else 'absolut (Pick − Löserzeit)'}",
              f"- Löser: {s['solver']} ({s['backend']}), Ordnung {s['order']}; Spuren: {s['n_obs']}; {_constant_de(s)}",
              *_near_offset_de(s["near_offset_check"]),
+             *_halvings_de(s),
              "- Dispersion: " + (f"umgerechnet von {s['dispersion']['pick_frequency_hz']:g} Hz (Picks) auf "
                                  f"{s['dispersion']['reference_frequency_hz']:g} Hz (FL[1]); Faktor "
                                  f"{s['dispersion']['factor_min']:.4f}–{s['dispersion']['factor_max']:.4f}"
@@ -681,12 +721,14 @@ def invert_markdown(s: dict) -> str:
                   f"Modell: `{r['model']['path']}` (sha256 {r['model']['sha256'][:12]}…). Abbruch: {_stop_de(r['stop'])}.", ""]
         if s["mode"] == "absolute" and s["constant_c_source"] == "estimated":
             lines += [f"Geschätzte Gesamtverschiebung (Startwert und freie Verschiebung): {r['absolute_total_shift_ms']:.2f} ms.", ""]
-        lines += ["| Durchgang | Rest rms (ms) | Median (ms) | größte Änderung | angenommen |", "|---:|---:|---:|---:|---|"]
+        lines += ["| Durchgang | Rest rms (ms) | Median (ms) | größte Änderung | angenommen |" + (" Schritt | Versuche |" if halving else ""),
+                  "|---:|---:|---:|---:|---|" + ("---:|---:|" if halving else "")]
         for h in r["history"]:
             # computed outside the f-string: nested quotes need Python >= 3.12, CI has 3.10
             change = "" if "max_change" not in h else f"{100 * h['max_change']:.1f} %"
             accepted = "" if "accepted" not in h else ("ja" if h["accepted"] else "nein")
-            lines.append(f"| {h['pass']} | {h['rms_ms']:.2f} | {h['median_ms']:.2f} | {change} | {accepted} |")
+            lines.append(f"| {h['pass']} | {h['rms_ms']:.2f} | {h['median_ms']:.2f} | {change} | {accepted} |"
+                         + (f" {h['step_factor']:g} | {h['trials']} |" if "trials" in h else "  |  |" if halving else ""))
         vc = r["velocity_change"]
         lines += ["", f"Geschwindigkeitsänderung im Boden: Median {100 * vc['median']:+.1f} %, 1–99 % "
                       f"{100 * vc['p1']:+.1f} … {100 * vc['p99']:+.1f} %, höchstens {100 * vc['max']:+.1f} %. "

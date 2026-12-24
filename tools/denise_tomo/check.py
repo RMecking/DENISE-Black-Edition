@@ -10,7 +10,7 @@ from scipy.signal import butter, hilbert, sosfilt
 
 from tools.denise_case.seismic import read_su
 
-from .core import DEFAULT_CLASSES, _path, fd_onsets, load_inputs
+from .core import DEFAULT_CLASSES, _path, constant_ms, fd_onsets, load_inputs
 
 PHASES = np.radians(np.arange(-180, 180, 5))
 
@@ -79,8 +79,10 @@ def trace_measures(wd, w, p, lags):
 
 
 def check(cfg: dict, base: Path, *, progress=print) -> dict:
-    inp = load_inputs(cfg, base)
     ch = cfg["check"]
+    # its own setting: here c ties the picks to the FD onsets, in invert to the travel times of the solver
+    constant = constant_ms(ch.get("constant_c_ms"), "check.constant_c_ms")
+    inp = load_inputs(cfg, base)
     f = float(ch["f_start_hz"])
     T = 1.0 / f
     order = int(ch.get("filter_order", 6))
@@ -98,8 +100,11 @@ def check(cfg: dict, base: Path, *, progress=print) -> dict:
     use = np.isfinite(raw) & (inp.offset > min_offset)
     near = use & (inp.offset <= bias_max)
     n_near = int(near.sum())
-    c = float(np.median(raw[near])) if n_near else 0.0
-    if not n_near:
+    if constant is not None:
+        c = constant * 1e-3
+    else:
+        c = float(np.median(raw[near])) if n_near else 0.0
+    if constant is None and not n_near:
         # invert stops here; check is report-only, so it goes on with c = 0 and says so
         progress(f"check: warning: no picks with {min_offset:g} m < offset <= {bias_max:g} m, constant c set to 0")
     kin = raw - c
@@ -165,6 +170,8 @@ def check(cfg: dict, base: Path, *, progress=print) -> dict:
     summary = {"command": "check", "contract": "docs/s6_startmodell_01_contract.md", "f_start_hz": f, "T_ms": T * 1e3,
                "filter_order": order, "window_s": [minus, plus], "gamma": gamma, "offsetc_stf_m": offc,
                "constant_c_ms": c * 1e3, "constant_c_traces": n_near, "decimated_dt_s": dt_dec, "inputs": inp.files, "classes": rows}
+    if constant is not None:
+        summary.update(constant_c_ms=constant, constant_c_source="fixed")
     (out_dir / "check.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
     (out_dir / "check.md").write_text(check_markdown(summary), encoding="utf-8")
     return summary
@@ -175,7 +182,8 @@ def check_markdown(s: dict) -> str:
     lines = ["# Phasenprüfung und Startbericht (S6-STARTMODELL-01)", "",
              f"Startfrequenz {s['f_start_hz']:g} Hz, T = {T:.1f} ms; kausaler Tiefpass Ordnung {s['filter_order']}; "
              f"Fenster Pick − {1e3 * s['window_s'][0]:g} ms … + {1e3 * s['window_s'][1]:g} ms; Konstante c {s['constant_c_ms']:.2f} ms "
-             + (f"(Median aus {s['constant_c_traces']} nahen Spuren)." if s.get("constant_c_traces", 1)
+             + ("(vorgegeben)." if s.get("constant_c_source") == "fixed"
+                else f"(Median aus {s['constant_c_traces']} nahen Spuren)." if s.get("constant_c_traces", 1)
                 else "(keine nahen Spuren: c auf 0 gesetzt, Kinematik ohne Abgleich)."), "",
              f"Kinematik erfüllt: mindestens 90 % der Spuren mit |Pick − FD-Einsatz − c| ≤ T/4 ({T / 4:.1f} ms) und |Median| ≤ T/8 ({T / 8:.1f} ms).",
              f"Phase erfüllt: mindestens 80 % der Spuren mit gleicher Phase (|M2| ≤ 45° und |M4| ≤ T/8).", "",

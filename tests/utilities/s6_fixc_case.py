@@ -8,7 +8,8 @@ from the solver of the tool.  Every number below was fixed before the first run.
 
 runs the arms (all by default) and prints the measures as JSON:
 ``F`` constant estimated, ``X`` fixed at the true 8 ms, ``X3`` / ``X13`` fixed at a
-wrong value (report only).
+wrong value (report only).  ``FH`` and ``XH`` (TOMO-SCHRITT-01, section 13) are ``F`` and
+``X`` with ``step_halvings = 4``; nothing else differs.
 
 Definitions the proposal left open: ``sigma_ms`` equals the noise; picks beyond
 300 m are dead; a column counts if the node at the true base depth is supported
@@ -36,6 +37,7 @@ MAX_OFFSET = 300.0
 V_BASE = 0.5 * (V1 + V2)
 DELAY_MS = 2.0 * H * math.sqrt(1.0 / V1 ** 2 - 1.0 / V2 ** 2) * 1e3
 ARMS = {"F": None, "X": C0_MS, "X3": C0_MS - 5.0, "X13": C0_MS + 5.0}
+HALVED = {"FH": "F", "XH": "X"}
 
 
 def write_case(root: Path) -> None:
@@ -61,8 +63,11 @@ def write_case(root: Path) -> None:
 def config(arm: str) -> dict:
     inversion = {"mode": "absolute", "cell_m": 5.0, "smoothing": [[50, 10]], "min_hits": 5, "min_offset_m": 10.0,
                  "max_passes": 10, "sigma_ms": NOISE_MS}
-    if ARMS[arm] is not None:
-        inversion["constant_c_ms"] = ARMS[arm]
+    constant = ARMS[HALVED.get(arm, arm)]
+    if constant is not None:
+        inversion["constant_c_ms"] = constant
+    if arm in HALVED:
+        inversion["step_halvings"] = 4
     return {"grid": {"nx": NX, "ny": NY, "dh": DH}, "wave": "PSV-P", "mask": "mask.bin", "sources": "src.dat",
             "receivers": "rec.dat", "picks": {"format": "denise", "prefix": "pick"}, "overwrite": True,
             "offset_classes_m": [10, 25, 50, 100, 200, 300],
@@ -90,8 +95,10 @@ def run_arm(root: Path, arm: str) -> dict:
             "columns": int(columns.sum()), "columns_with_base": int(found.sum()), "base_median_m": median,
             "base_error_m": None if median is None else abs(median - H),
             "cover_v_median_m_s": float(np.median(v[:int(round(H / DH))][cover])),
+            "cover_v_mean_m_s": float(np.mean(v[:int(round(H / DH))][cover])),
             "rms_start_ms": r["history"][0]["rms_ms"], "rms_end_ms": r["rms_end_ms"],
-            "passes": len(r["history"]) - 1, "stop": r["stop"], "n_obs": summary["n_obs"]}
+            "passes": len(r["history"]) - 1, "steps": [h.get("step_factor", 1.0) for h in r["history"][1:]],
+            "stop": r["stop"], "n_obs": summary["n_obs"]}
 
 
 def estimate(root: Path, arm: str) -> dict:
@@ -103,9 +110,9 @@ def main(argv: list[str]) -> int:
     root = Path(argv[0])
     root.mkdir(parents=True, exist_ok=True)
     write_case(root)
-    arms = argv[1:] or list(ARMS)
+    arms = argv[1:] or [*ARMS, *HALVED]
     out = {"delay_ms": DELAY_MS, "arms": {a: run_arm(root, a) for a in arms},
-           "estimate": {a: estimate(root, a) for a in arms}}
+           "estimate": {a: estimate(root, a) for a in arms if a in ARMS}}
     print(json.dumps(out, indent=1))
     return 0
 
