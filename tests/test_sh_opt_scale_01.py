@@ -22,7 +22,6 @@ Oracle map (contract section 5):
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 from pathlib import Path
 import random
@@ -35,6 +34,7 @@ from typing import Callable
 import pytest
 
 from tests.utilities import sh_opt_scale_01_reference as ref
+from tests.utilities.mpi_json import read_json_records
 from tests.utilities.sh_fwi_fixture import write_sh_parameter
 
 
@@ -823,7 +823,7 @@ def _run_mask(harness: Path, workdir: Path, configurations: list[tuple[int, ...]
                       encoding="ascii")
     run = _run_mpi(harness, 1, [str(config)], workdir)
     assert run.returncode == 0, run.stdout
-    records = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
+    records = read_json_records(run.stdout)
     assert len(records) == len(configurations), run.stdout
     return records
 
@@ -852,7 +852,7 @@ def test_o6_masked_cells_are_bitwise_frozen_in_trial_state(trial_mask_harness: P
     tmp_path.mkdir(parents=True, exist_ok=True)
     run = _run_mpi(trial_mask_harness, 1, [], tmp_path)
     assert run.returncode == 0, run.stdout
-    records = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
+    records = read_json_records(run.stdout)
     assert len(records) == 1, run.stdout
     record = records[0]
     expected_masked = 0

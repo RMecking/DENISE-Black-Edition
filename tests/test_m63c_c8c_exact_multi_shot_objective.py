@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 from tests.utilities.sh_s2_link import S2_LINK_SOURCES
+from tests.utilities.mpi_json import read_json_records
 
 
 PRODUCTION_GRADIENT_SOURCES = (
@@ -204,9 +205,7 @@ def _run(launcher: str, executable: Path, *, asan: bool) -> dict:
         env=environment,
     )
     assert completed.returncode == 0, completed.stdout
-    records = [
-        json.loads(line) for line in completed.stdout.splitlines() if line.startswith("{")
-    ]
+    records = read_json_records(completed.stdout)
     assert len(records) == 1, completed.stdout
     return records[0]
 
