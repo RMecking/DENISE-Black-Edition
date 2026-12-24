@@ -500,7 +500,9 @@ decision with limits fixed in advance.
 ## 14. Patience of the 5 % rule (TOMO-ABBRUCH-01, Owner decision 24.12.)
 
 Without the option, and with the value 1, every output file is byte-identical
-to before. Sections 1-13, their limits and their references are unchanged.
+to before, with one exception: the report of a rejected zero step with
+`step_halvings` > 0 (below); the model is the same. Sections 1-13, their limits
+and their references are otherwise unchanged.
 
 **`inversion.gain_patience`**, an integer from 1 to 5. Missing, `null` or 1:
 the first full pass that lowers the rms by less than 5 % ends the smoothing, as
@@ -510,6 +512,7 @@ in section 5. With `n > 1`:
   gain below 5 %. A pass that gains 5 % or more starts the count again.
 - A shortened pass (section 13) below 5 % neither counts nor starts the count
   again; one that gains 5 % or more starts it again.
+- Each smoothing starts its own count at zero.
 - All other stop rules are unchanged, `max_passes` = 5 included. **The option
   only helps if `max_passes` leaves room:** in K3 the drop comes in pass 6.
 - Report, only with `n > 1`: `gain_patience`, and per pass `low_gain_passes`,
@@ -517,7 +520,9 @@ in section 5. With `n > 1`:
 
 A zero step (no model change and no shift) is tried once instead of being
 "halved": the trials would be identical. The model is the same; the report of
-such a rejected pass shows one trial with the factor 1.
+such a rejected pass shows one trial with the factor 1, not the last, shortest
+trial of section 13. This holds with `step_halvings` > 0, with and without
+`gain_patience`.
 
 The value 2 is the smallest that changes anything. That it suffices in K3 was
 known from the exploration at the end of section 13, before this option.
@@ -553,7 +558,7 @@ rays support in XH.
 **K4 is missed in the base of the cover.** XH ends at the 5 % rule in both
 cases, so both test the option. In both the base error is larger with patience
 than without (K3 0.0 to 2.5 m, K4 2.0 to 4.0 m), although rms, cover velocity
-and model error improve. The velocity at the surface is right (K4: 451 m/s), but
+and model error improve. The velocity at the surface is right (K4: 452 m/s), but
 the smoothing turns the step into a gradual increase from about 10 to 18 m
 depth, and the threshold (v1 + v2)/2 is crossed too deep. This was seen after
 the runs and is no criterion. The case and its limits were not changed.
@@ -562,9 +567,10 @@ S3b of section 13 stays missed for the option tested there. That K3 meets the
 same limit with patience is a repetition of a known result, no new evidence.
 
 Control case, private evidence as in section 13: Marmousi-II with
-`step_halvings = 4` and at most 12 passes with patience; the runs without it
-are those of section 13 and ended before their limit of 8. Limit A6: the
-relative rms error of Vp with patience 2 is at most 1.02 times that without.
+`step_halvings = 4` and at most 12 passes with patience. The runs without it
+ended before their limit of 8: with (600, 300) the run of section 13, with
+(200, 100) a further private run of that package, not reported there. Limit A6:
+the relative rms error of Vp with patience 2 is at most 1.02 times that without.
 
 | Smoothing | Vp error 0-1 km (%) | whole model (%) | Ratio | rms end (ms) |
 | --- | --- | --- | --- | --- |
@@ -580,8 +586,10 @@ The numbers are held by `test_k3_keeps_the_reported_numbers` (arm XP) and
 runs only with `DENISE_TOMO_K4=1` set, to keep the hosted run short.
 
 **Acceptance with a limited claim (Owner, 24.12.):** the 5 % rule can wait for
-several flat passes, and without the option all output files are byte-identical.
-In two synthetic cover-layer cases with the correct constant prescribed, the
-residual then falls close to the noise and the velocity in the cover improves.
-The base of the cover is **not** found reliably: K4 misses its limit A4a.
-**No** benefit is claimed for an estimated constant or for field data.
+several flat passes. Without the option all output files are byte-identical,
+with one exception: the report of a rejected zero step with `step_halvings` > 0
+names one trial only; the model is the same. In two synthetic cover-layer cases
+with the correct constant prescribed, the residual then falls close to the noise
+and the velocity in the cover improves. The base of the cover is **not** found
+reliably: K4 misses its limit A4a. **No** benefit is claimed for an estimated
+constant or for field data.

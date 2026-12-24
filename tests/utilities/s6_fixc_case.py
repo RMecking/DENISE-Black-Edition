@@ -49,6 +49,7 @@ class Case:
     seed: int
     shots: tuple                          # first, last, spacing of x in m
     receivers: tuple
+    counts: tuple                         # number of shots and receivers, guards the two lines above
     offsets: tuple                        # smallest and largest offset in m
     classes: tuple
     max_passes: int
@@ -65,12 +66,12 @@ class Case:
 
 
 K3 = Case(dh=2.5, nx=240, ny=60, v1=600.0, v2=1500.0, h=15.0, c0_ms=8.0, noise_ms=0.5, seed=20261221,
-          shots=(25.0, 575.0, 25.0), receivers=(15.0, 585.0, 5.0), offsets=(10.0, 300.0),
+          shots=(25.0, 575.0, 25.0), receivers=(15.0, 585.0, 5.0), counts=(23, 115), offsets=(10.0, 300.0),
           classes=(10, 25, 50, 100, 200, 300), max_passes=10,
           arms={"F": {}, "X": {"constant_c_ms": 8.0}, "X3": {"constant_c_ms": 3.0}, "X13": {"constant_c_ms": 13.0},
                 "FH": HALVED, "XH": {"constant_c_ms": 8.0, **HALVED}, "XP": {"constant_c_ms": 8.0, **PATIENT}})
 K4 = Case(dh=2.0, nx=240, ny=50, v1=450.0, v2=1800.0, h=10.0, c0_ms=5.0, noise_ms=1.0, seed=20261224,
-          shots=(20.0, 460.0, 20.0), receivers=(12.0, 468.0, 2.0), offsets=(8.0, 240.0),
+          shots=(20.0, 460.0, 20.0), receivers=(12.0, 468.0, 2.0), counts=(23, 229), offsets=(8.0, 240.0),
           classes=(8, 25, 50, 100, 240), max_passes=20,
           arms={"XH": {"constant_c_ms": 5.0, **HALVED}, "XP": {"constant_c_ms": 5.0, **PATIENT},
                 "XP3": {"constant_c_ms": 5.0, **PATIENT, "gain_patience": 3}})
@@ -89,6 +90,7 @@ def write_case(root: Path, case: Case = K3) -> None:
     write_grid(root / "start.vp", start.astype(np.float32))
     y = (TOP + 1) * c.dh
     xs, xr = _positions(*c.shots), _positions(*c.receivers)
+    assert (len(xs), len(xr)) == c.counts
     (root / "src.dat").write_text(f"{len(xs)}\n" + "".join(f"{x} 0.0 {y} 0.0 30.0 1.0 0.0 1\n" for x in xs), encoding="ascii")
     (root / "rec.dat").write_text("".join(f"{x} {y}\n" for x in xr), encoding="ascii")
     r = np.abs(xr[None, :] - xs[:, None])

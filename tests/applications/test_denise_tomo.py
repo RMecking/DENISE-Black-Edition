@@ -557,6 +557,20 @@ def test_patience_and_the_stop_rules(fixc_case, monkeypatch, patience, factors, 
     assert len({line.count("|") for line in table}) == 1 and table[-1].endswith(f" {counts[-1]} |")
 
 
+def test_each_smoothing_counts_its_flat_passes_anew(fixc_case, monkeypatch):
+    root, cfg = fixc_case
+    start = _run_fixc(fixc_case, "anew_ref", constant_c_ms=2.0)[0]["results"][0]["history"][0]["rms_ms"]
+    calls = _script_rms(monkeypatch, [f * start for f in (0.5, 0.49, 0.98, 0.97)])
+    iv = dict(cfg["inversion"], constant_c_ms=2.0, sigma_ms=1e-3 * start, smoothing=[[5, 5], [10, 10]], max_passes=2,
+              gain_patience=2)
+    cfg = dict(cfg, inversion=iv, output_dir="out_anew", model=dict(cfg["model"], velocity_out="anew.vs"))
+    first, second = write_invert_outputs(invert(cfg, root, progress=lambda m: None), cfg, root)["results"]
+    # the first smoothing ends with one flat pass; carried over, it would end the second after a single pass
+    assert [h["low_gain_passes"] for h in first["history"][1:]] == [0, 1] and first["stop"] == LAST
+    assert [h["low_gain_passes"] for h in second["history"][1:]] == [1, 2] and second["stop"] == LOW
+    assert len(calls) == 4
+
+
 # K3 of contract sections 12 to 14: the reported numbers, held against unnoticed change.  This is NOT a passed
 # K3: its criterion is missed, and so is S3b (rms of XH at most 7.2 ms).  Arm XP (section 14) was known beforehand.
 K3_REPORTED = {        # base (m), total constant (ms), rms at the end (ms), mean v in the cover (m/s), steps
