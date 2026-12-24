@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 
 import pytest
+
+from tests.utilities.mpi_json import read_json_records
 
 
 def _compact(text: str) -> str:
@@ -144,9 +145,7 @@ def test_real_objective_only_matches_exact_gradient_without_adjoint(
         timeout=180,
     )
     assert completed.returncode == 0, completed.stdout
-    records = [
-        json.loads(line) for line in completed.stdout.splitlines() if line.startswith("{")
-    ]
+    records = read_json_records(completed.stdout)
     assert len(records) == 3, completed.stdout
     fs_records = {record["free_surface"]: record for record in records[:2]}
     assert set(fs_records) == {0, 1}

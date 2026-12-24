@@ -8,6 +8,8 @@ import subprocess
 
 import pytest
 
+from tests.utilities.mpi_json import read_json_records
+
 
 EPSILONS = (1.0e-2, 3.0e-3, 1.0e-3, 3.0e-4)
 ACCEPTANCE_EPSILONS = EPSILONS[:2]
@@ -95,8 +97,7 @@ def test_real_forward_physical_directions_match_locked_gradient(
     completed = subprocess.run(command, text=True, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, timeout=120)
     assert completed.returncode == 0, completed.stdout
-    records = [json.loads(line) for line in completed.stdout.splitlines()
-               if line.startswith("{")]
+    records = read_json_records(completed.stdout)
     assert len(records) == 5, completed.stdout
     contract, rows = records[0], records[1:]
     assert contract["case"] == case_name

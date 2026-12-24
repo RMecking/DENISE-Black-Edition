@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 
 import pytest
+
+from tests.utilities.mpi_json import read_json_records
 
 
 def _read(repository_root: Path, relative_path: str) -> str:
@@ -93,9 +94,7 @@ def test_real_optimizer_boundary_helper_contract(
         stderr=subprocess.STDOUT,
     )
     assert result.returncode == 0, result.stdout
-    records = [
-        json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")
-    ]
+    records = read_json_records(result.stdout)
     assert len(records) == 1, result.stdout
     record = records[0]
     assert set(record) == {
