@@ -24,7 +24,7 @@ void psv_topo_c1_check_config(void) {
 	extern int PSV_TOPO_C1, PHYSICS, MODE, L, FDORDER, MAXRELERROR, NPROCX, NPROCY, INVMAT1, READMOD;
 	extern int FW, BOUNDARY, FREE_SURF, FREE_SURF_EXACT, FLUID_CONTACT, SH_TOPO_FS, SNAP, SEISMO, N_STREAMER;
 	extern int TRKILL, DATA_WEIGHT, GRAD_FORM, QUELLTYPB, TIMELAPSE, GRAVITY, GRAD_METHOD, MODEL_FILTER;
-	extern int GRAD_FILTER, OPT_PRECOND, DTINV, NDT, NCOLORS;
+	extern int GRAD_FILTER, OPT_PRECOND, DTINV, NDT, NCOLORS, WRITE_STF, RTM_SHOT, IDX, IDY;
 	extern float PSV_TOPO_STRIP, PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE;
 	extern char PSV_TOPO_FILE[STRING_SIZE2];
 	const char *backend = getenv("DENISE_PSV_BACKEND");
@@ -72,6 +72,10 @@ void psv_topo_c1_check_config(void) {
 		err(" P6-C1 gradient: every time sample is used: DTINV=1 and NDT=1 are required. ");
 	if (NCOLORS != 1)
 		err(" P6-C1 gradient: one process is required (no shot groups, NCOLORS=1). ");
+	if (WRITE_STF != 0 || RTM_SHOT != 0)
+		err(" P6-C1 gradient: neither the source signal nor an image per shot is written: WRITE_STF=0 and RTM_SHOT=0 are required. ");
+	if (IDX != 1 || IDY != 1)
+		err(" P6-C1 gradient: the result models are written for every cell: IDX=1 and IDY=1 are required. ");
 }
 
 /* spline value and slope; ps holds h first, s after setup */

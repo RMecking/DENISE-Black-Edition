@@ -24,6 +24,8 @@ REGIONS = ("all", "surface", "strip", "edge", "below", "near", "sponge")
 STEPS = (8e-3, 4e-3, 2e-3, 1e-3, 1e-4, 1e-5)
 FLOOR = 1.0e-9                               # a pair counts if its smaller error is above
 SOURCES = {"V": ((27.0, 2.0), (43.0, 1.5)), "S": ((30.0, 2.0), (42.0, 1.5)), "E": ((27.0, 2.0), (43.0, 1.5))}
+ROUNDING = 10.0 * np.finfo(float).eps        # section 8: times J / h
+AT_SPONGE = ((6.51, 4.0), (74.49, 4.0), (30.3, 34.49))      # receivers whose interpolation reaches the sponge
 FEET = {"V": (22, 31, 36, 40, 46, 55), "S": (22, 33, 37, 40, 44, 52), "E": (22, 31, 36, 40, 46, 55)}
 
 
@@ -163,7 +165,7 @@ def study(harness: Path, root: Path, c: Case, seed: int, workers: int, keys=None
     out = {}
     for k in names:
         slope, lin = float((base["gradient"] * directions[k]).sum()), tangents[k]
-        out[k] = dict(slope=slope, chain=abs(float((lin * residual).sum()) / slope - 1.0),
+        out[k] = dict(slope=slope, J=float(base["J"][0]), chain=abs(float((lin * residual).sum()) / slope - 1.0),
                       objective=[abs(quotients[k, h][0] / slope - 1.0) for h in STEPS],
                       data=[float(np.linalg.norm(quotients[k, h][1] - lin) / np.linalg.norm(lin)) for h in STEPS])
     return dict(J=float(base["J"][0]), contrast=float(np.linalg.norm(residual) / np.linalg.norm(observed)), directions=out)
@@ -173,6 +175,13 @@ def judge(errors) -> dict:
     """Orders of the three halvings (None: below the floor) and the best agreement."""
     orders = [float(np.log2(a / b)) if b > FLOOR else None for a, b in zip(errors[:3], errors[1:4])]
     return dict(orders=orders, best=float(min(errors)))
+
+
+def share(direction: dict, limit: float) -> float:
+    """Contract, section 8: error of the quotient of J over the admissible error
+    ``limit |slope| + 10 eps J / h``, at the best step width; at most 1 is required."""
+    slope = abs(direction["slope"])
+    return min(e * slope / (limit * slope + ROUNDING * direction["J"] / h) for e, h in zip(direction["objective"], STEPS))
 
 
 class AdjointReference(case.Reference):

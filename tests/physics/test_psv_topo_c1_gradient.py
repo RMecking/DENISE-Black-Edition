@@ -1,7 +1,7 @@
 """P6-C1-GRADIENT-01: exact gradient of the P/SV run over smooth topography.
 
 Checks P3-P12 of docs/p6_c1_gradient_01_contract.md, section 7.  The limits
-were fixed there before any program output.
+were fixed there before any program output; section 8 corrects the measure of P4.
 """
 
 from __future__ import annotations
@@ -67,18 +67,15 @@ def test_p3_to_p7_gradient_and_linearized_data(harness: Path, tmp_path: Path, na
         assert direction["chain"] <= P3_LIMIT, (key, direction)
         for kind in ("objective", "data"):
             verdict = gc.judge(direction[kind])
-            print(name, seed, key, kind, verdict)
-            assert verdict["best"] <= P4_BEST, (key, kind, direction)
+            # J: measure of section 8, relative to the admissible error
+            error = gc.share(direction, P4_BEST) if kind == "objective" else verdict["best"] / P4_BEST
+            print(name, seed, key, kind, verdict, "slope", direction["slope"], "share", error)
+            assert error <= 1.0, (key, kind, direction)
             assert all(P4_ORDER[0] <= o <= P4_ORDER[1] for o in verdict["orders"] if o is not None), (key, kind, direction)
 
 
-def test_p8_p9_p12_against_the_independent_adjoint(harness: Path, repository_root: Path, tmp_path: Path, valley) -> None:
-    c, observed = valley
-    run = gc.harness_run(harness, tmp_path / "gradient", "gradient", c, [c.model], observed)
-    trial = gc.harness_run(harness, tmp_path / "objective", "objective", c, [c.model], observed)
-    assert run["J"][0] == trial["J"][0]
-    assert c.above.any() and (run["gradient"][:, c.above] == 0.0).all()
-    assert (run["gradient"][:, ~c.fixed] != 0.0).all()
+def _p9(repository_root: Path, c: gc.Case, observed: np.ndarray, run: dict) -> gc.AdjointReference:
+    """J and gradient of the program against the independent adjoint."""
     reference = gc.AdjointReference(case.sbp_table(repository_root), nx=gc.NX, ny=gc.NY, dh=gc.DH, dt=gc.DT, vp=c.model[0],
                                     vs=c.model[1], rho=c.model[2], profile=c.profile, strip=gc.STRIP,
                                     sponge_w=gc.SPONGE_W, sponge_rate=gc.SPONGE_RATE)
@@ -89,6 +86,40 @@ def test_p8_p9_p12_against_the_independent_adjoint(harness: Path, repository_roo
     errors = [np.linalg.norm(a - b) / np.linalg.norm(b) for a, b in zip(run["gradient"], gradient)]
     print("P9", run["J"][0] / value - 1.0, errors)
     assert abs(run["J"][0] / value - 1.0) <= P9_LIMIT and max(errors) <= P9_LIMIT
+    return reference
+
+
+def test_p8_p9_p12_against_the_independent_adjoint(harness: Path, repository_root: Path, tmp_path: Path, valley) -> None:
+    c, observed = valley
+    run = gc.harness_run(harness, tmp_path / "gradient", "gradient", c, [c.model], observed)
+    trial = gc.harness_run(harness, tmp_path / "objective", "objective", c, [c.model], observed)
+    assert run["J"][0] == trial["J"][0]
+    assert c.above.any() and (run["gradient"][:, c.above] == 0.0).all()
+    assert (run["gradient"][:, ~c.fixed] != 0.0).all()
+    _p9(repository_root, c, observed, run)
+
+
+def test_p3_p9_receivers_at_the_sponge(harness: Path, repository_root: Path, tmp_path: Path) -> None:
+    """Order of residual and sponge in the reverse run; no other case has a receiver next to the sponge."""
+    c = gc.Case("V")
+    c.receivers = list(gc.AT_SPONGE)
+    observed = gc.observe(harness, tmp_path / "observed", c)
+    run = gc.harness_run(harness, tmp_path / "gradient", "gradient", c, [c.model], observed)
+    reference = _p9(repository_root, c, observed, run)
+    _, at_vx, at_vy = reference.acquisition(gc.NT, [c.sources[0]], c.receivers)
+    for x, y in zip(at_vx, at_vy):
+        damped = [reference.sp[k][nodes][weights != 0.0].min() for k, (nodes, weights) in (("vx", x), ("vy", y))]
+        assert min(damped) < 1.0, damped
+    residual = run["traces"][0] - observed.transpose(0, 2, 3, 1)
+    residual[:, :, 0] = 0.0
+    directions = c.directions(1)
+    keys = ("all/together", "sponge/vp", "sponge/vs")
+    tangents = gc.harness_run(harness, tmp_path / "tangent", "tangent", c, [c.model, *(directions[k] for k in keys)],
+                              observed)["traces"]
+    for key, tangent in zip(keys, tangents):
+        chain = abs(float((tangent * residual).sum()) / float((run["gradient"] * directions[key]).sum()) - 1.0)
+        print("P3 at the sponge", key, chain)
+        assert chain <= P3_LIMIT, key
 
 
 def test_p10_number_of_segments_does_not_change_a_bit(harness: Path, tmp_path: Path, valley) -> None:
@@ -141,6 +172,10 @@ REJECTIONS = {
     "precond_2": (dict(OPT_PRECOND=2), "OPT_PRECOND=0"),
     "dtinv": (dict(DTINV=2), "DTINV=1 and NDT=1"),
     "ndt": (dict(NDT=2), "DTINV=1 and NDT=1"),
+    "write_stf": (dict(WRITE_STF=1), "WRITE_STF=0 and RTM_SHOT=0"),
+    "rtm_shot": (dict(RTM_SHOT=1), "WRITE_STF=0 and RTM_SHOT=0"),
+    "idx": (dict(IDX=2), "IDX=1 and IDY=1"),
+    "idy": (dict(IDY=2), "IDX=1 and IDY=1"),
     "single_run": (dict(RUN_MULTIPLE_SHOTS=0), "RUN_MULTIPLE_SHOTS=1 is required"),
     "visco": (dict(L=1), "L=0 is required"),
     "time_step": (dict(dt=4.0e-4), "exceeds the admissible time step"),

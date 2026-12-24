@@ -2,7 +2,8 @@
 
 Status: stage 2, candidate. Base `cdc4956e650b8e3000f21dfae5c90353a9dd88fe`.
 Sections 1-7 were written before the first line of program code and before any
-program output; later additions are marked as such.
+program output; later additions are marked as such. The history cannot show
+this order: contract and program entered the repository in one commit.
 Owner decisions of 2026-12-24: the curvilinear grid of
 `docs/p6_c1_vorwaerts_01_contract.md` (below: "forward contract") gets its own
 discrete adjoint, for this operator only; scope, objective and limits as below.
@@ -129,11 +130,13 @@ time step, none is ignored:
 | data and objective | TIME_FILT 0, INV_STF 0, TIMEWIN 0, OFFSET_MUTE 0, TRKILL 0, DATA_WEIGHT 0, NORMALIZE 0, N_ORDER 0, LNORM 2, GRAD_FORM 2, QUELLTYPB 1, TIMELAPSE 0, GRAVITY 0, ROWI 0 |
 | optimization | GRAD_METHOD 1, EPRECOND 0, MODEL_FILTER 0, GRAD_FILTER 0, SPATFILTER 0, OPT_PRECOND 0, INV_RHO_ITER and INV_QS_ITER above ITERMAX |
 | computation | L 0, DTINV 1, NDT 1, NCOLORS 1 (one process), RUN_MULTIPLE_SHOTS 1 with more than one source, CPU backend |
+| output | WRITE_STF 0, RTM_SHOT 0 (neither the source signal nor an image per shot is written), IDX 1 and IDY 1 (they would thin out the result models) |
 
 Workflow parameters are checked for all stages before stage 1.
 
 Added after the first program outputs, no limit concerned: GRAD_FILTER 0 in the
-table, the sentence on the residual traces.
+table, the sentence on the residual traces. Added after the independent review
+of the first committed state: the row "output".
 
 ## 6. Test cases (fixed)
 
@@ -174,6 +177,13 @@ Cells above the surface belong to no region.
 Each region with each class alone; in addition region "all" with the three
 classes together: 22 directions per seed and case.
 
+Case V with receivers at the sponge (added after the independent review): the
+receivers of V are replaced by (6.51, 4.0), (74.49, 4.0) and (30.3, 34.49) m,
+0.01 m inside the admissible range, so that each interpolation reaches a node
+in the sponge. Only this case notices if sponge and residual are exchanged in
+the reverse run. Seed 1, directions "all" with the three classes together and
+"sponge" with Vp and Vs. Checked as P3 (whole chain) and P9, limits unchanged.
+
 ## 7. Checks and limits (fixed before program outputs)
 
 | No. | Check | Limit |
@@ -181,7 +191,7 @@ classes together: 22 directions per seed and case.
 | P1 | switch off against the base, whole existing selection | bitwise |
 | P2 | MODE 0 with the switch against the base: SU and report files, cases V, S, E and two layers | bitwise |
 | P3 | dot products: material map with averages; one time step; whole chain model to data | relative 1e-10 |
-| P4 | gradient against central differences of J | order 1.9-2.1; best agreement 1e-6 |
+| P4 | gradient against central differences of J | order 1.9-2.1; best agreement 1e-6 (measure: section 8) |
 | P5 | linearized data against central differences of the data, L2 over all traces | as P4 |
 | P6 | every region and class of section 6 alone | as P3 and P4 |
 | P7 | cases V and S with two shots | as P3 and P4 |
@@ -209,4 +219,93 @@ with the program. No new physical reference case is needed: the forward
 operator does not change and was compared with SPECFEM2D in the forward
 contract.
 
-Limits are not changed after outputs.
+Limits are not changed after outputs. Section 8 corrects the measure of P4.
+
+## 8. Correction of the measure of P4 (after the independent review)
+
+Owner decision of 2026-12-24. Written after the outputs of the first committed
+state were known and before any run with the new measure.
+
+**Defect.** Section 7 does not say what the "best agreement" of P4 refers to.
+The test divided the error of the central quotient `Q(h) = (J(m + h m p) -
+J(m - h m p)) / 2h` by the derivative `g . m p` itself. If the contributions
+of the cells cancel, this derivative is close to zero, while the rounding error
+of `Q` stays that of `J`. In one of 198 directions (case V, seed 3, sponge, Vp;
+derivative 8.3e-12, sum of the absolute contributions 1.0e-7) the result
+therefore depends on the compiler: 8.7e-7 with -O2 and 1.03e-6, above the
+limit, with -O3 -march=native. The absolute error, 7e-18, is as small as in the
+other directions.
+
+**Old measure.** `min over h of |Q(h) - g . m p| / |g . m p| <= 1e-6`.
+
+**New measure.** For at least one of the six step widths
+
+    |Q(h) - g . m p| <= 1e-6 |g . m p| + 10 eps |J(m)| / h,   eps = 2^-52.
+
+The limit 1e-6 and the order criterion with its floor stay as they are; P5
+keeps its measure, because the linearized data do not cancel.
+
+**Reason for the rounding term.** `J` is summed over NT = 600 samples per
+receiver. An addition changes the partial sum `s` by at most `eps s / 2`. For
+errors of random sign in the 12 traces of two shots the sum has a standard
+error of about `1.2 eps J`, the quotient of two such sums about
+`1 eps J / h`; the bound for errors of one sign is about `300 eps J / h`. The
+rounding of the time steps comes on top. The factor 10 lies between both and
+is not fitted to measured values.
+
+**Why this does not soften the other directions.** At h = 1e-5 the term is
+`2.2e-10 J`. It exceeds `1e-6 |g . m p|` only if the derivative is below
+`2.2e-4 J`; the larger the derivative, the smaller its share. Section 9 names
+the number of directions concerned and shows that all others also meet the old
+measure.
+
+## 9. Result and verified range
+
+All checks of section 7 are met, P4 with the measure of section 8.
+
+| No. | Result |
+| --- | --- |
+| P1 | all numerical results of the existing selection (without CUDA) bitwise equal. 14 cases of `test_legacy_elastic_input_preflight.py` failed on both sides while many tests ran at once; repeated alone all 133 cases passed on both sides with bitwise equal files; the cause was not proven |
+| P2 | 24 of 24 files bitwise equal |
+| P3 | one time step and material map at most 5e-14, whole chain at most 8e-13; receivers at the sponge at most 3e-16 |
+| P4 | orders 1.997-2.025; error at most 0.23 of the admissible error |
+| P5 | orders 1.997-2.000; best agreement at most 7.1e-9 |
+| P6, P7 | contained in P3-P5: 198 directions, two shots |
+| P8 | exactly zero; bitwise unchanged with five settings of direction, bounds, tapers and step scaling |
+| P9 | J 2e-14, gradient at most 8e-14; receivers at the sponge at most 4e-14 |
+| P10 | 35 rejections; J and gradient bitwise equal |
+| P11 | 2e-9 |
+| P12 | bitwise |
+
+P1 was run with the first committed state. The later correction changes one of
+339 object files, by the rejections in the row "output" of section 5; all other
+checks were repeated with it.
+
+**Measure of P4.** With -O2 all 198 directions also meet the old measure
+(largest value 8.7e-7), with -O3 -march=native all but the one named in
+section 8 (1.03e-6; 0.14 of the admissible error). The rounding term exceeds
+`1e-6 |g . m p|` in 2 of 198 directions: V, seed 3, sponge, Vp and S, seed 2,
+sponge, Vs. In the first of them the admissible error is 6e-17, that is 6e-10 of
+the sum of the absolute contributions.
+
+**Faults put in on purpose** (in copies, not part of the tests): weight of the
+surface row at the receivers left out; last column of the density not counted
+twice; shear modulus at the surface not counted twice; force product at the
+wrong place in the step; sponge and residual exchanged. Each is found by at
+least one of P3, P4 and the case with receivers at the sponge, the last one only
+by this case.
+
+**Verified range.** Models of 161 x 81 nodes, slopes up to 31 degrees, two
+shots with six receivers, 600 steps, observed data from the same operator. The
+checks show that the gradient fits the forward run. They do not show that an
+inversion under topography reaches its target, nor run time and storage at the
+size of a field profile; physical correctness of the forward run is the
+subject of the forward contract. Known behaviour:
+
+- A start model outside the bounds aborts only after the first gradient run
+  ("no strictly descending valid Trial"), as on the existing path.
+- The rule for the level surface uses the lowest source frequency of all shots
+  with MODE = 1, that of the single shot with MODE = 0. An inversion can
+  therefore reject a terrain that a forward run accepts.
+- A gradient run takes about 3.2 times as long as a forward run (small model,
+  one core).
