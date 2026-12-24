@@ -1,6 +1,7 @@
 /*------------------------------------------------------------------------
  *  P6-C1-VORWAERTS-01: configuration, height profile, grid, material and
- *  sponge (docs/p6_c1_vorwaerts_01_contract.md, sections 2-4).
+ *  sponge (docs/p6_c1_vorwaerts_01_contract.md, sections 2-4; for MODE = 1
+ *  docs/p6_c1_gradient_01_contract.md, section 5).
  *  Inside this module x and y are relative to node (1, 1) of the model.
  *  ----------------------------------------------------------------------*/
 
@@ -22,6 +23,8 @@ static double *array(size_t n) {
 void psv_topo_c1_check_config(void) {
 	extern int PSV_TOPO_C1, PHYSICS, MODE, L, FDORDER, MAXRELERROR, NPROCX, NPROCY, INVMAT1, READMOD;
 	extern int FW, BOUNDARY, FREE_SURF, FREE_SURF_EXACT, FLUID_CONTACT, SH_TOPO_FS, SNAP, SEISMO, N_STREAMER;
+	extern int TRKILL, DATA_WEIGHT, GRAD_FORM, QUELLTYPB, TIMELAPSE, GRAVITY, GRAD_METHOD, MODEL_FILTER;
+	extern int GRAD_FILTER, OPT_PRECOND, DTINV, NDT, NCOLORS;
 	extern float PSV_TOPO_STRIP, PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE;
 	extern char PSV_TOPO_FILE[STRING_SIZE2];
 	const char *backend = getenv("DENISE_PSV_BACKEND");
@@ -32,8 +35,8 @@ void psv_topo_c1_check_config(void) {
 			err(" P6-C1 records 204-206 (PSV_TOPO_STRIP, PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE) must be 0 with PSV_TOPO_C1=0. ");
 		return;
 	}
-	if (PHYSICS != 1 || MODE != 0)
-		err(" P6-C1 record 202 PSV_TOPO_C1=1 is a forward run only: PHYSICS=1 and MODE=0 are required. ");
+	if (PHYSICS != 1 || (MODE != 0 && MODE != 1))
+		err(" P6-C1 record 202 PSV_TOPO_C1=1 is a forward run or an FWI: PHYSICS=1 and MODE=0 or 1 are required. ");
 	if (L != 0) err(" P6-C1 record 202 PSV_TOPO_C1=1 is elastic: L=0 is required. ");
 	if (FDORDER != 4 || MAXRELERROR != 0)
 		err(" P6-C1 record 202 PSV_TOPO_C1=1 requires FDORDER=4 with Taylor coefficients (MAXRELERROR=0). ");
@@ -53,6 +56,22 @@ void psv_topo_c1_check_config(void) {
 	if (!(PSV_TOPO_STRIP >= 0.0f)) err(" P6-C1 record 204 (PSV_TOPO_STRIP) must be >= 0. ");
 	if (!(PSV_TOPO_SPONGE_W > 0.0f) || !(PSV_TOPO_SPONGE_RATE > 0.0f))
 		err(" P6-C1 records 205-206 (PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE) must be > 0 with PSV_TOPO_C1=1. ");
+	if (MODE != 1) return;
+	/* P6-C1-GRADIENT-01, section 5; workflow parameters: psv_topo_c1_fwi_check_stage */
+	if (TRKILL != 0 || DATA_WEIGHT != 0)
+		err(" P6-C1 gradient: trace selection and data weights are not available: TRKILL=0 and DATA_WEIGHT=0 are required. ");
+	if (GRAD_FORM != 2 || QUELLTYPB != 1)
+		err(" P6-C1 gradient: the objective is the sum of squared residuals of vx and vy: GRAD_FORM=2 and QUELLTYPB=1 are required. ");
+	if (TIMELAPSE != 0 || GRAVITY != 0)
+		err(" P6-C1 gradient: TIMELAPSE=0 and GRAVITY=0 are required. ");
+	if (GRAD_METHOD != 1 || MODEL_FILTER != 0 || GRAD_FILTER != 0)
+		err(" P6-C1 gradient: GRAD_METHOD=1 (record 90), MODEL_FILTER=0 and GRAD_FILTER=0 are required. ");
+	if (OPT_PRECOND != 0)
+		err(" P6-C1 gradient: OPT_PRECOND=0 is required (no preconditioner in this package). ");
+	if (DTINV != 1 || NDT != 1)
+		err(" P6-C1 gradient: every time sample is used: DTINV=1 and NDT=1 are required. ");
+	if (NCOLORS != 1)
+		err(" P6-C1 gradient: one process is required (no shot groups, NCOLORS=1). ");
 }
 
 /* spline value and slope; ps holds h first, s after setup */
@@ -252,7 +271,29 @@ static int resample_weights(const struct psv_topo_c1 *g, double y, double s, dou
 	return j0;
 }
 
-static void material(struct psv_topo_c1 *g, float **vp, float **vs, float **rho) {
+/* model row (0-based) and lower weight of stress node (j, i) */
+int psv_topo_c1_resample(const struct psv_topo_c1 *g, int j, int i, double *b) {
+	return resample_weights(g, g->eta_r[j] + g->s_i[i] * g->w_r[j], g->s_i[i], b);
+}
+
+void psv_topo_c1_model(float **vp, float **vs, float **rho, double *model[3]) {
+	extern int NX, NY;
+	float **f[3];
+	int c, i, j;
+	f[0] = vp; f[1] = vs; f[2] = rho;
+	for (c = 0; c < 3; c++) {
+		model[c] = array((size_t)NX * NY);
+		for (j = 0; j < NY; j++) for (i = 0; i < NX; i++) model[c][(size_t)j * NX + i] = f[c][j + 1][i + 1];
+	}
+}
+
+void psv_topo_c1_model_free(double *model[3]) {
+	int c;
+	for (c = 0; c < 3; c++) free(model[c]);
+}
+
+/* returns 0 in a trial run if the soil is not admissible */
+static int material(struct psv_topo_c1 *g, double *const model[3], int trial) {
 	int i, j, m, ip, n = g->nx;
 	size_t size = (size_t)g->nh * g->stride;
 	char text[TEXT];
@@ -265,14 +306,15 @@ static void material(struct psv_topo_c1 *g, float **vp, float **vs, float **rho)
 		double *c1 = psv_c1_row(g, g->c11, j), *c2 = psv_c1_row(g, g->c12, j);
 		for (i = 0; i < n; i++) {
 			double b;
-			int k = resample_weights(g, g->eta_r[j] + g->s_i[i] * g->w_r[j], g->s_i[i], &b) + 1;
-			p[i] = vp[k][i + 1]; q[i] = vs[k][i + 1]; r[i] = rho[k][i + 1];
+			size_t k = (size_t)psv_topo_c1_resample(g, j, i, &b) * n + i;
+			p[i] = model[0][k]; q[i] = model[1][k]; r[i] = model[2][k];
 			if (b > 0.0) {
-				p[i] = (1.0 - b) * p[i] + b * vp[k + 1][i + 1];
-				q[i] = (1.0 - b) * q[i] + b * vs[k + 1][i + 1];
-				r[i] = (1.0 - b) * r[i] + b * rho[k + 1][i + 1];
+				p[i] = (1.0 - b) * p[i] + b * model[0][k + n];
+				q[i] = (1.0 - b) * q[i] + b * model[1][k + n];
+				r[i] = (1.0 - b) * r[i] + b * model[2][k + n];
 			}
 			if (!(q[i] > 0.0) || !(r[i] > 0.0) || !(p[i] > q[i]) || !isfinite(p[i]) || !isfinite(r[i])) {
+				if (trial) return 0;
 				snprintf(text, TEXT, " P6-C1: the soil needs Vs > 0, rho > 0 and Vp > Vs; found Vp %.6g, Vs %.6g, rho %.6g at column %d, depth %.6g m. ",
 				         p[i], q[i], r[i], i + 1, g->eta_r[j] + g->s_i[i] * g->w_r[j]);
 				err(text);
@@ -301,6 +343,7 @@ static void material(struct psv_topo_c1 *g, float **vp, float **vs, float **rho)
 			            + 1.0 / (r2[i] * q2[i] * q2[i]) + 1.0 / (r2[ip] * q2[ip] * q2[ip]));
 		}
 	}
+	return 1;
 }
 
 static double damp(double d, double w) {
@@ -324,12 +367,18 @@ static void sponge(struct psv_topo_c1 *g) {
 }
 
 void psv_topo_c1_setup(struct psv_topo_c1 *g, float **vp, float **vs, float **rho, double fc_min, FILE *fp) {
+	double *model[3];
+	psv_topo_c1_model(vp, vs, rho, model);
+	psv_topo_c1_setup_model(g, model, 0.0, fc_min, fp, 0);
+	psv_topo_c1_model_free(model);
+}
+
+int psv_topo_c1_setup_model(struct psv_topo_c1 *g, double *const model[3], double vs_level, double fc_min, FILE *fp, int trial) {
 	extern int NX, NY;
 	extern float DH, DT, PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE;
 	extern char PSV_TOPO_FILE[STRING_SIZE2];
-	size_t field;
-	double vs_max = 0.0;
-	int i, j;
+	size_t field, k;
+	double vs_max = vs_level;
 	char text[TEXT];
 	memset(g, 0, sizeof(*g));
 	g->nx = NX; g->N = NY - 1; g->nr = NY; g->nh = NY + 1;
@@ -338,10 +387,10 @@ void psv_topo_c1_setup(struct psv_topo_c1 *g, float **vp, float **vs, float **rh
 	g->sponge_w = (double)PSV_TOPO_SPONGE_W;
 	g->sponge_rate = (double)PSV_TOPO_SPONGE_RATE;
 	psv_c1_sbp_build(g);
-	for (j = 1; j <= NY; j++) for (i = 1; i <= NX; i++) if (vs[j][i] > vs_max) vs_max = vs[j][i];
+	if (vs_max <= 0.0) for (k = 0; k < (size_t)NX * NY; k++) if (model[1][k] > vs_max) vs_max = model[1][k];
 	read_profile(g, PSV_TOPO_FILE);
 	geometry(g, vs_max / fc_min);
-	material(g, vp, vs, rho);
+	if (!material(g, model, trial)) { psv_topo_c1_free(g); return 0; }
 	sponge(g);
 	field = (size_t)g->nh * g->stride;
 	g->vx = array(field); g->vy = array(field);
@@ -350,29 +399,35 @@ void psv_topo_c1_setup(struct psv_topo_c1 *g, float **vp, float **vs, float **rh
 	g->q1 = array(field); g->q2 = array(field); g->a = array(field); g->b = array(field);
 	g->t1 = array(field); g->t2 = array(field);
 	g->line = array(g->stride); g->line2 = array(g->stride);
+	g->line3 = array(g->stride); g->line4 = array(g->stride);
 	g->omega = psv_topo_c1_norm_bound(g);
 	g->dt_max = fmin(0.45 * g->dh / g->vp_max, 1.8 / g->omega);
-	fprintf(fp, "\n **Message from psv_topo_c1 (P6-C1, records 202-206):\n");
-	fprintf(fp, " height profile %s, %d points, highest point %.6f m in model row 1\n", PSV_TOPO_FILE, g->np, g->h_max);
-	fprintf(fp, " relief %.6f m, largest slope %.3f degrees, smallest radius of curvature %.6g m\n",
-	        g->s_max, atan(g->slope_max) * 180.0 / PI, g->radius_min);
-	fprintf(fp, " strip %.6g m, smallest Jacobian %.6f, norm bound %.10g 1/s\n", g->eta_d, g->j_min, g->omega);
-	fprintf(fp, " admissible DT %.10e s, DT %.10e s\n", g->dt_max, (double)DT);
-	if (g->radius_min < 6.0 * g->dh)
-		fprintf(fp, " WARNING: smallest radius of curvature is below 6 DH; the surface is not resolved.\n");
-	fflush(fp);
+	if (fp) {
+		fprintf(fp, "\n **Message from psv_topo_c1 (P6-C1, records 202-206):\n");
+		fprintf(fp, " height profile %s, %d points, highest point %.6f m in model row 1\n", PSV_TOPO_FILE, g->np, g->h_max);
+		fprintf(fp, " relief %.6f m, largest slope %.3f degrees, smallest radius of curvature %.6g m\n",
+		        g->s_max, atan(g->slope_max) * 180.0 / PI, g->radius_min);
+		fprintf(fp, " strip %.6g m, smallest Jacobian %.6f, norm bound %.10g 1/s\n", g->eta_d, g->j_min, g->omega);
+		fprintf(fp, " admissible DT %.10e s, DT %.10e s\n", g->dt_max, (double)DT);
+		if (g->radius_min < 6.0 * g->dh)
+			fprintf(fp, " WARNING: smallest radius of curvature is below 6 DH; the surface is not resolved.\n");
+		fflush(fp);
+	}
 	if ((double)DT > g->dt_max * (1.0 + 1.0e-6)) {
+		if (trial) { psv_topo_c1_free(g); return 0; }
 		snprintf(text, TEXT, " P6-C1: DT = %.8e s exceeds the admissible time step %.8e s of the curvilinear grid; reduce DT. ",
 		         (double)DT, g->dt_max);
 		err(text);
 	}
 	psv_topo_c1_scale_dt(g, (double)DT);
+	return 1;
 }
 
 void psv_topo_c1_free(struct psv_topo_c1 *g) {
 	double *all[] = {g->px, g->ps, g->pm, g->s_i, g->s_h, g->ds_i, g->ds_h, g->eta_r, g->eta_h, g->w_r, g->w_h,
 		g->dw_r, g->dw_h, g->vp, g->vs, g->rho, g->bx, g->by, g->c11, g->c12, g->c66, g->sp_i, g->sp_h, g->sp_r,
-		g->sp_rh, g->vx, g->vy, g->sxx, g->syy, g->sxy, g->q1, g->q2, g->a, g->b, g->t1, g->t2, g->line, g->line2};
+		g->sp_rh, g->vx, g->vy, g->sxx, g->syy, g->sxy, g->q1, g->q2, g->a, g->b, g->t1, g->t2,
+		g->line, g->line2, g->line3, g->line4};
 	size_t k;
 	for (k = 0; k < sizeof(all) / sizeof(all[0]); k++) free(all[k]);
 	psv_c1_sbp_free(g);

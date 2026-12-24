@@ -109,30 +109,26 @@ static double pick(struct psv_topo_c1 *g, double *f, const struct psv_c1_point *
 	return v;
 }
 
-void psv_topo_c1(struct matPSV *matPSV, struct seisPSV *seisPSV, struct acq *acq, int ishot, int nsrc, int ntr) {
-	extern int NT, NDT, RUN_MULTIPLE_SHOTS;
-	extern char SEIS_FILE_VX[STRING_SIZE];
-	extern FILE *FP;
-	struct psv_topo_c1 grid, *g = &grid;
-	struct psv_c1_point *src, *rx, *ry;
-	double **rate, *xy, *vx_old = NULL, *vy_old = NULL, fc_min = INFINITY, eta, depth, es = 0.0;
-	double t0 = MPI_Wtime();
-	size_t bytes;
-	int k, n, ns = RUN_MULTIPLE_SHOTS ? 1 : nsrc, every = max(1, NT / ENERGY_SAMPLES);
-	char name[STRING_SIZE + 32], text[TEXT];
-	FILE *out;
-
+/* lowest source frequency of the shot; checks the source type */
+double psv_topo_c1_min_frequency(const struct acq *acq, int ishot, int nsrc) {
+	extern int RUN_MULTIPLE_SHOTS;
+	double fc_min = INFINITY;
+	int k, ns = RUN_MULTIPLE_SHOTS ? 1 : nsrc;
 	for (k = 1; k <= ns; k++) {
 		int l = RUN_MULTIPLE_SHOTS ? ishot : k;
 		if ((int)acq->srcpos[8][l] != 1) err(" P6-C1: PSV_TOPO_C1=1 supports explosive sources only (source type 1). ");
 		if (!(acq->srcpos[5][l] > 0.0f)) err(" P6-C1: the source frequency must be > 0. ");
 		fc_min = fmin(fc_min, (double)acq->srcpos[5][l]);
 	}
-	psv_topo_c1_setup(g, matPSV->ppi, matPSV->pu, matPSV->prho, fc_min, FP);
+	return fc_min;
+}
 
-	snprintf(name, sizeof(name), "%s.topo_c1.shot%d", SEIS_FILE_VX, ishot);
-	out = fopen(name, "w");
-	if (!out) { snprintf(text, TEXT, " P6-C1: the report file could not be written: %s ", name); err(text); }
+/* opens the report file and writes its grid block */
+FILE *psv_topo_c1_report(const struct psv_topo_c1 *g, const char *name) {
+	extern int NT, NDT;
+	char text[STRING_SIZE + TEXT];
+	FILE *out = fopen(name, "w");
+	if (!out) { snprintf(text, sizeof(text), " P6-C1: the report file could not be written: %s ", name); err(text); }
 	fprintf(out, "# P6-C1-VORWAERTS-01 report; positions in the coordinates of the input files (node i at i*DH)\n");
 	fprintf(out, "grid nx %d ny %d dh %.17g dt %.17g nt %d ndt %d\n", g->nx, g->nr, g->dh, g->dt, NT, NDT);
 	fprintf(out, "time sample n of the solver belongs to t = n*DT\n");
@@ -140,33 +136,85 @@ void psv_topo_c1(struct matPSV *matPSV, struct seisPSV *seisPSV, struct acq *acq
 	fprintf(out, "strip eta_d %.17g j_min %.17g\n", g->eta_d, g->j_min);
 	fprintf(out, "step omega %.17g vp_max %.17g dt_max %.17g\n", g->omega, g->vp_max, g->dt_max);
 	fprintf(out, "sponge width %.17g rate %.17g\n", g->sponge_w, g->sponge_rate);
+	return out;
+}
 
-	src = (struct psv_c1_point *)malloc((size_t)ns * sizeof(*src));
-	rx = (struct psv_c1_point *)malloc((size_t)(ntr + 1) * sizeof(*rx));
-	ry = (struct psv_c1_point *)malloc((size_t)(ntr + 1) * sizeof(*ry));
-	rate = dmatrix(1, ns, 1, NT);
-	if (!src || !rx || !ry) err(" PSV_TOPO_C1: allocation of the acquisition failed. ");
-	fprintf(out, "# source k x y eta normal_depth\n");
-	for (k = 1; k <= ns; k++) {
+/* places sources and receivers of one shot; out: open report or NULL */
+void psv_topo_c1_shot_open(struct psv_c1_shot *s, const struct psv_topo_c1 *g, const struct acq *acq,
+                           int ishot, int nsrc, int ntr, FILE *out) {
+	extern int NT, RUN_MULTIPLE_SHOTS;
+	double *xy, eta, depth;
+	int k, n;
+	s->ishot = ishot;
+	s->ns = RUN_MULTIPLE_SHOTS ? 1 : nsrc;
+	s->ntr = ntr;
+	s->src = (struct psv_c1_point *)malloc((size_t)s->ns * sizeof(*s->src));
+	s->rx = (struct psv_c1_point *)malloc((size_t)(ntr + 1) * sizeof(*s->rx));
+	s->ry = (struct psv_c1_point *)malloc((size_t)(ntr + 1) * sizeof(*s->ry));
+	s->rate = dmatrix(1, s->ns, 1, NT);
+	if (!s->src || !s->rx || !s->ry) err(" PSV_TOPO_C1: allocation of the acquisition failed. ");
+	if (out) fprintf(out, "# source k x y eta normal_depth\n");
+	for (k = 1; k <= s->ns; k++) {
 		float spos[9];
 		int l = RUN_MULTIPLE_SHOTS ? ishot : k;
 		for (n = 1; n <= 8; n++) spos[n] = acq->srcpos[n][l];
 		eta = place(g, "source", l, (double)spos[1], (double)spos[2], &depth);
-		src[k - 1] = locate(g, (double)spos[1] - g->dh, eta, 0, 0.0);
-		source_rate(rate[k], spos, acq->signals[k]);
-		fprintf(out, "source %d %.17g %.17g %.17g %.17g\n", l, (double)spos[1], (double)spos[2], eta, depth);
+		s->src[k - 1] = locate(g, (double)spos[1] - g->dh, eta, 0, 0.0);
+		source_rate(s->rate[k], spos, acq->signals[k]);
+		if (out) fprintf(out, "source %d %.17g %.17g %.17g %.17g\n", l, (double)spos[1], (double)spos[2], eta, depth);
 	}
 	xy = read_receivers(ishot, ntr);
-	fprintf(out, "# receiver k x y eta normal_depth\n");
+	if (out) fprintf(out, "# receiver k x y eta normal_depth\n");
 	for (k = 0; k < ntr; k++) {
 		eta = place(g, "receiver", k + 1, xy[2 * k], xy[2 * k + 1], &depth);
-		rx[k] = locate(g, xy[2 * k] - g->dh, eta, 0, 0.5 * g->dh);
-		ry[k] = locate(g, xy[2 * k] - g->dh, eta, 1, 0.0);
-		fprintf(out, "receiver %d %.17g %.17g %.17g %.17g\n", k + 1, xy[2 * k], xy[2 * k + 1], eta, depth);
+		s->rx[k] = locate(g, xy[2 * k] - g->dh, eta, 0, 0.5 * g->dh);
+		s->ry[k] = locate(g, xy[2 * k] - g->dh, eta, 1, 0.0);
+		if (out) fprintf(out, "receiver %d %.17g %.17g %.17g %.17g\n", k + 1, xy[2 * k], xy[2 * k + 1], eta, depth);
 	}
+	free(xy);
+	if (!out) return;
 	fprintf(out, "# surface i x y slope (y = DH + s)\n");
 	for (k = 0; k < g->nx; k++)
 		fprintf(out, "surface %d %.17g %.17g %.17g\n", k + 1, (k + 1) * g->dh, g->dh + g->s_i[k], g->ds_i[k]);
+}
+
+void psv_topo_c1_shot_close(struct psv_c1_shot *s) {
+	extern int NT;
+	free(s->src); free(s->rx); free(s->ry);
+	free_dmatrix(s->rate, 1, s->ns, 1, NT);
+}
+
+/* the part of time step n = 1..NT after the velocity update */
+void psv_topo_c1_finish_step(struct psv_topo_c1 *g, const struct psv_c1_shot *s, int n) {
+	int k;
+	psv_topo_c1_stress(g);
+	for (k = 0; k < s->ns; k++) add_source(g, &s->src[k], s->rate[k + 1][n]);
+	psv_topo_c1_sponge(g);
+}
+
+/* unrounded sample of receiver k = 0..ntr-1 */
+void psv_topo_c1_pick(struct psv_topo_c1 *g, const struct psv_c1_shot *s, int k, double *u, double *v) {
+	*u = pick(g, g->vx, &s->rx[k]);
+	*v = pick(g, g->vy, &s->ry[k]);
+}
+
+void psv_topo_c1(struct matPSV *matPSV, struct seisPSV *seisPSV, struct acq *acq, int ishot, int nsrc, int ntr) {
+	extern int NT;
+	extern char SEIS_FILE_VX[STRING_SIZE];
+	extern FILE *FP;
+	struct psv_topo_c1 grid, *g = &grid;
+	struct psv_c1_shot shot;
+	double *vx_old = NULL, *vy_old = NULL, es = 0.0;
+	double t0 = MPI_Wtime();
+	size_t bytes;
+	int k, n, every = max(1, NT / ENERGY_SAMPLES);
+	char name[STRING_SIZE + 32];
+	FILE *out;
+
+	psv_topo_c1_setup(g, matPSV->ppi, matPSV->pu, matPSV->prho, psv_topo_c1_min_frequency(acq, ishot, nsrc), FP);
+	snprintf(name, sizeof(name), "%s.topo_c1.shot%d", SEIS_FILE_VX, ishot);
+	out = psv_topo_c1_report(g, name);
+	psv_topo_c1_shot_open(&shot, g, acq, ishot, nsrc, ntr, out);
 	fprintf(out, "# energy n (per DH^2, before the source of step n+1)\n");
 
 	bytes = (size_t)g->nh * g->stride * sizeof(double);
@@ -186,11 +234,10 @@ void psv_topo_c1(struct matPSV *matPSV, struct seisPSV *seisPSV, struct acq *acq
 			fprintf(out, "energy %d %.17g\n", n - 1, es);
 			if (!isfinite(es)) { fclose(out); err(" P6-C1: the wavefield is not finite; simulation is unstable. "); }
 		}
-		psv_topo_c1_stress(g);
-		for (k = 0; k < ns; k++) add_source(g, &src[k], rate[k + 1][n]);
-		psv_topo_c1_sponge(g);
+		psv_topo_c1_finish_step(g, &shot, n);
 		for (k = 0; k < ntr; k++) {
-			double u = pick(g, g->vx, &rx[k]), v = pick(g, g->vy, &ry[k]);
+			double u, v;
+			psv_topo_c1_pick(g, &shot, k, &u, &v);
 			(*seisPSV).sectionvx[k + 1][n] = (float)u;
 			(*seisPSV).sectionvy[k + 1][n] = (float)v;
 			if (psv_topo_c1_traces) {
@@ -203,7 +250,7 @@ void psv_topo_c1(struct matPSV *matPSV, struct seisPSV *seisPSV, struct acq *acq
 	fclose(out);
 	fprintf(FP, " P6-C1: shot %d, %d steps in %.1f s; report in %s\n", ishot, NT, MPI_Wtime() - t0, name);
 	fflush(FP);
-	free(vx_old); free(vy_old); free(xy); free(src); free(rx); free(ry);
-	free_dmatrix(rate, 1, ns, 1, NT);
+	free(vx_old); free(vy_old);
+	psv_topo_c1_shot_close(&shot);
 	psv_topo_c1_free(g);
 }

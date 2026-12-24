@@ -34,6 +34,10 @@ double obj_psv(struct wavePSV *wavePSV, struct wavePSV_PML *wavePSV_PML, struct 
 
 	if ((MYID_SHOT==0) && (LOG==1)) FP=stdout;
 
+	/* P6-C1-GRADIENT-01: own operator, own shot loop */
+	if (psv_topo_c1_fwi_active())
+		return psv_topo_c1_fwi_objective(matPSV, acq, iter, nsrc, ntr);
+
         /* initialization of L2 calculation */
 	(*seisPSVfwi).L2=0.0;
 	(*seisPSVfwi).energy=0.0;

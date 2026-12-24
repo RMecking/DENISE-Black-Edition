@@ -19,12 +19,14 @@ domain decomposition, CUDA, water, surface sources or receivers,
 slope-parallel components, steps or vertical walls, field data. J/JT and
 gradient checks do not apply because no gradient is offered; they become
 mandatory in the program as soon as one is. The package does not close P-6.
+Since P6-C1-GRADIENT-01 the exact gradient of this operator exists for
+MODE 1; scope, additional requirements and checks: `p6_c1_gradient_01_contract.md`.
 
 ## 2. Records
 
 | Record | Name | Meaning | Default |
 | ---: | --- | --- | --- |
-| 202 | `PSV_TOPO_C1` | 0 off; 1 forward run on the curvilinear grid | 0 |
+| 202 | `PSV_TOPO_C1` | 0 off; 1 curvilinear grid (MODE 0: forward run; MODE 1: `p6_c1_gradient_01_contract.md`) | 0 |
 | 203 | `PSV_TOPO_FILE` | height profile, section 3 | – |
 | 204 | `PSV_TOPO_STRIP` | strip depth `eta_d` in m; 0: max(24 m, 4 x largest depth of the surface below its highest point) | 0 |
 | 205 | `PSV_TOPO_SPONGE_W` | sponge width in m (left, right, bottom), > 0 | 0 |
@@ -34,7 +36,7 @@ The deck reader is positional; a deck that sets record 202 needs lines up to
 201.
 
 Requirements with `PSV_TOPO_C1 = 1`, each violation aborts with a message:
-PHYSICS 1, MODE 0, L 0, FDORDER 4 with MAXRELERROR 0, NPROCX = NPROCY = 1,
+PHYSICS 1, MODE 0 (or 1, see section 1), L 0, FDORDER 4 with MAXRELERROR 0, NPROCX = NPROCY = 1,
 INVMAT1 1, READMOD 1, FW 0, BOUNDARY 0, FREE_SURF 0, FREE_SURF_EXACT 0,
 FLUID_CONTACT 0, SH_TOPO_FS 0, SNAP 0, SEISMO 1, N_STREAMER 0, CPU backend,
 explosive sources (type 1).
@@ -218,8 +220,8 @@ one cell. This is an unverified conjecture; no run was made to test it.
 
 ## 9. Tested range (added after the review)
 
-The program accepts more than was compared with SPECFEM2D. Outside the middle
-column the operator is unchanged, but its accuracy has not been measured.
+The program accepts more than was compared with SPECFEM2D. Inputs of the right
+column run through the same code, but the accuracy there has not been measured.
 
 | Quantity | compared with SPECFEM2D (K4, K5, K8) | accepted by the program |
 | --- | --- | --- |
@@ -296,6 +298,7 @@ control, hence neither slope nor scattered field.
 Result: travel time at most 0.06 % of the period, amplitude at most 3.1 %,
 relative L2 at most 4.2 % (vx, foot 12 m). The same eight traces of the K4 run,
 with the same measure, stay below 0.4 %: the larger error comes from the
-smaller domain with its nearer sponge, not from the operator. An amplitude
+smaller domain, not from the operator; the nearer sponge is the probable
+cause, which was not tested separately. An amplitude
 wrong by 6 %, a relief 10 % too flat and one table entry changed by 7e-12
 each make the new tests fail.

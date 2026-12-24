@@ -6,6 +6,9 @@
  *  columns on both sides, which are never written: fields outside are 0.
  *  Rows r: eta_j = j DH, j = 0..N (sxx, syy, vx); rows h: 0, DH/2, ..,
  *  N DH, m = 0..N+1 (vy, sxy).
+ *
+ *  P6-C1-GRADIENT-01: objective and exact discrete gradient of the same run
+ *  (docs/p6_c1_gradient_01_contract.md).
  *  ----------------------------------------------------------------------*/
 #ifndef PSV_TOPO_C1_H
 #define PSV_TOPO_C1_H
@@ -52,8 +55,27 @@ struct psv_topo_c1 {
 	double *sp_i, *sp_h, *sp_r, *sp_rh;
 	/* fields */
 	double *vx, *vy, *sxx, *syy, *sxy;
+	/* strain and force of the current step are also stored here if set */
+	double *exx, *eyy, *gxy, *kx, *ky;
 	/* work rows */
-	double *q1, *q2, *a, *b, *t1, *t2, *line, *line2;
+	double *q1, *q2, *a, *b, *t1, *t2, *line, *line2, *line3, *line4;
+};
+
+/* one shot on the grid; rate[k][n]: source k = 1..ns, step n = 1..NT */
+struct psv_c1_shot {
+	int ishot, ns, ntr;
+	double **rate;
+	struct psv_c1_point *src, *rx, *ry;
+};
+
+/* what one evaluation of the objective needs; model: dense double arrays
+ * [row * nx + column] (Vp, Vs, rho); vs_level: largest Vs for the rule on
+ * the level surface, 0 = of this model; ox, oy: observed data [1..ntr][1..NT] */
+struct psv_c1_problem {
+	double *model[3], vs_level;
+	struct acq *acq;
+	int ishot, nsrc, ntr;
+	float **ox, **oy;
 };
 
 static inline double *psv_c1_row(const struct psv_topo_c1 *g, double *field, int j) {
@@ -72,10 +94,33 @@ void psv_c1_sbp_free(struct psv_topo_c1 *g);
 void psv_topo_c1_check_config(void);
 void psv_topo_c1_setup(struct psv_topo_c1 *g, float **vp, float **vs, float **rho,
                        double fc_min, FILE *fp);
+/* the same for a dense double model; vs_level as above; fp may be NULL.
+ * trial: returns 0 instead of aborting if the model is not admissible */
+int psv_topo_c1_setup_model(struct psv_topo_c1 *g, double *const model[3], double vs_level,
+                            double fc_min, FILE *fp, int trial);
+void psv_topo_c1_model(float **vp, float **vs, float **rho, double *model[3]);
+void psv_topo_c1_model_free(double *model[3]);
+int psv_topo_c1_resample(const struct psv_topo_c1 *g, int j, int i, double *b);
 void psv_topo_c1_free(struct psv_topo_c1 *g);
 double psv_topo_c1_surface(const struct psv_topo_c1 *g, double x, double *slope);
 double psv_topo_c1_eta(const struct psv_topo_c1 *g, double x, double y);
 double psv_topo_c1_normal_depth(const struct psv_topo_c1 *g, double x, double y);
+
+/* psv_topo_c1.c */
+double psv_topo_c1_min_frequency(const struct acq *acq, int ishot, int nsrc);
+FILE *psv_topo_c1_report(const struct psv_topo_c1 *g, const char *name);
+void psv_topo_c1_shot_open(struct psv_c1_shot *s, const struct psv_topo_c1 *g, const struct acq *acq,
+                           int ishot, int nsrc, int ntr, FILE *out);
+void psv_topo_c1_shot_close(struct psv_c1_shot *s);
+void psv_topo_c1_finish_step(struct psv_topo_c1 *g, const struct psv_c1_shot *s, int n);
+void psv_topo_c1_pick(struct psv_topo_c1 *g, const struct psv_c1_shot *s, int k, double *u, double *v);
+
+/* psv_topo_c1_adjoint.c */
+double psv_topo_c1_objective(const struct psv_c1_problem *p);
+double psv_topo_c1_gradient(const struct psv_c1_problem *p, double *const grad[3], const char *report);
+void psv_topo_c1_inject(struct psv_topo_c1 *g, const struct psv_c1_shot *s, const double *r, int n);
+void psv_topo_c1_model_gradient(const struct psv_topo_c1 *g, double *const sum[5], double *const grad[3]);
+int psv_topo_c1_segments(const struct psv_topo_c1 *g, int nt);
 
 /* psv_topo_c1_step.c */
 void psv_topo_c1_scale_dt(struct psv_topo_c1 *g, double dt);

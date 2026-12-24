@@ -178,6 +178,8 @@ DENISE += alloc_fwiPSV.c \
 	  readmod_visc_PSV.c \
 	  psv_fluid_contact.c \
 	  psv_topo_c1.c \
+	  psv_topo_c1_adjoint.c \
+	  psv_topo_c1_fwi.c \
 	  psv_topo_c1_sbp.c \
 	  psv_topo_c1_setup.c \
 	  psv_topo_c1_step.c \

@@ -1,0 +1,242 @@
+"""P6-C1-GRADIENT-01: exact gradient of the P/SV run over smooth topography.
+
+Checks P3-P12 of docs/p6_c1_gradient_01_contract.md, section 7.  The limits
+were fixed there before any program output.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tests.utilities import psv_topo_c1_case as case
+from tests.utilities import psv_topo_c1_gradient_case as gc
+
+pytestmark = pytest.mark.integration
+
+P3_LIMIT = 1.0e-10
+P4_ORDER, P4_BEST = (1.9, 2.1), 1.0e-6
+P9_LIMIT = 1.0e-9
+P11_LIMIT = 1.0e-4
+RAW = {"DENISE_PSV_EXACT_VISCO_GRADIENT": "1", "DENISE_PSV_EXACT_DISTRIBUTED_GRADIENT_ONLY": "1"}
+
+
+@pytest.fixture(scope="module")
+def harness(repository_root: Path, tmp_path_factory) -> Path:
+    compiler = shutil.which("mpicc")
+    assert compiler, "mpicc is required for the P6-C1 harness"
+    output = tmp_path_factory.mktemp("psv_topo_c1_gradient") / "harness"
+    sources = ["tests/utilities/psv_topo_c1_gradient_harness.c", "src/PSV/psv_topo_c1_sbp.c", "src/PSV/psv_topo_c1_setup.c",
+               "src/PSV/psv_topo_c1_step.c", "src/PSV/psv_topo_c1.c", "src/PSV/psv_topo_c1_adjoint.c", "src/util.c"]
+    run = subprocess.run([compiler, "-std=gnu99", "-O2", "-fcommon", "-I", str(repository_root / "include"),
+                          *(str(repository_root / s) for s in sources), "-o", str(output), "-lm"],
+                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert run.returncode == 0, run.stdout
+    return output
+
+
+@pytest.fixture(scope="module")
+def valley(harness: Path, tmp_path_factory) -> tuple[gc.Case, np.ndarray]:
+    c = gc.Case("V")
+    return c, gc.observe(harness, tmp_path_factory.mktemp("valley"), c)
+
+
+@pytest.mark.parametrize("name", ["V", "S", "E"])
+def test_p3_dot_products_of_one_step_and_of_the_material_map(harness: Path, tmp_path: Path, name: str) -> None:
+    c = gc.Case(name)
+    result = gc.harness_run(harness, tmp_path, "dots", c, [c.model])
+    print("P3", name, result)
+    for a, b in result.values():
+        assert abs(a / b - 1.0) <= P3_LIMIT, result
+
+
+@pytest.mark.parametrize("name, seed", [("V", 1)] + [pytest.param(n, s, marks=pytest.mark.extended)
+                                                     for n in "VSE" for s in (1, 2, 3) if (n, s) != ("V", 1)])
+def test_p3_to_p7_gradient_and_linearized_data(harness: Path, tmp_path: Path, name: str, seed: int) -> None:
+    """Two shots, 22 directions: every region and class alone and all together."""
+    result = gc.study(harness, tmp_path, gc.Case(name), seed, min(14, os.cpu_count() or 1))
+    assert result["contrast"] >= 0.1
+    assert len(result["directions"]) == 22
+    for key, direction in result["directions"].items():
+        assert direction["chain"] <= P3_LIMIT, (key, direction)
+        for kind in ("objective", "data"):
+            verdict = gc.judge(direction[kind])
+            print(name, seed, key, kind, verdict)
+            assert verdict["best"] <= P4_BEST, (key, kind, direction)
+            assert all(P4_ORDER[0] <= o <= P4_ORDER[1] for o in verdict["orders"] if o is not None), (key, kind, direction)
+
+
+def test_p8_p9_p12_against_the_independent_adjoint(harness: Path, repository_root: Path, tmp_path: Path, valley) -> None:
+    c, observed = valley
+    run = gc.harness_run(harness, tmp_path / "gradient", "gradient", c, [c.model], observed)
+    trial = gc.harness_run(harness, tmp_path / "objective", "objective", c, [c.model], observed)
+    assert run["J"][0] == trial["J"][0]
+    assert c.above.any() and (run["gradient"][:, c.above] == 0.0).all()
+    assert (run["gradient"][:, ~c.fixed] != 0.0).all()
+    reference = gc.AdjointReference(case.sbp_table(repository_root), nx=gc.NX, ny=gc.NY, dh=gc.DH, dt=gc.DT, vp=c.model[0],
+                                    vs=c.model[1], rho=c.model[2], profile=c.profile, strip=gc.STRIP,
+                                    sponge_w=gc.SPONGE_W, sponge_rate=gc.SPONGE_RATE)
+    value, gradient = 0.0, np.zeros_like(c.model)
+    for shot in range(len(c.sources)):
+        part = reference.gradient(gc.NT, [c.sources[shot]], c.receivers, observed[shot])
+        value, gradient = value + part[0], gradient + part[1]
+    errors = [np.linalg.norm(a - b) / np.linalg.norm(b) for a, b in zip(run["gradient"], gradient)]
+    print("P9", run["J"][0] / value - 1.0, errors)
+    assert abs(run["J"][0] / value - 1.0) <= P9_LIMIT and max(errors) <= P9_LIMIT
+
+
+def test_p10_number_of_segments_does_not_change_a_bit(harness: Path, tmp_path: Path, valley) -> None:
+    c, observed = valley
+    runs = [gc.harness_run(harness, tmp_path / name, "gradient", c, [c.model], observed,
+                           {"DENISE_PSV_EXACT_SEGMENTS": name}) for name in ("", "1", "7", str(gc.NT))]
+    for run in runs[1:]:
+        assert run["J"].tobytes() == runs[0]["J"].tobytes()
+        assert run["gradient"].tobytes() == runs[0]["gradient"].tobytes()
+
+
+def test_p10_storage_limit_aborts_before_the_first_step(denise_binary: Path, mpiexec: str, tmp_path: Path, valley) -> None:
+    c, observed = valley
+    root = gc.fwi_deck(tmp_path / "run", c, observed, time=16000 * gc.DT)
+    run = case.run(denise_binary, mpiexec, root, env={**os.environ, "DENISE_PSV_EXACT_SEGMENTS": "1"}, timeout=60)
+    assert run.returncode != 0 and "GB for checkpoints and records" in run.stdout, run.stdout[-3000:]
+    assert "P6-C1: iteration" not in run.stdout
+    root = gc.fwi_deck(tmp_path / "zero", c, observed)
+    run = case.run(denise_binary, mpiexec, root, env={**os.environ, "DENISE_PSV_EXACT_SEGMENTS": "0"}, timeout=60)
+    assert run.returncode != 0 and "must be a positive integer" in run.stdout, run.stdout[-3000:]
+
+
+def _late(**column) -> tuple:
+    """The inadmissible value stands in the second stage only."""
+    return dict(stages=(gc.STAGE, {**gc.STAGE, **column}))
+
+
+REJECTIONS = {
+    "time_filt": (_late(TIME_FILT=1, FC_END=40.0, ORDER=4), "TIME_FILT=0 and INV_STF=0"),
+    "inv_stf": (_late(INV_STF=1), "TIME_FILT=0 and INV_STF=0"),
+    "timewin": (_late(TIMEWIN=1), "TIMEWIN=0 and OFFSET_MUTE=0"),
+    "offset_mute": (_late(OFFSET_MUTE=1), "TIMEWIN=0 and OFFSET_MUTE=0"),
+    "normalize": (_late(NORMALIZE=1), "NORMALIZE=0 and N_ORDER=0"),
+    "n_order": (_late(N_ORDER=1), "NORMALIZE=0 and N_ORDER=0"),
+    "lnorm": (_late(LNORM=5), "LNORM=2 and ROWI=0"),
+    "rowi": (_late(ROWI=1), "LNORM=2 and ROWI=0"),
+    "eprecond": (_late(EPRECOND=3), "EPRECOND=0 and SPATFILTER=0"),
+    "spatfilter": (_late(SPATFILTER=1), "EPRECOND=0 and SPATFILTER=0"),
+    "rho": (_late(INV_RHO_ITER=1), "only Vp and Vs are inverted"),
+    "qs": (_late(INV_QS_ITER=1), "only Vp and Vs are inverted"),
+    "trkill": (dict(TRKILL=1), "TRKILL=0 and DATA_WEIGHT=0"),
+    "data_weight": (dict(DATA_WEIGHT=1), "DATA_WEIGHT"),
+    "grad_form": (dict(GRAD_FORM=1), "GRAD_FORM=2 and QUELLTYPB=1"),
+    "quelltypb": (dict(QUELLTYPB=2), "GRAD_FORM=2 and QUELLTYPB=1"),
+    "timelapse": (dict(TIMELAPSE=1), "TIMELAPSE=0 and GRAVITY=0"),
+    "gravity": (dict(GRAVITY=1), "TIMELAPSE=0 and GRAVITY=0"),
+    "grad_method": (dict(GRAD_METHOD=2), "GRAD_METHOD=1"),
+    "model_filter": (dict(MODEL_FILTER=1), "MODEL_FILTER=0"),
+    "grad_filter": (dict(GRAD_FILTER=1), "GRAD_FILTER=0"),
+    "precond_2": (dict(OPT_PRECOND=2), "OPT_PRECOND=0"),
+    "dtinv": (dict(DTINV=2), "DTINV=1 and NDT=1"),
+    "ndt": (dict(NDT=2), "DTINV=1 and NDT=1"),
+    "single_run": (dict(RUN_MULTIPLE_SHOTS=0), "RUN_MULTIPLE_SHOTS=1 is required"),
+    "visco": (dict(L=1), "L=0 is required"),
+    "time_step": (dict(dt=4.0e-4), "exceeds the admissible time step"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(REJECTIONS))
+def test_p10_inadmissible_input_aborts(denise_binary: Path, mpiexec: str, tmp_path: Path, valley, name: str) -> None:
+    c, observed = valley
+    changes, message = REJECTIONS[name]
+    run = case.run(denise_binary, mpiexec, gc.fwi_deck(tmp_path / "run", c, observed, **changes), timeout=60)
+    assert run.returncode != 0 and message in run.stdout, run.stdout[-3000:]
+    assert "P6-C1: iteration" not in run.stdout
+
+
+def test_p10_two_processes_and_the_cuda_backend_abort(denise_binary: Path, mpiexec: str, tmp_path: Path, valley) -> None:
+    c, observed = valley
+    root = gc.fwi_deck(tmp_path / "groups", c, observed)
+    run = case.run(denise_binary, mpiexec, root, ranks=2, timeout=60)
+    assert run.returncode != 0 and "NCOLORS=1" in run.stdout, run.stdout[-3000:]
+    root = gc.fwi_deck(tmp_path / "cuda", c, observed)
+    run = case.run(denise_binary, mpiexec, root, env={**os.environ, "DENISE_PSV_BACKEND": "cuda"}, timeout=60)
+    assert run.returncode != 0 and "CUDA backend" in run.stdout, run.stdout[-3000:]
+
+
+@pytest.mark.parametrize("settings", [
+    dict(OPT_STEP_SCALING=2), dict(OPT_STEP_SCALING=0), dict(OPT_STEP_SCALING=3, OPT_LBFGS=1, OPT_BOUNDS=1),
+    dict(OPT_STEP_SCALING=2, SWS_TAPER_CIRCULAR_PER_SHOT=1, SRTSHAPE=3, SRTRADIUS=3.0),
+    dict(OPT_STEP_SCALING=2, SWS_TAPER_GRAD_TOPO=1, RECTAPER_FLOOR=0.1, TOPOTAPER_LENGTH=5.0)],
+    ids=["per_class", "global", "lbfgs_bounds", "source_taper", "depth_taper"])
+def test_p8_three_iterations_keep_the_fixed_cells(denise_binary: Path, mpiexec: str, tmp_path: Path, valley,
+                                                  settings: dict) -> None:
+    """Every way to build the search direction and the trial model."""
+    c, observed = valley
+    root = gc.fwi_deck(tmp_path / "run", c, observed, ITERMAX=3, INV_MOD_OUT=1, **settings)
+    run = case.run(denise_binary, mpiexec, root)
+    assert run.returncode == 0, run.stdout[-3000:]
+    values, trials = gc.program_objective(run.stdout), gc.program_objective(run.stdout, "trial model")
+    print("P8", values, trials)
+    assert len(values) == 3 and values[2] < values[1] < values[0] and trials[-1] < values[2]
+    start = gc.read_model(root, "model/m")
+    for iteration in (1, 2, 3):
+        model = gc.read_model(root, f"model/inv_stage_1_it_{iteration}")
+        assert model[:, c.fixed].tobytes() == start[:, c.fixed].tobytes()
+        assert model[2].tobytes() == start[2].tobytes()
+        assert (model[:2, ~c.fixed] != start[:2, ~c.fixed]).any(axis=1).all()
+    report = json.loads((root / "jacobian/j.active_fwi.json").read_text(encoding="ascii"))
+    assert report["model_maxima"]["qp"] == report["model_maxima"]["qs"] == 0
+    assert not list((root / "model").glob("*.q[ps]"))
+    for shot in (1, 2):
+        geometry = case.read_report(root / f"jacobian/j.topo_c1.shot{shot}")
+        assert geometry["receiver"].shape == (6, 5) and geometry["energy"].size == 0
+
+
+def test_trial_model_above_the_time_step_rule_shortens_the_step(harness: Path, denise_binary: Path, mpiexec: str,
+                                                                 tmp_path: Path) -> None:
+    """Contract, section 5: the fastest cells lie next to a source and have to become faster."""
+    c = gc.Case("V")
+    x, z = (np.arange(gc.NX) + 1.0)[:, None] * gc.DH, np.arange(gc.NY)[None, :] * gc.DH
+    fast = ((x - c.sources[0][0]) ** 2 + (z + gc.DH - c.sources[0][1]) ** 2 <= 1.0) & ~c.fixed
+    model, target = c.model.copy(), c.model.copy()
+    model[0][fast] *= 2.0
+    target[0][fast] *= 2.015                   # still admissible at 0.99 of the rule
+    probe = case.write_deck(tmp_path / "probe", **c.deck(model, dt=1.0e-4, time=0.002))
+    assert case.run(denise_binary, mpiexec, probe).returncode == 0
+    dt = 0.99 * case.read_report(probe / "su/vx.su.topo_c1.shot1")["dt_max"]
+    observed = gc.observe(harness, tmp_path / "observed", c, target, dt)
+    root = gc.fwi_deck(tmp_path / "run", c, observed, model, dt=dt, time=gc.NT * dt, EPS_SCALE=0.05, VPUPPERLIM=2000.0)
+    run = case.run(denise_binary, mpiexec, root)
+    assert run.returncode == 0, run.stdout[-3000:]
+    trials = json.loads((root / "jacobian/j.active_fwi.json").read_text(encoding="ascii"))["trials"]
+    print([(t["alpha"], t["valid"], t["accepted"]) for t in trials])
+    assert not trials[0]["valid"] and not trials[0]["forward_executed"]
+    accepted = [t for t in trials if t["accepted"]]
+    assert len(accepted) == 1 and accepted[0]["valid"] and accepted[0]["alpha"] < trials[0]["alpha"]
+
+
+def test_p11_whole_program_over_float32_files(denise_binary: Path, mpiexec: str, tmp_path: Path, valley) -> None:
+    c, observed = valley
+    direction = c.directions(1)["all/together"]
+
+    def run(name: str, model: np.ndarray) -> tuple[float, Path]:
+        root = gc.fwi_deck(tmp_path / name, c, observed, model)
+        out = case.run(denise_binary, mpiexec, root, env={**os.environ, **RAW})
+        assert out.returncode == 0, out.stdout[-3000:]
+        (value,) = gc.program_objective(out.stdout)
+        return value, root
+
+    _, root = run("base", c.model)
+    gradient = gc.read_model(root, "jacobian/j.raw").astype(float)
+    assert (gradient[:, c.above] == 0.0).all()
+    ratio = []
+    for h in (1e-3, 5e-4):
+        (a, plus), (b, minus) = run(f"plus{h}", c.model + h * direction), run(f"minus{h}", c.model - h * direction)
+        step = gc.read_model(plus, "model/m").astype(float) - gc.read_model(minus, "model/m").astype(float)
+        ratio.append((a - b) / (gradient * step).sum())
+    value = (4.0 * ratio[1] - ratio[0]) / 3.0
+    print("P11", ratio, value)
+    assert abs(value - 1.0) <= P11_LIMIT

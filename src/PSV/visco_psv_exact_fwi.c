@@ -57,18 +57,22 @@ static void global_maxima(float ***fields,double result[EXACT_FIELDS],
     }
 }
 
-/* PSV-P-5: global maxima of |field| over the solid cells only. */
+/* Cells that keep their start value: PSV-P-5 the fluid rows above the
+ * seafloor (record 184 = 1); P6-C1 the cells above the surface and in the
+ * sponge (record 202 = 1). */
+static int fixed_cell(int j,int i){
+    return psv_fluid_contact_fluid_row(POS[2]*NY+j) || psv_topo_c1_fixed_cell(j,i);
+}
+
+/* PSV-P-5: global maxima of |field| over the cells that may change. */
 static void solid_maxima(float ***fields,double result[EXACT_FIELDS]){
     double local_max[EXACT_FIELDS];
     int i,j,k;
     for(k=0;k<EXACT_FIELDS;k++){
         local_max[k]=0.0;
-        for(j=1;j<=NY;j++){
-            if(psv_fluid_contact_fluid_row(POS[2]*NY+j)) continue;
-            for(i=1;i<=NX;i++){
-                double v=fabs((double)fields[k][j][i]);
-                if(v>local_max[k]) local_max[k]=v;
-            }
+        for(j=1;j<=NY;j++) for(i=1;i<=NX;i++){
+            double v=fabs((double)fields[k][j][i]);
+            if(!fixed_cell(j,i) && v>local_max[k]) local_max[k]=v;
         }
     }
     MPI_Allreduce(local_max,result,EXACT_FIELDS,MPI_DOUBLE,MPI_MAX,SHOT_COMM);
@@ -77,6 +81,7 @@ static void solid_maxima(float ***fields,double result[EXACT_FIELDS]){
 static void rebuild_tau(struct matPSV *material,
                         const struct q_tau_mapping *mapping){
     int i,j;
+    if(psv_topo_c1_fwi_active()) return;   /* P6-C1: elastic, no tau */
     for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
         /* PSV-P-5: fluid cells (record 184 = 1, rows above the seafloor)
          * are lossless. */
@@ -95,8 +100,8 @@ static int trial_from_base(struct matPSV *material,float ***base,
     int i,j,k;
     double value[EXACT_FIELDS];
     for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
-        /* PSV-P-5: fluid cells are fixed (zero direction), not checked */
-        if(psv_fluid_contact_fluid_row(POS[2]*NY+j)) continue;
+        /* fixed cells have a zero direction and are not checked */
+        if(fixed_cell(j,i)) continue;
         for(k=0;k<EXACT_FIELDS;k++)
             value[k]=(double)base[k][j][i]-alpha*(double)direction[k][j][i];
         if(!isfinite(value[EXACT_VP]) || value[EXACT_VP]<VPLOWERLIM || value[EXACT_VP]>VPUPPERLIM ||
@@ -135,8 +140,8 @@ static int trial_projected(struct matPSV *material,float ***base,
     double value[EXACT_FIELDS];
     *gts=0.0; *changed=0; *clamped=0; *vpvs=0;
     for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
-        /* PSV-P-5: fluid cells are fixed, neither projected nor checked */
-        if(psv_fluid_contact_fluid_row(POS[2]*NY+j)) continue;
+        /* fixed cells are neither projected nor checked */
+        if(fixed_cell(j,i)) continue;
         for(k=0;k<EXACT_FIELDS;k++)
             value[k]=(double)base[k][j][i]-alpha*(double)direction[k][j][i];
         if(!isfinite(value[EXACT_VP]) || !isfinite(value[EXACT_VS])){ other=1; continue; }
@@ -156,7 +161,7 @@ static int trial_projected(struct matPSV *material,float ***base,
     for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
         float trial[EXACT_FIELDS];
         int moved=0;
-        if(psv_fluid_contact_fluid_row(POS[2]*NY+j)) continue;   /* PSV-P-5 */
+        if(fixed_cell(j,i)) continue;
         for(k=0;k<EXACT_FIELDS;k++)
             value[k]=(double)base[k][j][i]-alpha*(double)direction[k][j][i];
         value[EXACT_VP]=visco_psv_exact_bounds_project(value[EXACT_VP],VPLOWERLIM,VPUPPERLIM,clamped);
@@ -192,7 +197,7 @@ void visco_psv_exact_check_start_model(float **vp,float **vs){
     if(OPT_BOUNDS!=1) return;
     for(i=1;i<=NX;i++) for(j=1;j<=NY;j++){
         long index;
-        if(psv_fluid_contact_fluid_row(POS[2]*NY+j)) continue;   /* PSV-P-5 */
+        if(fixed_cell(j,i)) continue;
         if(visco_psv_exact_bounds_admissible(vp[j][i],vs[j][i])) continue;
         index=(long)(j+POS[2]*NY-1)*(long)NXG+(long)(i+POS[1]*NX-1);
         local[0]++;
@@ -225,6 +230,7 @@ static void restore_base(struct matPSV *material,float ***base,
 
 static void refresh_material(struct matPSV *material,
                              const struct q_tau_mapping *mapping){
+    if(psv_topo_c1_fwi_active()) return;   /* P6-C1 derives nothing here */
     rebuild_tau(material,mapping);
     matcopy_PSV(material->prho,material->ppi,material->pu,
                 material->ptaus,material->ptaup);
@@ -267,6 +273,7 @@ static void persist_model(const char *prefix,struct matPSV *material){
     persist_one(prefix,"vp",material->ppi);
     persist_one(prefix,"vs",material->pu);
     persist_one(prefix,"rho",material->prho);
+    if(psv_topo_c1_fwi_active()) return;   /* P6-C1: elastic, no Q files */
     persist_one(prefix,"qp",material->pqp);
     persist_one(prefix,"qs",material->pqs);
 }
@@ -447,11 +454,24 @@ double visco_psv_exact_active_step(
     /* PSV-OPT-WERKZEUGE-01 W3 */
     struct visco_psv_exact_ls_parabola w3;
     int w3_on=(OPT_LS_PARABOLA==1);
+    /* P6-C1-GRADIENT-01: elastic, so Q is a constant inside its limits that
+     * nothing reads or writes */
+    int c1=psv_topo_c1_fwi_active();
+    struct matPSV elastic;
 
-    if(!request || !visco_psv_exact_supported())
+    if(!request || !(c1 || visco_psv_exact_supported()))
         err(" Exact visco PSV active step called outside its verified configuration. ");
-    init_q_tau_mapping(&mapping,Q_PARAMETERIZATION_MODE,1,FL,
-                       Q_APPROX_FMIN,Q_APPROX_FMAX,Q_APPROX_DF);
+    if(c1){
+        float q=QSLOWERLIM>0.0f?QSLOWERLIM:(QSUPPERLIM>0.0f?QSUPPERLIM:1.0f);
+        elastic=*material;
+        elastic.pqp=matrix(1,NY,1,NX);
+        elastic.pqs=matrix(1,NY,1,NX);
+        for(i=1;i<=NX;i++) for(j=1;j<=NY;j++) elastic.pqp[j][i]=elastic.pqs[j][i]=q;
+        material=&elastic;
+    } else {
+        init_q_tau_mapping(&mapping,Q_PARAMETERIZATION_MODE,1,FL,
+                           Q_APPROX_FMIN,Q_APPROX_FMAX,Q_APPROX_DF);
+    }
     p2c_ended=0;
     pro_converged=0;
     if(pro_on) pro_seen=1;
@@ -482,11 +502,12 @@ double visco_psv_exact_active_step(
 
     global_maxima(base,model_max,model_owner);
     global_maxima(gradient,gradient_max,gradient_owner);
-    /* PSV-P-5: the fixed fluid cells take no part in the scaling */
-    if(psv_fluid_contact_seafloor_row()>0){
+    /* PSV-P-5, P6-C1: the fixed cells take no part in the scaling */
+    if(psv_fluid_contact_seafloor_row()>0 || c1){
         solid_maxima(base,model_max);
         solid_maxima(gradient,gradient_max);
     }
+    if(c1) model_max[EXACT_QP]=model_max[EXACT_QS]=0.0;
     for(k=0;k<EXACT_FIELDS;k++){
         if(active[k] && (!(gradient_max[k]>0.0) || !isfinite(gradient_max[k]))){
             visco_psv_exact_stage_end_line(request->stage,request->iter,
@@ -495,7 +516,7 @@ double visco_psv_exact_active_step(
         }
         if(p2_enabled) continue;
         for(i=1;i<=NX;i++) for(j=1;j<=NY;j++)
-            direction[k][j][i]=(active[k] && !psv_fluid_contact_fluid_row(POS[2]*NY+j))
+            direction[k][j][i]=(active[k] && !fixed_cell(j,i))
                 ? (float)(gradient[k][j][i]*model_max[k]/gradient_max[k]):0.0f;
     }
     /* PSV-P-2: masked, scaled direction; the raw gradient is only read. */
@@ -545,6 +566,8 @@ double visco_psv_exact_active_step(
                                         &local_vpvs);
         else
             local_valid=trial_from_base(material,base,direction,alpha);
+        /* P6-C1: soil and time step rule of the curvilinear grid */
+        if(c1 && local_valid) local_valid=psv_topo_c1_trial_valid(material);
         if(OPT_BOUNDS==1){   /* H-1: collective over all ranks of SHOT_COMM */
             MPI_Allreduce(&local_vpvs,&trial_vpvs[trial_count],1,MPI_INT,MPI_MAX,SHOT_COMM);
             if(trial_vpvs[trial_count]) vpvs_trials++;
@@ -855,6 +878,10 @@ double visco_psv_exact_active_step(
     for(k=0;k<EXACT_FIELDS;k++){
         free_matrix(base[k],1,NY,1,NX);
         free_matrix(direction[k],1,NY,1,NX);
+    }
+    if(c1){
+        free_matrix(elastic.pqp,1,NY,1,NX);
+        free_matrix(elastic.pqs,1,NY,1,NX);
     }
     if(stage_end){
         p2c_record(request->stage,stage_end,stop_sub);
