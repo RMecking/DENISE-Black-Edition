@@ -578,3 +578,10 @@ follows; it lowers the rms towards the noise of 8 ms and does not improve Vp.
 The numbers are held by `test_k3_keeps_the_reported_numbers` (arm XP) and
 `test_k4_keeps_the_reported_numbers`; neither is a passed K3 or K4. The K4 test
 runs only with `DENISE_TOMO_K4=1` set, to keep the hosted run short.
+
+**Acceptance with a limited claim (Owner, 24.12.):** the 5 % rule can wait for
+several flat passes, and without the option all output files are byte-identical.
+In two synthetic cover-layer cases with the correct constant prescribed, the
+residual then falls close to the noise and the velocity in the cover improves.
+The base of the cover is **not** found reliably: K4 misses its limit A4a.
+**No** benefit is claimed for an estimated constant or for field data.
