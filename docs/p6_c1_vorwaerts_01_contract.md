@@ -229,7 +229,7 @@ column run through the same code, but the accuracy there has not been measured.
 | largest slope | about 31 degrees | no limit |
 | smallest Jacobian | 0.625 | from 0.25 |
 | radius of curvature | at least 6 DH | below 6 DH only a warning |
-| resolution | 30 points per Rayleigh wavelength at 50 Hz | any |
+| resolution | 30 points per Rayleigh wavelength at 50 Hz | any; see the warning below |
 | source signal | Ricker 20 Hz | signals of the source options |
 | material | homogeneous (Vp 520, Vs 300 m/s); two layers with one horizontal interface at 8 m, Vs 300/500 m/s | any elastic model with Vp > Vs > 0 |
 | normal depth | source 1 m; receivers 0.5 and 3.5 m (at least 2.7 DH) | from 1 DH |
@@ -238,6 +238,32 @@ K8 supports one horizontal interface with this contrast, not strongly
 heterogeneous models. K3 compares the program with the equations of section 4
 and shares the SBP table with it; the table itself is checked separately
 against its accuracy conditions.
+
+**Warning: spurious oscillation at the free surface** (added on 2026-12-25,
+operator unchanged). The boundary block of section 4 has an artificial
+resonance of vy at the free surface. In uniform ground its lowest frequency is
+about `0.0169 Vp / DH`. This value belongs to long horizontal wavelengths; at
+shorter ones the frequency is higher, by a factor of 1.5 at 30 DH and 2.5 at
+15 DH (computed for level uniform ground with Vp/Vs 1.73). If the lowest
+frequency lies in, near or below the used band, a control run with a finer grid
+and a look at the late part of vy are needed. The formula is a warning
+threshold, not a pass criterion, and the program does not check it.
+
+In layered ground the smallest Vp of the uppermost four cells (down to a depth
+of 4 DH) is to be used. This rule comes from the operator table only, not from
+program runs: in 357 vertical columns with one cover layer (ratio of the two Vp
+from 1/8 to 8) the lowest frequency was at most 2 % below the value found in
+this way; with a thin fast cover layer it can be well above it.
+
+Example: Vp 520 m/s, DH 0.4 m, Ricker signal of 20 Hz, one shot, 41 receivers.
+In the last quarter of the traces (0.3-0.4 s) vy rings near 23 Hz (22 Hz by the
+formula) and reaches up to 2.7 % of the peak of its trace with a valley and up
+to 8.7 % on level ground; with DH 0.2 m it is at most 1.6 % and 0.9 %. For this
+reason the case in section 10 of `p6_c1_gradient_01_contract.md` uses a finer
+grid.
+
+K4, K5 and K8 remain valid for their parameters, because they were compared
+with SPECFEM2D. By the formula the resonance starts at about 48 Hz there.
 
 ## 10. Oracle runs and frozen reference (added after the review)
 

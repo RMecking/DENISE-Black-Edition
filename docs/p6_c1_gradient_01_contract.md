@@ -1,6 +1,6 @@
 # P6-C1-GRADIENT-01: exact gradient of the elastic P/SV run over smooth topography
 
-Status: stage 2, candidate. Base `cdc4956e650b8e3000f21dfae5c90353a9dd88fe`.
+Status: stage 3, candidate. Base `cdc4956e650b8e3000f21dfae5c90353a9dd88fe`.
 Sections 1-7 were written before the first line of program code and before any
 program output; later additions are marked as such. The history cannot show
 this order: contract and program entered the repository in one commit.
@@ -192,7 +192,7 @@ the reverse run. Seed 1, directions "all" with the three classes together and
 | P2 | MODE 0 with the switch against the base: SU and report files, cases V, S, E and two layers | bitwise |
 | P3 | dot products: material map with averages; one time step; whole chain model to data | relative 1e-10 |
 | P4 | gradient against central differences of J | order 1.9-2.1; best agreement 1e-6 (measure: section 8) |
-| P5 | linearized data against central differences of the data, L2 over all traces | as P4 |
+| P5 | linearized data against central differences of the data, L2 over all traces | as P4, without the rounding term of section 8 |
 | P6 | every region and class of section 6 alone | as P3 and P4 |
 | P7 | cases V and S with two shots | as P3 and P4 |
 | P8 | gradient above the surface; model above the surface and in the sponge after three iterations | exactly zero; bitwise unchanged |
@@ -297,9 +297,9 @@ by this case.
 
 **Verified range.** Models of 161 x 81 nodes, slopes up to 31 degrees, two
 shots with six receivers, 600 steps, observed data from the same operator. The
-checks show that the gradient fits the forward run. They do not show that an
-inversion under topography reaches its target, nor run time and storage at the
-size of a field profile; physical correctness of the forward run is the
+checks show that the gradient fits the forward run. An inversion under
+topography is the subject of section 10. Run time and storage at the size of a
+field profile are not shown; physical correctness of the forward run is the
 subject of the forward contract. Known behaviour:
 
 - A start model outside the bounds aborts only after the first gradient run
@@ -309,3 +309,71 @@ subject of the forward contract. Known behaviour:
   therefore reject a terrain that a forward run accepts.
 - A gradient run takes about 3.2 times as long as a forward run (small model,
   one core).
+
+## 10. Ladder case: inclusion under a valley
+
+Added on 2026-12-25, after the run. Case, settings, measures and limits were
+written down before the first run and not changed afterwards, except for the
+grid, which was changed before any inversion (see "Grid"). Program: commit
+`462442a33a1d2d96eea9f11bddfce72bd404fb9d`.
+
+**Case.** x counts from the centre of the valley, z from the level surface down.
+
+| | |
+| --- | --- |
+| terrain | `6 exp(-x^2/72)` m, slope up to 31 degrees |
+| start model | Vp 520, Vs 300 m/s, rho 1800 kg/m3 |
+| true model | start model times `1 + a exp(-(x^2 + (z-13)^2)/18)`, a = 0.2 for Vs, 0.1 for Vp, 0 for rho |
+| grid | 625 x 273 nodes, DH 0.25 m, DT 1.25e-4 s, 3200 steps, strip 24 m, sponge 28 m with rate 698.4 1/s |
+| shots | 9 explosions, feet from -40 to 40 m every 10 m, normal depth 2 m, Ricker 20 Hz |
+| receivers | 41, feet from -40 to 40 m every 2 m, normal depth 1 m, vx and vy |
+| observed data | same program, true model, half DH and half DT |
+| inversion | Vp and Vs, one stage, ITERMAX 40, PRO 0.01 from iteration 10 on, L-BFGS with 5 pairs, OPT_STEP_SCALING 3, OPT_BOUNDS 1 with Vs 200-450 and Vp 400-650 m/s, OPT_ALPHA_ADAPT 1 with factor 2, EPS_SCALE 0.05, STEPMAX 10, OPT_LS_FAIL_NEXT_STAGE 1, SWS_TAPER_GRAD_TOPO 1 with length 3 m and floor 0.01, no source taper, no preconditioner |
+
+Arm T knows the terrain. The control arm K inverts the same data with a level
+surface, the same feet and the same normal depths; it has no limits.
+
+**Measures.** Box: |x| <= 8 m, 7 m <= z <= 19 m. L1: J of the final model
+divided by J of the start model. L2: RMS error of Vs in the box, final model
+divided by start model. L3: distance from the true centre to the centroid of
+those cells of the box whose change of Vs exceeds half of the largest change in
+the box, weighted with the change.
+
+| | Limit for T | T | K |
+| --- | --- | --- | --- |
+| L1 | 0.10 | 0.059 | 0.489 |
+| L2 | 0.70 | 0.514 | 1.111 |
+| L3 | 2 m | 1.54 m | 5.85 m, without meaning: largest increase 0.4 m/s |
+| L2 for Vp | none | 0.892 | 1.039 |
+| L3 for Vp | none | 4.90 m | 2.92 m, without meaning: largest increase 1.5 m/s |
+| end | | 40 of 40 iterations | PRO criterion after 20 iterations |
+
+Arm T meets all three limits. Arm K does not show the inclusion; it gets false
+changes of Vs between -98 and +119 m/s within the uppermost 6 m. Its step search
+was restricted from iteration 18 on, because one cell next to the middle source
+had reached the lower limit of Vp/Vs, 2/sqrt(3); 0.489 is therefore not
+necessarily the best value without terrain.
+
+**Grid.** The case was first set up with DH 0.4 m. A check before the inversion
+requires that J of the true model is at most 5 % of J of the start model; it
+gave 18.9 %, and no inversion was run. Cause: the forward operator has a
+spurious oscillation of vy at the free surface, in uniform ground from about
+`0.0169 Vp / DH` on (forward contract, end of section 9), here 22 Hz, inside the
+band of the source. DH 0.25 m was chosen after trial forward runs with the
+middle shot, for which the check gave 0.3 %. The oscillation then starts at
+35 Hz, still within the spectrum of the source, and the check with all shots
+gives 0.28 %. The gradient is that of the discrete operator, this oscillation
+included.
+
+**What the case does not show.**
+
+- L3 rests on 33 of 3185 cells. The largest change in the box, +73 m/s, is
+  probably an imprint of the middle source 2 m below the bottom of the valley
+  and raises the threshold.
+- The inclusion is too weak: +29 instead of +51 m/s on average for |x| <= 2 m,
+  11 m <= z <= 15 m; its part below 16 m is missing. Vp is hardly recovered.
+- In the inclusion Vs differs between neighbouring cells by up to 8 m/s (true
+  model: 3 m/s); the cause was not examined.
+- The data are synthetic, without noise and attenuation, from the same program
+  with the correct source signal; sources and receivers are buried. Nothing
+  follows for field data or a poorer start model.
