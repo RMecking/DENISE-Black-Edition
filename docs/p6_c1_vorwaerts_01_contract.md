@@ -431,12 +431,17 @@ brackets the first table:
 
 Time steps: 1.179e-4 s (valley, flat), 1.181e-4 s (hill), 7.832e-5 s (layers),
 2.347e-4 s (15 points, both tables). A free fit of amplitude and time agrees
-with the fixed calibration within 0.03 % and 0.02 us at 30 points and within
-0.06 % and 6.66 us at 15 points. The rule of section 6, 1/10 oracle step, does
-not say which of the two oracle runs is meant: 6.66 us is below 1/10 step of the
-1 m run, whose axis the comparison uses (13.3 us), and just above 1/10 step of
-the 0.5 m run (6.64 us). For the case with 15 points it had been written down
-beforehand that the free fit is only reported.
+with the fixed calibration within 0.03 % and 1.0 us at 30 points and within
+0.06 % and 6.9 us at 15 points. These times come from a search in steps of
+0.05 us. The evaluation itself searches in steps of 3.3 us (1.7 us in K8), which
+gives 0.02 us and 6.66 us; the 0.03 us of section 8 have the same coarse steps
+and say nothing about the accuracy.
+
+The rule of section 6, 1/10 oracle step, does not say which of the two oracle
+runs is meant. At 30 points it is met with both. At 15 points 6.9 us is below
+1/10 step of the 1 m run, whose axis the comparison uses (13.3 us), and just
+above 1/10 step of the 0.5 m run (6.64 us). For this case it had been written
+down beforehand that the free fit is only reported.
 
 **What is not shown.**
 
