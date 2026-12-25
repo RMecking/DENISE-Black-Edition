@@ -1,7 +1,8 @@
 """P6-C1-VORWAERTS-01: elastic P/SV forward run on the curvilinear grid.
 
 Checks K2, K3, K6 and K7 of docs/p6_c1_vorwaerts_01_contract.md, section 7,
-the SBP table and a small frozen SPECFEM2D reference (section 10).
+the SBP table, a small frozen SPECFEM2D reference (section 10) and the
+checks N3 and N5 of the boundary table (section 11).
 The limits were fixed there before any program output.
 """
 
@@ -47,6 +48,37 @@ def test_sbp_table_satisfies_its_defining_conditions(repository_root: Path) -> N
             assert error[inner].max() <= n * TABLE, (name, k)
             if k <= order:
                 assert error.max() <= n * TABLE, (name, k)
+
+
+@pytest.mark.parametrize("slope", [0.0, 45.0])
+@pytest.mark.parametrize("ratio", [1.45, 4.0])
+def test_boundary_table_has_no_low_frequency_surface_oscillation(repository_root: Path, ratio: float, slope: float) -> None:
+    """Section 11, N3 (excerpt): P-SV eigenfrequencies of a closed column, DH = Vs = rho = 1, horizontal wavenumber k."""
+    n, rows = 48, 6
+    m = case.sbp_matrices(case.sbp_table(repository_root), n)
+    h, hh, eye, eye_h = m["H"], m["Hh"], np.eye(n + 1), np.eye(n + 2)
+    dm, dhm = m["D"] - m["B"].T / h[:, None], m["Dh"] - m["B"] / hh[:, None]
+    # square root of the elastic matrix for sxx, syy with mu = 1
+    p, q = math.sqrt(2.0 * ratio ** 2 - 2.0), math.sqrt(2.0)
+    d, e, g = 0.5 * (p + q), 0.5 * (p - q), -math.tan(math.radians(slope))
+    # physical Rayleigh wave: x = (c_R/Vs)^2
+    x = np.roots([1.0, -8.0, 24.0 - 16.0 / ratio ** 2, -16.0 * (1.0 - 1.0 / ratio ** 2)])
+    rayleigh = math.sqrt(min(v.real for v in x if abs(v.imag) < 1e-9 and 0.0 < v.real < 1.0)) * math.cos(math.radians(slope))
+    edge = np.r_[np.arange(n + 1), np.arange(n + 2) - 0.5]
+    edge = (edge < rows - 0.5) | (edge > n - rows + 0.5)
+    lowest = []
+    for k in (0.0, 0.2, 0.6):
+        dx = 2j * (9.0 / 8.0 * math.sin(0.5 * k) - math.sin(1.5 * k) / 24.0)
+        px = 9.0 / 8.0 * math.cos(0.5 * k) - math.cos(1.5 * k) / 8.0
+        a, b = dx * eye + px * g * dm @ m["Ph"], dx * eye_h + px * g * dhm @ m["P"]
+        operator = np.vstack([np.hstack([d * a, e * a, dm]), np.hstack([e * dhm, d * dhm, b])])
+        operator = np.sqrt(np.r_[h, hh])[:, None] * operator / np.sqrt(np.r_[h, h, hh])
+        u, frequency, _ = np.linalg.svd(operator)
+        share = (np.abs(u[edge, :len(frequency)]) ** 2).sum(0)
+        physical = (k > 0.0) & (np.abs(frequency - rayleigh * k) < 0.04 * frequency + 0.02)
+        lowest.append(frequency[(share > 0.7) & (frequency > 1e-4) & ~physical].min(initial=math.inf))
+    print("N3", ratio, slope, lowest)
+    assert min(lowest) >= 1.0
 
 
 def valley(width: float, depth: float = 6.0, sigma: float = 12.0, step: float = 0.5):
@@ -154,7 +186,7 @@ def test_k3_program_equals_the_independent_reference(denise_binary: Path, harnes
 
 def test_k4_frozen_specfem2d_valley(denise_binary: Path, mpiexec: str, repository_root: Path, tmp_path: Path) -> None:
     """Section 10: eight SPECFEM2D traces, small domain, no fit, limits of K4."""
-    dh, dt, nx, ny, x0, peak, rayleigh = 0.1838, 1.28e-4, 747, 290, -68.5, 1.5 / FC, 275.9
+    dh, dt, nx, ny, x0, peak, rayleigh = 0.1838, 1.16e-4, 747, 290, -68.5, 1.5 / FC, 275.9
     depth = lambda x: 6.0 * np.exp(-x ** 2 / 72.0)
     slope = lambda x: -x / 36.0 * depth(x)
 
@@ -230,6 +262,30 @@ def test_k6_time_step_rule_and_long_run(denise_binary: Path, mpiexec: str, tmp_p
     energy = energy[n * limit > 5.0 / 40.0]
     growth = (energy[1:] / energy[:-1] - 1.0).max()
     print("K6 growth", growth, "decay", energy[-1] / energy[0])
+    assert energy.min() > 0 and growth <= K6_GROWTH
+
+
+@pytest.mark.extended
+def test_k6_long_run_with_the_steep_valley_next_to_the_sponge(denise_binary: Path, mpiexec: str, tmp_path: Path) -> None:
+    """Section 11, N5: valley of K4, 0.1 m further to the left the program rejects the slope before the sponge."""
+    centre, x = 44.8, np.arange(0.0, 101.05, 0.1)
+    deck = lambda c, **k: valley_deck(**{**dict(nx=201, ny=101, time=0.01, profile=np.c_[x, 100.0 - 6.0 * np.exp(-(x - c) ** 2 / 72.0)],
+                                                sources=[(24.0, 5.0, 40.0)], receivers=[(50.0, 8.0)], sponge_w=12.0), **k})
+    run = case.run(denise_binary, mpiexec, case.write_deck(tmp_path / "closer", **deck(centre - 0.1)))
+    assert run.returncode != 0 and "surface must be level" in run.stdout, run.stdout[-3000:]
+    probe = case.write_deck(tmp_path / "probe", **deck(centre))
+    run = case.run(denise_binary, mpiexec, probe)
+    assert run.returncode == 0, run.stdout[-3000:]
+    limit = case.read_report(probe / "su/vx.su.topo_c1.shot1")["dt_max"]
+    transit = 20.0 * 100.0 / VS
+    at = case.write_deck(tmp_path / "at", **deck(centre, dt=limit, time=transit))
+    run = case.run(denise_binary, mpiexec, at)
+    assert run.returncode == 0, run.stdout[-3000:]
+    n, energy = case.read_report(at / "su/vx.su.topo_c1.shot1")["energy"].T
+    assert n[-1] * limit > 0.99 * transit
+    energy = energy[n * limit > 5.0 / 40.0]
+    growth = (energy[1:] / energy[:-1] - 1.0).max()
+    print("K6 next to the sponge: growth", growth, "decay", energy[-1] / energy[0])
     assert energy.min() > 0 and growth <= K6_GROWTH
 
 
