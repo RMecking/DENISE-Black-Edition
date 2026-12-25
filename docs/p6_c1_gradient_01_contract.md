@@ -261,6 +261,12 @@ measure.
 
 ## 9. Result and verified range
 
+The values of this section were obtained with the first boundary table of the
+forward operator. Since P6-C1-RANDOPERATOR-01 the program uses another one; the
+tests of this package were repeated with it, cases and limits unchanged
+(forward contract, section 11, N9). P2 compares with the base before that
+exchange and is evidence for that state only.
+
 All checks of section 7 are met, P4 with the measure of section 8.
 
 | No. | Result |
@@ -311,6 +317,10 @@ subject of the forward contract. Known behaviour:
   one core).
 
 ## 10. Ladder case: inclusion under a valley
+
+This case was computed with the first boundary table of the forward operator
+(forward contract, section 11) and not repeated with the present one. With the
+present table the check described under "Grid" gives 0.88 % at DH 0.4 m.
 
 Added on 2026-12-25, after the run. Case, settings, measures and limits were
 written down before the first run and not changed afterwards, except for the
