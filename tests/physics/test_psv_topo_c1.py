@@ -234,7 +234,7 @@ def test_k6_time_step_rule_and_long_run(denise_binary: Path, mpiexec: str, tmp_p
 
 
 REJECTIONS = {
-    "mode": (dict(MODE=1), "MODE=0 are required"),
+    "mode": (dict(MODE=2), "MODE=0 or 1 are required"),
     "physics": (dict(PHYSICS=4), "PHYSICS=1 and MODE=0"),
     "visco": (dict(L=1), "L=0 is required"),
     "fd8": (dict(FD_ORDER=8), "requires FDORDER=4"),

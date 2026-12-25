@@ -56,8 +56,9 @@ void alloc_fwiPSV(struct fwiPSV *fwiPSV){
 	 * visco-PSV FWI (FWI_PSV with L > 0, which aborts unless the exact path
 	 * is supported) never reads it: it keeps its own checkpoints.  There
 	 * only one element is allocated; psv() then skips the store and refuses
-	 * any adjoint that would read it.  All other paths are unchanged. */
-	if (MODE == 1 && L > 0) {
+	 * any adjoint that would read it.  The same holds for PSV_TOPO_C1 = 1
+	 * (P6-C1-GRADIENT-01).  All other paths are unchanged. */
+	if (MODE == 1 && (L > 0 || psv_topo_c1_fwi_active())) {
 		(*fwiPSV).forward_prop_x =  vector(1,1);
 		(*fwiPSV).forward_prop_y =  vector(1,1);
 		(*fwiPSV).forward_prop_rho_x =  vector(1,1);

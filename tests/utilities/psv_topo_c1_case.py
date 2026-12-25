@@ -18,11 +18,15 @@ from pathlib import Path
 import numpy as np
 
 from tests.cases.homogeneous_psv import HomogeneousPSVConfig, _parameter_lines
-from tests.utilities.psv_p3_records import records_text
+from tests.utilities.psv_p3_records import KNOWN, records_text
 
 SBP_SOURCE = "src/PSV/psv_topo_c1_sbp.c"
 C1, C2 = 9.0 / 8.0, -1.0 / 24.0
 INTERPOLATION = (-1.0 / 16.0, 9.0 / 16.0, 9.0 / 16.0, -1.0 / 16.0)
+STAGE = dict(PRO=0.0, TIME_FILT=0, FC_START=0.0, FC_END=0.0, ORDER=0, TIMEWIN=0, GAMMA=0.0, TWLENGTH_MINUS=0.0,
+             TWLENGTH_PLUS=0.0, INV_VP_ITER=0, INV_VS_ITER=0, INV_RHO_ITER=1000, INV_QS_ITER=1000, SPATFILTER=0,
+             WD_DAMP=0.0, WD_DAMP1=0.0, EPRECOND=0, LNORM=2, ROWI=0, INV_STF=0, OFFSETC_STF=0.0, EPS_STF=0.0,
+             NORMALIZE=0, OFFSET_MUTE=0, OFFSETC=0.0, SCALERHO=1.0, SCALEQS=1.0, ENV=0, GAMMA_GRAV=0.0, N_ORDER=0)
 
 
 # -- deck -----------------------------------------------------------------------
@@ -30,9 +34,10 @@ INTERPOLATION = (-1.0 / 16.0, 9.0 / 16.0, 9.0 / 16.0, -1.0 / 16.0)
 def write_deck(root: Path, *, nx: int, ny: int, dh: float, time: float, dt: float,
                vp: np.ndarray, vs: np.ndarray, rho: np.ndarray, profile, sources, receivers,
                strip: float = 0.0, sponge_w: float = 0.0, sponge_rate: float = 0.0,
-               topo: int = 1, records: bool = True, **overrides) -> Path:
-    """``profile``: sequence of (x, h); ``sources``: (x, y, fc[, type]); returns the root."""
-    for name in ("model", "su", "log", "topo"):
+               topo: int = 1, records: bool = True, stages=(), **overrides) -> Path:
+    """``profile``: sequence of (x, h); ``sources``: (x, y, fc[, type]);
+    ``stages``: workflow rows as changes to ``STAGE``; returns the root."""
+    for name in ("model", "su", "log", "topo", "jacobian"):
         (root / name).mkdir(parents=True, exist_ok=True)
     for name, values in (("vp", vp), ("vs", vs), ("rho", rho)):
         np.broadcast_to(np.asarray(values, "<f4"), (nx, ny)).astype("<f4").tofile(root / "model" / f"m.{name}")
@@ -52,7 +57,8 @@ def write_deck(root: Path, *, nx: int, ny: int, dh: float, time: float, dt: floa
         value = overrides.pop(name, fixed.get(name))
         # the deck reader drops the first character of a line: a name needs two
         lines.append(line if value is None else f"{name if len(name) > 1 else 2 * name} ={value}")
-    known = {k: overrides.pop(k) for k in list(overrides) if k in ("FREE_SURF_EXACT",)}
+    names = {name for name, _ in KNOWN.values()}
+    known = {k: overrides.pop(k) for k in list(overrides) if k in names}
     text = "".join(f"# record {k}\n{line}\n" for k, line in enumerate(lines, 1)) + records_text(**known)
     tail = {number: ("RESERVED", 0) for number in range(175, 202)}
     tail[184] = ("FLUID_CONTACT", overrides.pop("FLUID_CONTACT", 0))
@@ -68,7 +74,12 @@ def write_deck(root: Path, *, nx: int, ny: int, dh: float, time: float, dt: floa
     if records:
         text += "".join(f"# record {k}\n{name} ={value}\n" for k, (name, value) in sorted(tail.items()))
     (root / "denise.inp").write_text(text, encoding="ascii")
-    (root / "workflow.inp").write_text("# unused in MODE 0\n", encoding="ascii")
+    rows = [{**STAGE, **stage} for stage in stages]
+    if any(set(row) != set(STAGE) for row in rows):
+        raise KeyError("workflow column")
+    (root / "workflow.inp").write_text("".join(
+        " ".join(map(str, line)) + "\n" for line in ([STAGE] + [row.values() for row in rows])) if rows
+        else "# unused in MODE 0\n", encoding="ascii")
     return root
 
 
@@ -219,6 +230,7 @@ class Reference:
         b = f - j0
         air = (b > 0) & (j0 * dh < si[None, :] - 1e-9 * dh)
         j0, b = np.where(air, j0 + 1, j0), np.where(air, 0.0, b)
+        self.cell = j0, b
         i = np.arange(nx)[None, :]
         pick = lambda m: (lambda a: (1 - b) * a[i, j0] + b * a[i, np.minimum(j0 + 1, n)])(
             np.broadcast_to(np.asarray(m, "<f4"), (nx, n + 1)).astype(float))
@@ -231,7 +243,7 @@ class Reference:
         self.rx = 0.5 * (self.rho + right(self.rho))
         self.ry = 0.5 * (up(self.rho) + down(self.rho))
         self.mu = 4 / (1 / up(mu) + 1 / down(mu) + 1 / up(right(mu)) + 1 / down(right(mu)))
-        self.vpmax = a.max()
+        self.vp, self.vs, self.vpmax = a, s, a.max()
 
     def zeros(self):
         a, b = (self.N + 1, self.nx), (self.N + 2, self.nx)
@@ -281,8 +293,8 @@ class Reference:
         return (np.array([j, j, j + 1, j + 1]), np.array([i, i + 1, i, i + 1])), \
             np.array([(1 - a) * (1 - b), a * (1 - b), (1 - a) * b, a * b])
 
-    def run(self, nt, sources, receivers):
-        """Positions as in the decks; returns vx, vy [receiver, sample]."""
+    def acquisition(self, nt, sources, receivers):
+        """Positions as in the decks; nodes, weights and samples of the points."""
         t = np.arange(1, nt + 1) * self.dt
         src = []
         for x, y, fc, *_ in sources:
@@ -294,7 +306,12 @@ class Reference:
         pts = [(x - self.dh, self.eta(x - self.dh, y - self.dh)) for x, y in receivers]
         rx = [self.bilinear(x, e, self.r, 0.5 * self.dh) for x, e in pts]
         ry = [self.bilinear(x, e, self.rh, 0.0) for x, e in pts]
-        u, vx, vy = self.zeros(), np.zeros((len(pts), nt)), np.zeros((len(pts), nt))
+        return src, rx, ry
+
+    def run(self, nt, sources, receivers):
+        """Returns vx, vy [receiver, sample]."""
+        src, rx, ry = self.acquisition(nt, sources, receivers)
+        u, vx, vy = self.zeros(), np.zeros((len(rx), nt)), np.zeros((len(rx), nt))
         for n in range(nt):
             self.step(u, [(idx, w, amp[n]) for idx, w, amp in src])
             vx[:, n] = [(u["vx"][idx] * w).sum() for idx, w in rx]

@@ -73,22 +73,30 @@ void psv_topo_c1_velocity(struct psv_topo_c1 *g) {
 		for (i = 0; i < n; i++) q[i] = s[i] + PX_NODE(t, i);
 	}
 	for (j = 0; j < g->nr; j++) {
+		double *restrict f = g->kx ? psv_c1_row(g, g->kx, j) : g->line3 + PSV_C1_PAD;
 		double *restrict v = psv_c1_row(g, g->vx, j), *b = psv_c1_row(g, g->bx, j), *s = psv_c1_row(g, g->sxx, j);
 		eta_op(g, &g->Dm, j, g->sxy, g->q1, g->cross, u);
 		if (g->stretched && g->dw_r[j] != 0.0) {
 			for (i = 0; i < n; i++) t[i] = (1.0 + g->s_i[i] * g->dw_r[j]) * s[i];
 			s = t;
 		}
-		for (i = 0; i < n; i++) v[i] += b[i] * (rd * DX_HALF(s, i) + u[i]);
+		for (i = 0; i < n; i++) {
+			f[i] = rd * DX_HALF(s, i) + u[i];
+			v[i] += b[i] * f[i];
+		}
 	}
 	for (m = 0; m < g->nh; m++) {
+		double *restrict f = g->ky ? psv_c1_row(g, g->ky, m) : g->line3 + PSV_C1_PAD;
 		double *restrict v = psv_c1_row(g, g->vy, m), *b = psv_c1_row(g, g->by, m), *s = psv_c1_row(g, g->sxy, m);
 		eta_op(g, &g->Dhm, m, g->syy, g->q2, g->cross, u);
 		if (g->stretched && g->dw_h[m] != 0.0) {
 			for (i = 0; i < n; i++) t[i] = (1.0 + g->s_h[i] * g->dw_h[m]) * s[i];
 			s = t;
 		}
-		for (i = 0; i < n; i++) v[i] += b[i] * (rd * DX_NODE(s, i) + u[i]);
+		for (i = 0; i < n; i++) {
+			f[i] = rd * DX_NODE(s, i) + u[i];
+			v[i] += b[i] * f[i];
+		}
 	}
 }
 
@@ -108,6 +116,8 @@ void psv_topo_c1_stress(struct psv_topo_c1 *g) {
 	for (j = 0; j < g->nr; j++) {
 		double *v = psv_c1_row(g, g->vx, j), *ey = t;
 		double *restrict sx = psv_c1_row(g, g->sxx, j), *restrict sy = psv_c1_row(g, g->syy, j);
+		double *restrict exx = g->exx ? psv_c1_row(g, g->exx, j) : g->line3 + PSV_C1_PAD;
+		double *restrict eyy = g->eyy ? psv_c1_row(g, g->eyy, j) : g->line4 + PSV_C1_PAD;
 		const double *c1 = psv_c1_row(g, g->c11, j), *c2 = psv_c1_row(g, g->c12, j), dw = g->dw_r[j];
 		int metric = eta_op_strip(g, &g->P, j, g->t1, u);
 		if (j < g->cross) ey = psv_c1_row(g, g->b, j);
@@ -116,31 +126,39 @@ void psv_topo_c1_stress(struct psv_topo_c1 *g) {
 			if (!metric) for (i = 0; i < n; i++) u[i] = 0.0;
 			for (i = 0; i < n; i++) {
 				double rj = 1.0 / (1.0 + g->s_i[i] * dw);
-				double exx = rd * DX_NODE(v, i) + u[i] * rj, eyy = ey[i] * rj;
-				sx[i] += c1[i] * exx + c2[i] * eyy;
-				sy[i] += c2[i] * exx + c1[i] * eyy;
+				exx[i] = rd * DX_NODE(v, i) + u[i] * rj;
+				eyy[i] = ey[i] * rj;
+				sx[i] += c1[i] * exx[i] + c2[i] * eyy[i];
+				sy[i] += c2[i] * exx[i] + c1[i] * eyy[i];
 			}
 		} else {
 			for (i = 0; i < n; i++) {
-				double exx = rd * DX_NODE(v, i), eyy = ey[i];
-				sx[i] += c1[i] * exx + c2[i] * eyy;
-				sy[i] += c2[i] * exx + c1[i] * eyy;
+				exx[i] = rd * DX_NODE(v, i);
+				eyy[i] = ey[i];
+				sx[i] += c1[i] * exx[i] + c2[i] * eyy[i];
+				sy[i] += c2[i] * exx[i] + c1[i] * eyy[i];
 			}
 		}
 	}
 	for (m = 0; m < g->nh; m++) {
 		double *v = psv_c1_row(g, g->vy, m), *ax = t;
 		double *restrict s = psv_c1_row(g, g->sxy, m);
+		double *restrict gxy = g->gxy ? psv_c1_row(g, g->gxy, m) : g->line3 + PSV_C1_PAD;
 		const double *c = psv_c1_row(g, g->c66, m), dw = g->dw_h[m];
 		int metric = eta_op_strip(g, &g->Ph, m, g->t2, u);
 		if (m < g->cross) ax = psv_c1_row(g, g->a, m);
 		else eta_op(g, &g->Dh, m, g->vx, NULL, 0, t);
 		if (metric || (g->stretched && dw != 0.0)) {
 			if (!metric) for (i = 0; i < n; i++) u[i] = 0.0;
-			for (i = 0; i < n; i++)
-				s[i] += c[i] * (rd * DX_HALF(v, i) + (ax[i] + u[i]) / (1.0 + g->s_h[i] * dw));
+			for (i = 0; i < n; i++) {
+				gxy[i] = rd * DX_HALF(v, i) + (ax[i] + u[i]) / (1.0 + g->s_h[i] * dw);
+				s[i] += c[i] * gxy[i];
+			}
 		} else {
-			for (i = 0; i < n; i++) s[i] += c[i] * (rd * DX_HALF(v, i) + ax[i]);
+			for (i = 0; i < n; i++) {
+				gxy[i] = rd * DX_HALF(v, i) + ax[i];
+				s[i] += c[i] * gxy[i];
+			}
 		}
 	}
 }

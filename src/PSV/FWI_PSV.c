@@ -428,6 +428,22 @@ void FWI_PSV()
      * model that violates the vp/vs condition is rejected before stage 1. */
     visco_psv_exact_check_start_model(matPSV.ppi, matPSV.pu);
   }
+  /* P6-C1-GRADIENT-01 (docs/p6_c1_gradient_01_contract.md, section 5): the
+   * workflow rows of all stages and the start model before stage 1. */
+  if (psv_topo_c1_fwi_active())
+  {
+    for (nstage = 1; nstage <= stagemax; nstage++)
+    {
+      FP_stage = fopen(FILEINP1, "r");
+      if (FP_stage == NULL)
+        err(" P6-C1 gradient: the workflow input file could not be opened. ");
+      read_par_inv_silent(FP_stage, nstage, stagemax);
+      psv_topo_c1_fwi_check_stage();
+      visco_psv_exact_direction_check_config();
+    }
+    psv_topo_c1_fwi_begin(&matPSV, &acq, nsrc);
+    visco_psv_exact_check_start_model(matPSV.ppi, matPSV.pu);
+  }
   /* Begin of FWI-workflow */
   for (nstage = 1; nstage <= stagemax; nstage++)
   {
@@ -437,8 +453,8 @@ void FWI_PSV()
     read_par_inv(FP_stage, nstage, stagemax);
     /*fclose(FP_stage);*/
 
-    exact_visco_fwi=(L>0);
-    if(exact_visco_fwi){
+    exact_visco_fwi=(L>0) || psv_topo_c1_fwi_active();
+    if(L>0){
       if(!visco_psv_exact_supported())
         err(" Viscoelastic P/SV FWI is exact only for sequential-source NCOLORS=1 READMOD=1 L=1, INVMAT1=1, GRAD_FORM=2, DTINV=NDT=1, LNORM=2, FD4, CPML interior, with supported local domains. ");
       if(!READMOD || nsrc<1 || GRAD_METHOD!=1 || EPRECOND!=0 ||

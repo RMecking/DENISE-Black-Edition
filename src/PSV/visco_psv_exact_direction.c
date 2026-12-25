@@ -150,8 +150,9 @@ static float p2_mask(int j,int i){
     extern int FREE_SURF;
     int gi=i+POS[1]*NX, gj=j+POS[2]*NY;
     /* PSV-P-5: the fluid rows above the seafloor are fixed as well */
+    /* P6-C1: cells above the surface and in the sponge of PSV_TOPO_C1 = 1 */
     return (gi<=FW || gi>NXG-FW || (!FREE_SURF && gj<=FW) || gj>NYG-FW ||
-            psv_fluid_contact_fluid_row(gj))?0.0f:1.0f;
+            psv_fluid_contact_fluid_row(gj) || psv_topo_c1_fixed_cell(j,i))?0.0f:1.0f;
 }
 
 static void p2_write_field(const char *kind,const char *class_name,
