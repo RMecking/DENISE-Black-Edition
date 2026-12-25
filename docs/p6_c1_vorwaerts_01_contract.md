@@ -404,11 +404,13 @@ decision). Its reference, windows and limits do not change.
 N1: full local selection without CUDA, 3401 cases passed at once. 14 of the 133
 cases of `test_legacy_elastic_input_preflight.py` failed while other tests ran;
 repeated alone, all 133 passed with both tables and their 500 files were bitwise
-equal. The same happened in P1 of the gradient contract; the cause is not
-proven. The physics tests that start the program (without the two C1 test files,
-whose results change) wrote 37502 files with each table. 35306 are bitwise
-equal; the others differ only in run times, checksum and commit of the program,
-paths and messages of MPI processes, or are four compiled test helpers.
+equal. While other tests ran, this file was run with the present table only; the
+small program it builds does not contain the table. In P1 of the gradient
+contract 14 cases of this file failed on both sides; the cause is not proven.
+The physics tests that start the program (without the two C1 test files, whose
+results change) wrote 37502 files with each table. 35306 are bitwise equal; the
+others differ only in run times, checksum and commit of the program, paths and
+messages of MPI processes, or are four compiled test helpers.
 
 N2: that Dh and Ph satisfy the SBP equations follows from their construction;
 the accuracy conditions of the rows of D, Dh, P and Ph are properties of the
@@ -430,7 +432,11 @@ brackets the first table:
 Time steps: 1.179e-4 s (valley, flat), 1.181e-4 s (hill), 7.832e-5 s (layers),
 2.347e-4 s (15 points, both tables). A free fit of amplitude and time agrees
 with the fixed calibration within 0.03 % and 0.02 us at 30 points and within
-0.06 % and 7 us at 15 points.
+0.06 % and 6.66 us at 15 points. The rule of section 6, 1/10 oracle step, does
+not say which of the two oracle runs is meant: 6.66 us is below 1/10 step of the
+1 m run, whose axis the comparison uses (13.3 us), and just above 1/10 step of
+the 0.5 m run (6.64 us). For the case with 15 points it had been written down
+beforehand that the free fit is only reported.
 
 **What is not shown.**
 
@@ -448,4 +454,7 @@ with the fixed calibration within 0.03 % and 0.02 us at 30 points and within
   probable reason is that the exact frequencies of a short column lie further
   apart than the window is wide. Long columns were computed for these two cases
   only.
+- S1 and S2 look for artificial oscillations only. How exact the physical ones
+  are in thin layers is not measured by them, because the window admits
+  frequency errors up to 10 %.
 - The inversion of section 10 of the gradient contract was not repeated.
