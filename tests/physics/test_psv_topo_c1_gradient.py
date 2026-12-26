@@ -2,7 +2,7 @@
 
 Checks P3-P12 of docs/p6_c1_gradient_01_contract.md, section 7.  The limits
 were fixed there before any program output; section 8 corrects the measure of P4.
-The last part holds the checks A3, A4, A7 and A8b of
+The last part holds the checks A3, A3c, A4, A7 and A8b of
 docs/p6_c1_oberflaeche_01_contract.md, section 5, for receivers on the surface.
 """
 
@@ -303,6 +303,14 @@ def test_a3_sampling_and_injection_at_the_surface(harness: Path, tmp_path: Path,
     print("A3", name, result)
     for a, b in result.values():
         assert abs(a / b - 1.0) <= P3_LIMIT, result
+
+
+def test_a3c_sampling_and_injection_between_the_surface_and_one_cell(harness: Path, tmp_path: Path) -> None:
+    c = gc.Case("V", surface=True)
+    c.receivers = [(x, y + f * gc.DH) for (x, y), f in zip(c.receivers, (0.0, 0.1, 0.25, 0.49, 0.51, 0.75))]
+    a, b = gc.harness_run(harness, tmp_path, "dots", c, [c.model])["sampling"]
+    print("A3c", a, b)
+    assert abs(a / b - 1.0) <= P3_LIMIT
 
 
 @pytest.mark.parametrize("name", ["V", pytest.param("S", marks=pytest.mark.extended)])

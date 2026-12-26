@@ -688,10 +688,11 @@ int psv_fluid_contact_seafloor_row(void);
 int psv_fluid_contact_fluid_row(int gj);
 void psv_fluid_contact_check_receivers(int **recpos, int ntr);
 
-/* P6-C1-VORWAERTS-01 (records 202-206): forward run over smooth topography. */
+/* P6-C1-VORWAERTS-01 (records 202-207): forward run over smooth topography. */
 void psv_topo_c1_check_config(void);
 /* P6-C1-OBERFLAECHE-01: y of a source or receiver from the y column of its file (record 207). */
 double psv_topo_c1_file_y(double x, double y);
+float psv_topo_c1_source_y(double x, double y);
 void psv_topo_c1(struct matPSV *matPSV, struct seisPSV *seisPSV, struct acq *acq, int ishot, int nsrc, int ntr);
 /* P6-C1-GRADIENT-01: the same operator in the exact FWI loop (psv_topo_c1_fwi.c). */
 int psv_topo_c1_fwi_active(void);

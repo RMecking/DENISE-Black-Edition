@@ -1,7 +1,7 @@
 # P6-C1-OBERFLAECHE-01: receivers at the terrain surface on the curvilinear grid
 
-Status: stage 2a (receivers), candidate, checks of section 5 done, not yet
-reviewed independently. Base `4dcfeb98f820b84503e3fd3d3701256bc2d330dc`.
+Status: stage 2a (receivers), candidate, checks of section 5 done, reviewed
+independently; the small corrections made after the review are marked. Base `4dcfeb98f820b84503e3fd3d3701256bc2d330dc`.
 Sections 1-6 were written before the first line of program code and before any
 program output; later additions are marked as such.
 Owner decisions of 2026-12-26: the operator family of `PSV_TOPO_C1 = 1` is
@@ -26,7 +26,8 @@ as before), attenuation, several processes, CUDA, field data.
 
 With record 202 = 0 every output is bitwise that of the base. With record 202 =
 1, record 207 = 0 or absent and all receivers at least 1 DH deep, every output
-is bitwise that of the base, too.
+file is bitwise that of the base, too; one line of the printed messages now
+names the records 202-207 instead of 202-206.
 
 ## 2. Record
 
@@ -35,9 +36,17 @@ is bitwise that of the base, too.
 | 207 | `PSV_TOPO_DEPTH` | 0: the y column of the source and receiver files is the position y, as everywhere in the program. 1: it is the vertical depth below the surface at the x of the same line, in m, positive downwards; 0 means on the surface | 0 |
 
 With 1 the program converts once, when it reads the files:
-`y = DH + s(x) + depth`, `s` as in section 3 of the forward contract, `x`
-after the shift REFRECX. Everything behind it (SU headers, report file, source
-taper, splitting) sees y as before. The report file holds y and says so.
+`y = DH + s(x) + depth`, `s` as in section 3 of the forward contract, `x` of a
+receiver after the shift REFRECX (sources have no shift). Everything behind it
+(SU headers, report file, source taper, splitting) sees y as before. The report
+file holds y and says so.
+
+The position of a source is kept in float32. With 1 it is rounded downwards into
+the ground, never towards the surface, so that a source given exactly 1 DH deep
+on level ground is accepted (added after the review). With 0 the y of the file
+is used as it is; a source exactly 1 DH deep can then be rejected because of the
+rounding and should be placed a little deeper. On a slope the normal depth
+counts, which is smaller than the vertical one.
 
 Aborts with a message: a value other than 0 or 1; 1 without `PSV_TOPO_C1 = 1`;
 1 together with a shift REFRECY other than 0; a negative depth.
@@ -53,9 +62,11 @@ corresponds to -vy.
 **Sampling.** The rule of the forward contract is kept without change: bilinear
 in grid coordinates. At the surface only the two neighbours along row 0 remain,
 with weights `1 - a` and `a`. Between two nodes this damps a wave of wavenumber
-k along the surface by at most `(k DH)^2 / 8`: 2.2 % at 15 points per
-wavelength, 0.35 % at 2.5 times that wavelength; nothing on a node. vx and vy
-have their nodes at different places, so at least one of them is interpolated.
+k along the surface by at most `(k DH)^2 / 8` on level ground: 2.2 % at 15
+points per wavelength, 0.35 % at 2.5 times that wavelength; nothing on a node.
+On a slope the nodes are farther apart along the surface and the value grows by
+`1 + s'^2`, at 31 degrees to 3.0 % and 0.48 %. vx and vy have their nodes at
+different places, so at least one of them is interpolated.
 
 **On the surface.** A receiver whose y differs from the surface by at most
 1e-3 DH is placed exactly on it (`eta = 0`). The tolerance absorbs the digits of
@@ -134,6 +145,19 @@ of A3b run locally (`extended` or outside the repository).
 Limits are not changed after outputs. If a check fails, work stops and the
 result is reported.
 
+**Added after the review** of the first committed state, before the outputs of
+the corrected program. The review found no wrong result, but no check that would
+notice an error between 0 and 1 DH: A8 compares the program with itself and
+tests the conversion only, not the sampling.
+
+| No. | Check | Limit |
+| --- | --- | --- |
+| A3c | receivers at vertical depths 0, 0.1, 0.25, 0.49, 0.51 and 0.75 DH at three places of the valley of K3, one on the level part and two on the slopes: unrounded traces against the independent forward run in Python; case V with six receivers at these depths: dot product of sampling and injection | that of K3, 1e-9; that of A3, 1e-10 |
+| A8c | A8 with REFRECX = 7.3 m | 1e-5 |
+| A6b | admissible input with record 207 = 1: a blank last line in the receiver file; a source exactly 1 DH deep on level ground at four places where rounding to float32 goes against it. A depth of 0.99 DH there still aborts | same traces, bitwise; runs; abort |
+
+All of them run in Hosted CI.
+
 ## 6. Statement on correctness
 
 A3 and A4 show that sampling and injection fit together, not that the traces are
@@ -142,21 +166,28 @@ stage. The gradient of the operator itself was checked before.
 
 ## 7. Results (2026-12-26, laptop, one core per run)
 
-All checks of section 5 are met.
+All checks of section 5 are met. After the corrections that followed the review,
+A2 to A8b and the four K4 runs were repeated with the corrected program, and the
+new checks A3c, A6b and A8c were run. A1 was run before the corrections only;
+with record 207 = 0 or absent the two changed reading routines store the same
+numbers as before.
 
 | No. | Result |
 | --- | --- |
 | A1 | whole selection without CUDA: 3433 tests passed, 572 skipped (CUDA or old programs needed), 2 expected failures. 37502 output files of old and new program: all numerical results bitwise equal; 2107 files differ only in run times, commit identification, MPI messages, the order of lines of several processes, or are compiled test programs. 14 cases of `test_legacy_elastic_input_preflight.py` failed while many tests ran at once and passed when repeated alone, as in the gradient contract, section 9; their test program is bitwise the same from both states |
-| A2 | 97 tests of the two C1 files that write files: 1399 of 1399 files bitwise equal; compiled test programs are not compared, the frozen SPECFEM2D test is left out because its deck now has three more receivers. K4: the traces of the 28 buried receivers are bitwise equal in all four runs |
+| A2 | 97 tests of the two C1 files that write files: 1399 of 1399 files bitwise equal; compiled test programs are not compared, the frozen SPECFEM2D test is left out because its deck now has three more receivers. K4: the traces of the 28 buried receivers are bitwise equal in all four runs, and all 42 traces and the reports are bitwise equal before and after the corrections |
 | A3 | sampling and injection at most 4e-16, one time step 5e-14, material map 4e-14; whole chain at most 1e-14 |
 | A3b | J 1e-14, gradient at most 5e-14 |
+| A3c | traces at most 4.0e-11; sampling and injection 4e-16 |
 | A4 | 132 directions. J: orders 1.986-2.011, error at most 0.016 of the admissible error. Data: orders 1.997-2.000, best agreement at most 5.8e-9 |
 | A5 | table below |
 | A5b | travel time at most 0.07 % of the period, amplitude 2.4 %, relative L2 3.5 % |
 | A6 | 10 new rejections and the earlier ones: abort with the message, no traces |
 | A7 | bitwise; with different receivers J 2e-10 (gradient, reported only: 2.3e-8) |
-| A8 | traces at most 2.1e-9; headers bitwise |
-| A8b | J 3e-8, gradient at most 5.5e-6 |
+| A6b | bitwise; the four sources exactly 1 DH deep run, 0.99 DH aborts |
+| A8 | traces at most 3.2e-7 (2.1e-9 before the source was rounded downwards); headers bitwise |
+| A8b | J 1.1e-7, gradient at most 5.5e-6 |
+| A8c | traces at most 2.6e-7 |
 
 **A5.** Worst value of the 14 surface receivers and both components, fixed
 calibration, in percent. "Oracle" is the difference between 1 m and 0.5 m
@@ -181,15 +212,24 @@ in depth is needed on the surface; this was not examined separately.
 
 | Fault | Found by |
 | --- | --- |
-| weight of row 0 of vx, or of vy, wrong in the injection | A3, A3b, A4 |
-| surface receiver half a cell too deep | A3b, A5b, A8 |
-| vx sampled half a cell beside the receiver | A3b only |
-| depth converted without the first row DH | A8, A8b |
+| weight of row 0 of vx, or of vy, wrong in the injection | A3, A3b, A3c, A4 |
+| surface receiver half a cell too deep | A3b, A3c, A5b, A8 |
+| vx sampled half a cell beside the receiver | A3b, A3c |
+| depth converted without the first row DH | A6b, A8, A8b |
 | surface tolerance ten times as large | A6 |
 | receiver file of shot 1 used for every shot | A7 |
+| receivers down to 0.5 DH placed on the surface | A3c only |
+| distance of the first half row of vy taken as a full one | A3c only |
+| depth converted at x before the shift REFRECX | A8c only |
+| source depth rounded to the nearest float32 | A6b only |
+| blank last line converted a second time | A6b only |
+
+The last five were added with the corrections. The review had put the first
+three of them in and the checks of that time did not find them.
 
 The limits of A5b are too wide to notice a shift of half a cell along x
-(0.09 m there); this is the task of A3b.
+(0.09 m there); this is the task of A3b
+and A3c.
 
 **Verified range.** Uniform ground (A5), the Gaussian valley and level ground,
 slopes up to 31 degrees, 15 and 30 points per Rayleigh wavelength at 50 Hz,
@@ -197,8 +237,8 @@ Ricker 20 Hz, buried explosions. Not shown:
 
 - surface traces in layered ground, on a hill, or with fewer than 15 points per
   wavelength;
-- receivers between 0 and 1 DH against SPECFEM2D (only A8 contains one, at
-  0.4 DH);
+- receivers between 0 and 1 DH against SPECFEM2D (A3c compares them with the
+  independent forward run in Python);
 - an inversion with surface receivers: J and gradient are checked, the ladder
   case is a later stage. Close to a surface receiver the gradient can be large;
   the existing tapers were not tried for this;

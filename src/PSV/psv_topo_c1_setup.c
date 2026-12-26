@@ -206,6 +206,15 @@ double psv_topo_c1_file_y(double x, double y) {
 	return profile.dh + spline(&profile, x - profile.dh, NULL) + y;
 }
 
+/* the same for a source, which is kept as float32: rounded downwards into the
+ * ground, so that a depth of exactly DH is not lost. Without record 207 y is a
+ * float32 already and stays as it is. */
+float psv_topo_c1_source_y(double x, double y) {
+	double exact = psv_topo_c1_file_y(x, y);
+	float stored = (float)exact;
+	return (double)stored < exact ? nextafterf(stored, INFINITY) : stored;
+}
+
 static double wfun(const struct psv_topo_c1 *g, double eta, double *dw) {
 	double q = eta / g->eta_d;
 	if (eta >= g->eta_d) { if (dw) *dw = 0.0; return 0.0; }
@@ -442,7 +451,7 @@ int psv_topo_c1_setup_model(struct psv_topo_c1 *g, double *const model[3], doubl
 	g->omega = psv_topo_c1_norm_bound(g);
 	g->dt_max = fmin(0.45 * g->dh / g->vp_max, 1.8 / g->omega);
 	if (fp) {
-		fprintf(fp, "\n **Message from psv_topo_c1 (P6-C1, records 202-206):\n");
+		fprintf(fp, "\n **Message from psv_topo_c1 (P6-C1, records 202-207):\n");
 		fprintf(fp, " height profile %s, %d points, highest point %.6f m in model row 1\n", PSV_TOPO_FILE, g->np, g->h_max);
 		fprintf(fp, " relief %.6f m, largest slope %.3f degrees, smallest radius of curvature %.6g m\n",
 		        g->s_max, atan(g->slope_max) * 180.0 / PI, g->radius_min);

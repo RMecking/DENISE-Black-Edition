@@ -66,7 +66,7 @@ float **sources(int *nsrc){
 				}
 				/* fscanf(fpsrc,"%f%f%f%f%f",&xsrc, &ysrc, &tshift, &fc, &amp); */ 
 				srcpos[1][l]=xsrc;
-				srcpos[2][l]=psv_topo_c1_file_y(xsrc, ysrc);
+				srcpos[2][l]=psv_topo_c1_source_y(xsrc, ysrc);
 				srcpos[3][l]=0.0;
 				srcpos[4][l]=tshift;
 				fc=srcpos[5][l];

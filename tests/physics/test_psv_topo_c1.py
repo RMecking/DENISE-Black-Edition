@@ -2,8 +2,8 @@
 
 Checks K2, K3, K6 and K7 of docs/p6_c1_vorwaerts_01_contract.md, section 7,
 the SBP table, a small frozen SPECFEM2D reference (section 10) and the
-checks N3 and N5 of the boundary table (section 11); checks A5b, A6 and A8 of
-docs/p6_c1_oberflaeche_01_contract.md, section 5, for receivers on the surface.
+checks N3 and N5 of the boundary table (section 11); checks A3c, A5b, A6 and A8
+of docs/p6_c1_oberflaeche_01_contract.md, section 5, for receivers on the surface.
 The limits were fixed there before any program output.
 """
 
@@ -29,6 +29,7 @@ CONSERVATION = 1.0e-12
 TABLE = 1.0e-13
 K4_LAG, K4_AMPLITUDE, K4_L2 = 0.02, 0.05, 0.10
 A8_LIMIT = 1.0e-5
+SHALLOW = (0.0, 0.1, 0.25, 0.49, 0.51, 0.75)          # in DH
 VP, VS, RHO, FC = 520.0, 300.0, 1800.0, 20.0
 
 
@@ -151,10 +152,13 @@ def test_k2_flat_run_equals_the_existing_forward_run(denise_binary: Path, mpiexe
         assert error.max() <= K2_RUN, error
 
 
-@pytest.mark.parametrize("model", ["homogeneous", "layered"])
+@pytest.mark.parametrize("model", ["homogeneous", "layered", "shallow"])
 def test_k3_program_equals_the_independent_reference(denise_binary: Path, harness: Path, mpiexec: str, repository_root: Path,
                                                       tmp_path: Path, model: str) -> None:
     deck = valley_deck()
+    if model == "shallow":                  # A3c: vertical depths between 0 and 1 DH, level part and slopes
+        places = [(x + 1.13 * k, f) for x in (42.1, 68.3, 88.2) for k, f in enumerate(SHALLOW)]
+        deck["receivers"] = [(x, 0.5 + 6.0 * math.exp(-((x - 80.0) / 12.0) ** 2) + 0.5 * f) for x, f in places]
     if model == "layered":
         rows = np.arange(deck["ny"])
         for key, low in (("vp", 900.0), ("vs", 500.0), ("rho", 2000.0)):
@@ -356,6 +360,7 @@ def test_a8_depth_below_the_surface_equals_the_position(denise_binary: Path, mpi
     x = np.arange(0.0, 161.05, 0.1)
     source, receivers = (55.3, 3.6), [(60.0, 0.0), (72.77, 0.0), (80.0, 0.0), (88.25, 0.2), (97.25, 9.3), (72.7, 3.3)]
     decks = dict(depth=dict(depth=1, sources=[(*source, FC)], receivers=receivers),
+                 shifted=dict(depth=1, sources=[(*source, FC)], receivers=[(a - 7.3, b) for a, b in receivers], REFREC="7.3,0.0"),
                  y=dict(sources=[(source[0], 0.5 + surface(source[0]) + source[1], FC)],
                         receivers=[(a, 0.5 + surface(a) + b) for a, b in receivers]))
     out = {}
@@ -370,11 +375,35 @@ def test_a8_depth_below_the_surface_equals_the_position(denise_binary: Path, mpi
     (a, traces), (b, expected) = out["depth"], out["y"]
     assert np.abs(a["receiver"][:, 2] - b["receiver"][:, 2]).max() < 1e-6 and (a["receiver"][:3, 3:] == 0.0).all()
     assert np.abs(a["source"][:, 2] - b["source"][:, 2]).max() < 1e-6
-    for one, two in zip(traces, expected):
-        error = relative(one["data"].astype(float), two["data"].astype(float))
-        print("A8", error)
-        assert error.max() <= A8_LIMIT
-        assert one["head"].tobytes() == two["head"].tobytes()
+    for name in ("depth", "shifted"):
+        for one, two in zip(out[name][1], expected):
+            error = relative(one["data"].astype(float), two["data"].astype(float))
+            print("A8", name, error)
+            assert error.max() <= A8_LIMIT
+            assert name == "shifted" or one["head"].tobytes() == two["head"].tobytes()
+
+
+def test_a6b_blank_last_line_and_source_exactly_one_cell_deep(denise_binary: Path, mpiexec: str, tmp_path: Path) -> None:
+    traces = []
+    for end in ("", "\n"):
+        root = case.write_deck(tmp_path / f"line{len(end)}", **valley_deck(depth=1, time=0.02, sources=[(55.3, 3.6, FC)],
+                                                                         receivers=[(60.0, 0.0), (72.77, 3.0)]))
+        with open(root / "receiver.dat", "a", encoding="ascii") as file:
+            file.write(end)
+        run = case.run(denise_binary, mpiexec, root)
+        assert run.returncode == 0, run.stdout[-3000:]
+        traces.append([(root / f"su/{c}.su.shot1").read_bytes() for c in ("vx", "vy")])
+    assert traces[0] == traces[1]
+    # level ground 17 m below a hill; float32 rounds these four positions towards the surface
+    surface = lambda x: 17.0 - 17.0 * math.exp(-((x - 80.0) / 12.0) ** 2)
+    x = np.arange(0.0, 161.05, 0.1)
+    hill = dict(profile=np.c_[x, [17.0 - surface(v) for v in x]], strip=39.0, dt=1.0e-4, time=0.02, depth=1, receivers=[(120.0, 3.0)])
+    feet = (35.95, 38.15, 40.85, 41.85)
+    assert all(float(np.float32(1.0 + surface(v))) - 1.0 - surface(v) < -5e-7 for v in feet)
+    run = case.run(denise_binary, mpiexec, case.write_deck(tmp_path / "exact", **valley_deck(sources=[(v, 0.5, FC) for v in feet], **hill)))
+    assert run.returncode == 0, run.stdout[-3000:]
+    run = case.run(denise_binary, mpiexec, case.write_deck(tmp_path / "above", **valley_deck(sources=[(feet[1], 0.495, FC)], **hill)))
+    assert run.returncode != 0 and "normal depth 0.495" in run.stdout, run.stdout[-3000:]
 
 
 @pytest.mark.parametrize("split", ["NPROCX", "NPROCY"])
