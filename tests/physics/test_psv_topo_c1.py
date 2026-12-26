@@ -380,7 +380,10 @@ def test_a8_depth_below_the_surface_equals_the_position(denise_binary: Path, mpi
             error = relative(one["data"].astype(float), two["data"].astype(float))
             print("A8", name, error)
             assert error.max() <= A8_LIMIT
-            assert name == "shifted" or one["head"].tobytes() == two["head"].tobytes()
+            head = [np.frombuffer(v["head"].tobytes(), np.uint8).reshape(-1, 240) for v in (one, two)]
+            if name == "shifted":              # bytes 61-64, swdep: angle seen from the shifted reference point
+                head = [np.delete(v, range(60, 64), axis=1) for v in head]
+            assert np.array_equal(*head)
 
 
 def test_a6b_blank_last_line_and_source_exactly_one_cell_deep(denise_binary: Path, mpiexec: str, tmp_path: Path) -> None:
@@ -404,6 +407,19 @@ def test_a6b_blank_last_line_and_source_exactly_one_cell_deep(denise_binary: Pat
     assert run.returncode == 0, run.stdout[-3000:]
     run = case.run(denise_binary, mpiexec, case.write_deck(tmp_path / "above", **valley_deck(sources=[(feet[1], 0.495, FC)], **hill)))
     assert run.returncode != 0 and "normal depth 0.495" in run.stdout, run.stdout[-3000:]
+
+
+@pytest.mark.parametrize("depth", [0, 1])
+@pytest.mark.parametrize("line", ["comment", "one_number"])
+def test_a6c_receiver_file_not_readable_to_its_end_aborts(denise_binary: Path, mpiexec: str, tmp_path: Path, line: str, depth: int) -> None:
+    root = case.write_deck(tmp_path / "run", **valley_deck(time=0.002, **(dict(depth=1, sources=[(55.3, 3.6, FC)]) if depth else {})))
+    path = root / "receiver.dat"
+    lines = path.read_text(encoding="ascii").splitlines()
+    lines.insert(*((2, "# second group") if line == "comment" else (5, "115.0")))
+    path.write_text("\n".join(lines) + "\n", encoding="ascii")
+    run = case.run(denise_binary, mpiexec, root, timeout=60)
+    assert run.returncode != 0 and f"after {2 if line == 'comment' else 5} receivers there is" in run.stdout, run.stdout[-3000:]
+    assert not list((root / "su").glob("*.su.shot*"))
 
 
 @pytest.mark.parametrize("split", ["NPROCX", "NPROCY"])

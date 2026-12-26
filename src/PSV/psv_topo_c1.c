@@ -58,15 +58,15 @@ static double *read_receivers(int ishot, int ntr) {
 	extern char REC_FILE[STRING_SIZE];
 	extern int READREC;
 	extern float REFREC[4];
-	char name[STRING_SIZE + 32];
+	char name[STRING_SIZE + 32], text[TEXT];
 	double *xy = (double *)malloc((size_t)(2 * ntr + 1) * sizeof(double)), x, y;
-	int k = 0, found = 0;
+	int k = 0, found = 0, n;
 	FILE *fp;
 	if (READREC == 1) snprintf(name, sizeof(name), "%s.dat", REC_FILE);
 	else snprintf(name, sizeof(name), "%s_shot_%i.dat", REC_FILE, ishot);
 	fp = fopen(name, "r");
 	if (!fp || !xy) err(" P6-C1: the receiver file could not be opened. ");
-	while (fscanf(fp, "%lf%lf", &x, &y) == 2) {
+	while ((n = fscanf(fp, "%lf%lf", &x, &y)) == 2) {
 		if (k < ntr) {
 			xy[2 * k] = x + (double)REFREC[1];
 			xy[2 * k + 1] = psv_topo_c1_file_y(xy[2 * k], y) + (double)REFREC[2];
@@ -75,6 +75,11 @@ static double *read_receivers(int ishot, int ntr) {
 		found++;
 	}
 	fclose(fp);
+	/* receiver() stops at the same place and would drop the receivers behind it */
+	if (n != EOF) {
+		snprintf(text, TEXT, " P6-C1: the receiver file could not be read to its end; after %d receivers there is something other than x and y (comments are not supported). ", found);
+		err(text);
+	}
 	if (found != ntr) err(" P6-C1: the number of receivers differs from the receiver file (two receivers on the same grid node are not supported, every line needs x and y, and the last line needs a line end). ");
 	return xy;
 }

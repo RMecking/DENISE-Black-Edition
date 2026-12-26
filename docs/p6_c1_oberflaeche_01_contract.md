@@ -1,7 +1,8 @@
 # P6-C1-OBERFLAECHE-01: receivers at the terrain surface on the curvilinear grid
 
 Status: stage 2a (receivers), candidate, checks of section 5 done, reviewed
-independently; the small corrections made after the review are marked. Base `4dcfeb98f820b84503e3fd3d3701256bc2d330dc`.
+independently; the small corrections made after the review are marked. Base
+`4dcfeb98f820b84503e3fd3d3701256bc2d330dc`.
 Sections 1-6 were written before the first line of program code and before any
 program output; later additions are marked as such.
 Owner decisions of 2026-12-26: the operator family of `PSV_TOPO_C1 = 1` is
@@ -27,7 +28,8 @@ as before), attenuation, several processes, CUDA, field data.
 With record 202 = 0 every output is bitwise that of the base. With record 202 =
 1, record 207 = 0 or absent and all receivers at least 1 DH deep, every output
 file is bitwise that of the base, too; one line of the printed messages now
-names the records 202-207 instead of 202-206.
+names the records 202-207 instead of 202-206 (added after the review). A receiver
+file that cannot be read to its end is the exception, see section 2.
 
 ## 2. Record
 
@@ -37,9 +39,9 @@ names the records 202-207 instead of 202-206.
 
 With 1 the program converts once, when it reads the files:
 `y = DH + s(x) + depth`, `s` as in section 3 of the forward contract, `x` of a
-receiver after the shift REFRECX (sources have no shift). Everything behind it
-(SU headers, report file, source taper, splitting) sees y as before. The report
-file holds y and says so.
+receiver after the shift REFRECX (sources have no shift; clarified after the
+review). Everything behind it (SU headers, report file, source taper, splitting)
+sees y as before. The report file holds y and says so.
 
 The position of a source is kept in float32. With 1 it is rounded downwards into
 the ground, never towards the surface, so that a source given exactly 1 DH deep
@@ -50,6 +52,11 @@ counts, which is smaller than the vertical one.
 
 Aborts with a message: a value other than 0 or 1; 1 without `PSV_TOPO_C1 = 1`;
 1 together with a shift REFRECY other than 0; a negative depth.
+
+With record 202 = 1 the receiver file must be readable to its end, with either
+value of record 207: every line holds x and y; other text, such as a comment,
+aborts with a message (added after the second review). In the base the program
+went on with the receivers above it. Blank lines are allowed.
 
 ## 3. A receiver at the surface
 
@@ -65,8 +72,9 @@ with weights `1 - a` and `a`. Between two nodes this damps a wave of wavenumber
 k along the surface by at most `(k DH)^2 / 8` on level ground: 2.2 % at 15
 points per wavelength, 0.35 % at 2.5 times that wavelength; nothing on a node.
 On a slope the nodes are farther apart along the surface and the value grows by
-`1 + s'^2`, at 31 degrees to 3.0 % and 0.48 %. vx and vy have their nodes at
-different places, so at least one of them is interpolated.
+`1 + s'^2`, at 31 degrees to 3.0 % and 0.48 % (level ground and slope told apart
+after the review). vx and vy have their nodes at different places, so at least
+one of them is interpolated.
 
 **On the surface.** A receiver whose y differs from the surface by at most
 1e-3 DH is placed exactly on it (`eta = 0`). The tolerance absorbs the digits of
@@ -153,8 +161,15 @@ tests the conversion only, not the sampling.
 | No. | Check | Limit |
 | --- | --- | --- |
 | A3c | receivers at vertical depths 0, 0.1, 0.25, 0.49, 0.51 and 0.75 DH at three places of the valley of K3, one on the level part and two on the slopes: unrounded traces against the independent forward run in Python; case V with six receivers at these depths: dot product of sampling and injection | that of K3, 1e-9; that of A3, 1e-10 |
-| A8c | A8 with REFRECX = 7.3 m | 1e-5 |
+| A8c | A8 with REFRECX = 7.3 m: traces; SU headers without swdep, which holds the angle seen from the shifted reference point (headers added after the second review) | 1e-5; bitwise |
 | A6b | admissible input with record 207 = 1: a blank last line in the receiver file; a source exactly 1 DH deep on level ground at four places where rounding to float32 goes against it. A depth of 0.99 DH there still aborts | same traces, bitwise; runs; abort |
+
+**Added after the second review**, which looked at these corrections only, before
+the outputs of the program changed for it:
+
+| No. | Check | Limit |
+| --- | --- | --- |
+| A6c | a comment line between the receivers, and a last line with one number only, record 207 = 0 and 1 | abort with message, no traces |
 
 All of them run in Hosted CI.
 
@@ -166,11 +181,13 @@ stage. The gradient of the operator itself was checked before.
 
 ## 7. Results (2026-12-26, laptop, one core per run)
 
-All checks of section 5 are met. After the corrections that followed the review,
-A2 to A8b and the four K4 runs were repeated with the corrected program, and the
-new checks A3c, A6b and A8c were run. A1 was run before the corrections only;
-with record 207 = 0 or absent the two changed reading routines store the same
-numbers as before.
+All checks of section 5 are met. After the corrections that followed each of the
+two reviews, the checks that Hosted CI runs, A2 and the four K4 runs were
+repeated with the corrected program; the directions of A4 and case S of A3b that
+CI leaves out were repeated after the first review. The file comparison of A1 was
+made before the corrections only; with record 207 = 0 or absent the two changed
+reading routines store the same numbers as before, and the check of the receiver
+file added last is reached with record 202 = 1 only.
 
 | No. | Result |
 | --- | --- |
@@ -185,9 +202,10 @@ numbers as before.
 | A6 | 10 new rejections and the earlier ones: abort with the message, no traces |
 | A7 | bitwise; with different receivers J 2e-10 (gradient, reported only: 2.3e-8) |
 | A6b | bitwise; the four sources exactly 1 DH deep run, 0.99 DH aborts |
+| A6c | abort with the message, no traces |
 | A8 | traces at most 3.2e-7 (2.1e-9 before the source was rounded downwards); headers bitwise |
 | A8b | J 1.1e-7, gradient at most 5.5e-6 |
-| A8c | traces at most 2.6e-7 |
+| A8c | traces at most 2.6e-7; headers bitwise |
 
 **A5.** Worst value of the 14 surface receivers and both components, fixed
 calibration, in percent. "Oracle" is the difference between 1 m and 0.5 m
@@ -223,9 +241,12 @@ in depth is needed on the surface; this was not examined separately.
 | depth converted at x before the shift REFRECX | A8c only |
 | source depth rounded to the nearest float32 | A6b only |
 | blank last line converted a second time | A6b only |
+| depth for the SU headers converted at x before the shift REFRECX | A8c only |
+| receiver file not read to its end, without a message | A6c only |
 
-The last five were added with the corrections. The review had put the first
-three of them in and the checks of that time did not find them.
+The last seven were added with the corrections. The first three of them were put
+in by the first review and the sixth by the second one; the checks of that time
+did not find them.
 
 The limits of A5b are too wide to notice a shift of half a cell along x
 (0.09 m there); this is the task of A3b
