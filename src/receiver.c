@@ -52,6 +52,7 @@ int **receiver(FILE *fp, int *ntr, int ishot){
 		
      		for (itr=1;itr<=*ntr;itr++){
      			fscanf(fpr,"%f%f\n",&xrec, &yrec);
+			yrec=psv_topo_c1_file_y(xrec+REFREC[1], yrec);
 			recpos1[1][itr]=iround((xrec+REFREC[1])/DH);
      			recpos1[2][itr]=iround((yrec+REFREC[2])/DH);
      			recpos1[3][itr]=iround((0.0+REFREC[3])/DH);

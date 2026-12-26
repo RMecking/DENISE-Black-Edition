@@ -9,7 +9,8 @@
  *   gradient   J and gradient of block 0 -> objective.f64, gradient.f64, traces.f64
  *   tangent    linearized data of block 0 in the directions of the blocks 1.. ->
  *              traces.f64; the tangent run is written out here
- *   dots       dot products of one time step and of the material map
+ *   dots       dot products of one time step, of the material map and of the
+ *              sampling at the receivers of shot 1
  * traces: block, shot, receiver, sample, vx/vy.  Prints one JSON object. */
 
 #include "fd.h"
@@ -194,7 +195,7 @@ static void scale(double **f, int back) {
 static void dots(void) {
 	static const double vs[5] = {1, 1, 1e6, 1e6, 1e6}, one[5] = {1, 1, 1e-6, 1e-6, 1e-6}, unit[5] = {1, 1, 1, 1, 1};
 	struct psv_c1_problem p = problem(0, 1);
-	double *u[5], *w[5], *u0[5], *w0[5], *own[5], *sum[5], *dc[5], *G[5], *grad[3], *dm, a, b, c, d;
+	double *u[5], *w[5], *u0[5], *w0[5], *own[5], *sum[5], *dc[5], *G[5], *grad[3], *dm, a, b, c, d, e = 0.0, f = 0.0;
 	int j, i, k;
 	psv_topo_c1_setup_model(g, p.model, p.vs_level, psv_topo_c1_min_frequency(&q, 1, nsrc), NULL, 0);
 	own[0] = g->vx; own[1] = g->vy; own[2] = g->sxx; own[3] = g->syy; own[4] = g->sxy;
@@ -230,7 +231,25 @@ static void dots(void) {
 	  psv_topo_c1_model_gradient(g, order, grad); }
 	c = dot(G, dc, crows);
 	for (d = 0.0, k = 0; k < 3; k++) { size_t n; for (n = 0; n < cells; n++) d += grad[k][n] * dm[k * cells + n]; }
-	printf("{\"step\": [%.17g, %.17g], \"material\": [%.17g, %.17g]}\n", a, b, c, d);
+	/* <r, sampling of u> = <injection of r, u>; the injection adds b / W times the transpose */
+	{ struct psv_c1_shot s;
+	  double *r = zeros((size_t)2 * ntr * NT), *z[5];
+	  psv_topo_c1_shot_open(&s, g, &q, 1, nsrc, ntr, NULL);
+	  five(z);
+	  use(u0);
+	  for (k = 0; k < ntr; k++) {
+		double *at = r + (size_t)2 * k * NT, x, y;
+		at[0] = uniform(); at[1] = uniform();
+		psv_topo_c1_pick(g, &s, k, &x, &y);
+		e += at[0] * x + at[1] * y;
+	  }
+	  use(z);
+	  psv_topo_c1_inject(g, &s, r, 1);
+	  use(own);
+	  for (j = 0; j < g->nr; j++) for (i = 0; i < NX; i++) f += AT(z[0], j, i) * g->H[j] / AT(g->bx, j, i) * AT(u0[0], j, i);
+	  for (j = 0; j < g->nh; j++) for (i = 0; i < NX; i++) f += AT(z[1], j, i) * g->Hh[j] / AT(g->by, j, i) * AT(u0[1], j, i);
+	  psv_topo_c1_shot_close(&s); }
+	printf("{\"step\": [%.17g, %.17g], \"material\": [%.17g, %.17g], \"sampling\": [%.17g, %.17g]}\n", a, b, c, d, e, f);
 	psv_topo_c1_free(g);
 }
 

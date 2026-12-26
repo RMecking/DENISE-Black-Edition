@@ -9,6 +9,7 @@
 
 #define TEXT 512
 #define ENERGY_SAMPLES 400
+#define ON_SURFACE 1.0e-3       /* a receiver this close to the surface (in DH) lies on it */
 
 double *psv_topo_c1_traces = NULL;
 
@@ -33,18 +34,20 @@ static struct psv_c1_point locate(const struct psv_topo_c1 *g, double x, double 
 	return p;
 }
 
-/* x, y in the coordinates of the input files; returns eta */
-static double place(const struct psv_topo_c1 *g, const char *what, int k, double x, double y, double *depth) {
+/* x, y in the coordinates of the input files; least: smallest normal depth,
+ * 0 for receivers; returns eta */
+static double place(const struct psv_topo_c1 *g, const char *what, int k, double x, double y, double least, double *depth) {
 	char text[TEXT];
 	double xe = (g->nx - 1) * g->dh, xr = x - g->dh, yr = y - g->dh;
 	if (!isfinite(x) || !isfinite(y) || xr < g->sponge_w || xr > xe - g->sponge_w || yr > g->N * g->dh - g->sponge_w) {
 		snprintf(text, TEXT, " P6-C1: %s %d at x = %.6g m, y = %.6g m lies in the sponge or outside the model. ", what, k, x, y);
 		err(text);
 	}
+	if (least == 0.0 && fabs(yr - psv_topo_c1_surface(g, xr, NULL)) <= ON_SURFACE * g->dh) return *depth = 0.0;
 	*depth = psv_topo_c1_normal_depth(g, xr, yr);
-	if (*depth < g->dh * (1.0 - 1.0e-6)) {
-		snprintf(text, TEXT, " P6-C1: %s %d at x = %.6g m, y = %.6g m has normal depth %.6g m below the surface (surface at y = %.6g m); at least DH = %.6g m is required. ",
-		         what, k, x, y, *depth, g->dh + psv_topo_c1_surface(g, xr, NULL), g->dh);
+	if (*depth < least * (1.0 - 1.0e-6)) {
+		snprintf(text, TEXT, " P6-C1: %s %d at x = %.6g m, y = %.6g m has normal depth %.6g m below the surface (surface at y = %.6g m); at least %.6g m is required (sources: DH, receivers: 0). ",
+		         what, k, x, y, *depth, g->dh + psv_topo_c1_surface(g, xr, NULL), least);
 		err(text);
 	}
 	return psv_topo_c1_eta(g, xr, yr);
@@ -64,7 +67,11 @@ static double *read_receivers(int ishot, int ntr) {
 	fp = fopen(name, "r");
 	if (!fp || !xy) err(" P6-C1: the receiver file could not be opened. ");
 	while (fscanf(fp, "%lf%lf", &x, &y) == 2) {
-		if (k < ntr) { xy[2 * k] = x + (double)REFREC[1]; xy[2 * k + 1] = y + (double)REFREC[2]; k++; }
+		if (k < ntr) {
+			xy[2 * k] = x + (double)REFREC[1];
+			xy[2 * k + 1] = psv_topo_c1_file_y(xy[2 * k], y) + (double)REFREC[2];
+			k++;
+		}
 		found++;
 	}
 	fclose(fp);
@@ -125,11 +132,12 @@ double psv_topo_c1_min_frequency(const struct acq *acq, int ishot, int nsrc) {
 
 /* opens the report file and writes its grid block */
 FILE *psv_topo_c1_report(const struct psv_topo_c1 *g, const char *name) {
-	extern int NT, NDT;
+	extern int NT, NDT, PSV_TOPO_DEPTH;
 	char text[STRING_SIZE + TEXT];
 	FILE *out = fopen(name, "w");
 	if (!out) { snprintf(text, sizeof(text), " P6-C1: the report file could not be written: %s ", name); err(text); }
 	fprintf(out, "# P6-C1-VORWAERTS-01 report; positions in the coordinates of the input files (node i at i*DH)\n");
+	if (PSV_TOPO_DEPTH) fprintf(out, "# PSV_TOPO_DEPTH 1: y of sources and receivers is DH + s(x) + depth of the input files\n");
 	fprintf(out, "grid nx %d ny %d dh %.17g dt %.17g nt %d ndt %d\n", g->nx, g->nr, g->dh, g->dt, NT, NDT);
 	fprintf(out, "time sample n of the solver belongs to t = n*DT\n");
 	fprintf(out, "surface_range h_max %.17g relief %.17g slope_max %.17g radius_min %.17g\n", g->h_max, g->s_max, g->slope_max, g->radius_min);
@@ -158,7 +166,7 @@ void psv_topo_c1_shot_open(struct psv_c1_shot *s, const struct psv_topo_c1 *g, c
 		float spos[9];
 		int l = RUN_MULTIPLE_SHOTS ? ishot : k;
 		for (n = 1; n <= 8; n++) spos[n] = acq->srcpos[n][l];
-		eta = place(g, "source", l, (double)spos[1], (double)spos[2], &depth);
+		eta = place(g, "source", l, (double)spos[1], (double)spos[2], g->dh, &depth);
 		s->src[k - 1] = locate(g, (double)spos[1] - g->dh, eta, 0, 0.0);
 		source_rate(s->rate[k], spos, acq->signals[k]);
 		if (out) fprintf(out, "source %d %.17g %.17g %.17g %.17g\n", l, (double)spos[1], (double)spos[2], eta, depth);
@@ -166,7 +174,7 @@ void psv_topo_c1_shot_open(struct psv_c1_shot *s, const struct psv_topo_c1 *g, c
 	xy = read_receivers(ishot, ntr);
 	if (out) fprintf(out, "# receiver k x y eta normal_depth\n");
 	for (k = 0; k < ntr; k++) {
-		eta = place(g, "receiver", k + 1, xy[2 * k], xy[2 * k + 1], &depth);
+		eta = place(g, "receiver", k + 1, xy[2 * k], xy[2 * k + 1], 0.0, &depth);
 		s->rx[k] = locate(g, xy[2 * k] - g->dh, eta, 0, 0.5 * g->dh);
 		s->ry[k] = locate(g, xy[2 * k] - g->dh, eta, 1, 0.0);
 		if (out) fprintf(out, "receiver %d %.17g %.17g %.17g %.17g\n", k + 1, xy[2 * k], xy[2 * k + 1], eta, depth);

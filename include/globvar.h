@@ -41,6 +41,7 @@ char SH_TOPO_FS_FILE[STRING_SIZE2] = "";
 /* P6-C1-VORWAERTS-01 records 202-206: elastic P/SV forward run on a
  * terrain-following SBP grid, 0 = off (previous behaviour) */
 int PSV_TOPO_C1 = 0;
+int PSV_TOPO_DEPTH = 0;           /* record 207, P6-C1-OBERFLAECHE-01: y column = depth below the surface */
 char PSV_TOPO_FILE[STRING_SIZE2] = "";
 float PSV_TOPO_STRIP = 0.0f, PSV_TOPO_SPONGE_W = 0.0f, PSV_TOPO_SPONGE_RATE = 0.0f;
 /* A-1 records 150-153: M9 MODE=2 image conditioning, 0 = off */

@@ -121,7 +121,7 @@ extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
 extern int OPT_LS_PARABOLA;
 extern int SH_TOPO_FS;
 extern char SH_TOPO_FS_FILE[STRING_SIZE2];
-extern int PSV_TOPO_C1;
+extern int PSV_TOPO_C1, PSV_TOPO_DEPTH;
 extern char PSV_TOPO_FILE[STRING_SIZE2];
 extern float PSV_TOPO_STRIP, PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE;
 extern int RTM_ILLUM, RTM_IMAGE_IMPEDANCE, RTM_IMAGE_LAPLACE;
@@ -813,6 +813,11 @@ int  c=0, lineno=0, l, nread, next;
 	 case 206 :
 	   if(fscanf(fp_in,"%s =%f",s,&PSV_TOPO_SPONGE_RATE)!=2)
 	      err(" P6-C1 record 206 PSV_TOPO_SPONGE_RATE is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 /* P6-C1-OBERFLAECHE-01: optional, 0 if absent. */
+	 case 207 :
+	   if(fscanf(fp_in,"%s =%i",s,&PSV_TOPO_DEPTH)!=2)
+	      err(" P6-C1 record 207 PSV_TOPO_DEPTH is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
 	    break;
 	 default:
 	    break;
