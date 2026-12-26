@@ -38,7 +38,7 @@ void check_mode_phys(){
 		if(SH_TOPO_FS==1 && SH_TOPO_FS_FILE[0]=='\0')
 			err(" SH-TOPO-FS-01 record 201 (SH_TOPO_FS_FILE) is missing. ");
 
-		/* P6-C1-VORWAERTS-01 records 202-206 (docs/p6_c1_vorwaerts_01_contract.md);
+		/* P6-C1-VORWAERTS-01 records 202-207 (docs/p6_c1_vorwaerts_01_contract.md);
 		 * the height profile is checked before the first time step. */
 		psv_topo_c1_check_config();
 

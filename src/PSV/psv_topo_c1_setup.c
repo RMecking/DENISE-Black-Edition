@@ -24,13 +24,17 @@ void psv_topo_c1_check_config(void) {
 	extern int PSV_TOPO_C1, PHYSICS, MODE, L, FDORDER, MAXRELERROR, NPROCX, NPROCY, INVMAT1, READMOD;
 	extern int FW, BOUNDARY, FREE_SURF, FREE_SURF_EXACT, FLUID_CONTACT, SH_TOPO_FS, SNAP, SEISMO, N_STREAMER;
 	extern int TRKILL, DATA_WEIGHT, GRAD_FORM, QUELLTYPB, TIMELAPSE, GRAVITY, GRAD_METHOD, MODEL_FILTER;
-	extern int GRAD_FILTER, OPT_PRECOND, DTINV, NDT, NCOLORS, WRITE_STF, RTM_SHOT, IDX, IDY;
-	extern float PSV_TOPO_STRIP, PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE;
+	extern int GRAD_FILTER, OPT_PRECOND, DTINV, NDT, NCOLORS, WRITE_STF, RTM_SHOT, IDX, IDY, PSV_TOPO_DEPTH;
+	extern float PSV_TOPO_STRIP, PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE, REFREC[4];
 	extern char PSV_TOPO_FILE[STRING_SIZE2];
 	const char *backend = getenv("DENISE_PSV_BACKEND");
 	if (PSV_TOPO_C1 != 0 && PSV_TOPO_C1 != 1)
 		err(" P6-C1 record 202 (PSV_TOPO_C1) must be 0 or 1. ");
+	if (PSV_TOPO_DEPTH != 0 && PSV_TOPO_DEPTH != 1)
+		err(" P6-C1 record 207 (PSV_TOPO_DEPTH) must be 0 or 1. ");
 	if (PSV_TOPO_C1 == 0) {
+		if (PSV_TOPO_DEPTH != 0)
+			err(" P6-C1 record 207 (PSV_TOPO_DEPTH) must be 0 with PSV_TOPO_C1=0. ");
 		if (PSV_TOPO_STRIP != 0.0f || PSV_TOPO_SPONGE_W != 0.0f || PSV_TOPO_SPONGE_RATE != 0.0f)
 			err(" P6-C1 records 204-206 (PSV_TOPO_STRIP, PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE) must be 0 with PSV_TOPO_C1=0. ");
 		return;
@@ -56,6 +60,8 @@ void psv_topo_c1_check_config(void) {
 	if (!(PSV_TOPO_STRIP >= 0.0f)) err(" P6-C1 record 204 (PSV_TOPO_STRIP) must be >= 0. ");
 	if (!(PSV_TOPO_SPONGE_W > 0.0f) || !(PSV_TOPO_SPONGE_RATE > 0.0f))
 		err(" P6-C1 records 205-206 (PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE) must be > 0 with PSV_TOPO_C1=1. ");
+	if (PSV_TOPO_DEPTH == 1 && REFREC[2] != 0.0f)
+		err(" P6-C1 record 207 PSV_TOPO_DEPTH=1 gives depths below the surface: REFRECY=0 is required. ");
 	if (MODE != 1) return;
 	/* P6-C1-GRADIENT-01, section 5; workflow parameters: psv_topo_c1_fwi_check_stage */
 	if (TRKILL != 0 || DATA_WEIGHT != 0)
@@ -164,6 +170,51 @@ static void read_profile(struct psv_topo_c1 *g, const char *path) {
 	free(u);
 }
 
+/* highest point of the profile over the model; ps, pm: from h(x) to s(x) = h_max - h(x) */
+static void level_profile(struct psv_topo_c1 *g) {
+	double top = -INFINITY, c, xe = (g->nx - 1) * g->dh;
+	int i;
+	for (i = 0; i < g->np; i++)
+		if (g->px[i] >= -1e-9 * g->dh && g->px[i] <= xe + 0.5 * g->dh && g->ps[i] > top) top = g->ps[i];
+	for (i = 0; i < 2 * g->nx; i++) {
+		c = spline(g, 0.5 * i * g->dh, NULL);
+		if (c > top) top = c;
+	}
+	g->h_max = top;
+	for (i = 0; i < g->np; i++) { g->ps[i] = top - g->ps[i]; g->pm[i] = -g->pm[i]; }
+}
+
+/* P6-C1-OBERFLAECHE-01, record 207: y of the model from the y column of the
+ * source and receiver files, x in the coordinates of these files */
+double psv_topo_c1_file_y(double x, double y) {
+	extern int PSV_TOPO_C1, PSV_TOPO_DEPTH, NX;
+	extern float DH;
+	extern char PSV_TOPO_FILE[STRING_SIZE2];
+	static struct psv_topo_c1 profile;
+	char text[TEXT];
+	if (PSV_TOPO_C1 != 1 || PSV_TOPO_DEPTH != 1) return y;
+	if (!(y >= 0.0)) {
+		snprintf(text, TEXT, " P6-C1 record 207 PSV_TOPO_DEPTH=1: depth %.6g m of a source or receiver at x = %.6g m; the depth below the surface must be >= 0. ", y, x);
+		err(text);
+	}
+	if (!profile.px) {
+		profile.nx = NX;
+		profile.dh = (double)DH;
+		read_profile(&profile, PSV_TOPO_FILE);
+		level_profile(&profile);
+	}
+	return profile.dh + spline(&profile, x - profile.dh, NULL) + y;
+}
+
+/* the same for a source, which is kept as float32: rounded downwards into the
+ * ground, so that a depth of exactly DH is not lost. Without record 207 y is a
+ * float32 already and stays as it is. */
+float psv_topo_c1_source_y(double x, double y) {
+	double exact = psv_topo_c1_file_y(x, y);
+	float stored = (float)exact;
+	return (double)stored < exact ? nextafterf(stored, INFINITY) : stored;
+}
+
 static double wfun(const struct psv_topo_c1 *g, double eta, double *dw) {
 	double q = eta / g->eta_d;
 	if (eta >= g->eta_d) { if (dw) *dw = 0.0; return 0.0; }
@@ -199,17 +250,10 @@ double psv_topo_c1_normal_depth(const struct psv_topo_c1 *g, double x, double y)
 static void geometry(struct psv_topo_c1 *g, double lambda_s) {
 	extern float PSV_TOPO_STRIP;
 	int i, j, m, n = g->nx;
-	double top = -INFINITY, c, curv = 0.0, xe = (n - 1) * g->dh, zone;
+	double curv = 0.0, xe = (n - 1) * g->dh, zone;
 	char text[TEXT];
 	g->s_i = array(n); g->s_h = array(n); g->ds_i = array(n); g->ds_h = array(n);
-	for (i = 0; i < g->np; i++)
-		if (g->px[i] >= -1e-9 * g->dh && g->px[i] <= xe + 0.5 * g->dh && g->ps[i] > top) top = g->ps[i];
-	for (i = 0; i < 2 * n; i++) {
-		c = spline(g, 0.5 * i * g->dh, NULL);
-		if (c > top) top = c;
-	}
-	g->h_max = top;
-	for (i = 0; i < g->np; i++) { g->ps[i] = top - g->ps[i]; g->pm[i] = -g->pm[i]; }
+	level_profile(g);
 	g->s_max = g->slope_max = 0.0;
 	for (i = 0; i < n; i++) {
 		g->s_i[i] = spline(g, i * g->dh, &g->ds_i[i]);
@@ -407,7 +451,7 @@ int psv_topo_c1_setup_model(struct psv_topo_c1 *g, double *const model[3], doubl
 	g->omega = psv_topo_c1_norm_bound(g);
 	g->dt_max = fmin(0.45 * g->dh / g->vp_max, 1.8 / g->omega);
 	if (fp) {
-		fprintf(fp, "\n **Message from psv_topo_c1 (P6-C1, records 202-206):\n");
+		fprintf(fp, "\n **Message from psv_topo_c1 (P6-C1, records 202-207):\n");
 		fprintf(fp, " height profile %s, %d points, highest point %.6f m in model row 1\n", PSV_TOPO_FILE, g->np, g->h_max);
 		fprintf(fp, " relief %.6f m, largest slope %.3f degrees, smallest radius of curvature %.6g m\n",
 		        g->s_max, atan(g->slope_max) * 180.0 / PI, g->radius_min);

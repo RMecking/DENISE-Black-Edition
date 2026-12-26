@@ -21,6 +21,8 @@ gradient checks do not apply because no gradient is offered; they become
 mandatory in the program as soon as one is. The package does not close P-6.
 Since P6-C1-GRADIENT-01 the exact gradient of this operator exists for
 MODE 1; scope, additional requirements and checks: `p6_c1_gradient_01_contract.md`.
+Since P6-C1-OBERFLAECHE-01 receivers may lie on the surface, and record 207
+gives depths below it: `p6_c1_oberflaeche_01_contract.md`.
 
 ## 2. Records
 
@@ -31,6 +33,7 @@ MODE 1; scope, additional requirements and checks: `p6_c1_gradient_01_contract.m
 | 204 | `PSV_TOPO_STRIP` | strip depth `eta_d` in m; 0: max(24 m, 4 x largest depth of the surface below its highest point) | 0 |
 | 205 | `PSV_TOPO_SPONGE_W` | sponge width in m (left, right, bottom), > 0 | 0 |
 | 206 | `PSV_TOPO_SPONGE_RATE` | largest damping rate in 1/s, at the outermost nodes, > 0 | 0 |
+| 207 | `PSV_TOPO_DEPTH` | y column of the source and receiver files: 0 position y; 1 vertical depth below the surface (`p6_c1_oberflaeche_01_contract.md`) | 0 |
 
 The deck reader is positional; a deck that sets record 202 needs lines up to
 201.
@@ -60,8 +63,9 @@ explosive sources (type 1).
   four surrounding stress nodes. SU headers keep the rounded node positions;
   the exact ones are in the report file.
 
-Aborts: minimum Jacobian below 0.25; normal depth of a source or receiver
-below 1 DH; source or receiver inside the sponge; `|s'| > 1e-3` in the
+Aborts: minimum Jacobian below 0.25; normal depth of a source below 1 DH; a
+receiver above the surface (before P6-C1-OBERFLAECHE-01: normal depth below
+1 DH); source or receiver inside the sponge; `|s'| > 1e-3` in the
 sponge or less than one S wavelength (largest Vs over the lowest source
 frequency) before it; strip reaching into the bottom sponge; two receivers on
 the same node (dropped by the common receiver reader). Warning: radius of
@@ -239,7 +243,7 @@ column run through the same code, but the accuracy there has not been measured.
 | resolution | 30 points per Rayleigh wavelength at 50 Hz; since section 11 also 15 points, but only the homogeneous valley K4 with its flat control | any; see the warning below |
 | source signal | Ricker 20 Hz | signals of the source options |
 | material | homogeneous (Vp 520, Vs 300 m/s); two layers with one horizontal interface at 8 m, Vs 300/500 m/s | any elastic model with Vp > Vs > 0 |
-| normal depth | source 1 m; receivers 0.5 and 3.5 m (at least 2.7 DH) | from 1 DH |
+| normal depth | source 1 m; receivers 0.5 and 3.5 m (at least 2.7 DH); receivers on the surface: `p6_c1_oberflaeche_01_contract.md` | source from 1 DH, receivers from 0 |
 
 K8 supports one horizontal interface with this contrast, not strongly
 heterogeneous models. K3 compares the program with the equations of section 4

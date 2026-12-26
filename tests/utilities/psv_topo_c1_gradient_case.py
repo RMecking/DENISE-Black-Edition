@@ -1,5 +1,6 @@
 """Test cases, perturbations and an independent adjoint for the
-P6-C1-GRADIENT-01 tests (docs/p6_c1_gradient_01_contract.md, section 6).
+P6-C1-GRADIENT-01 tests (docs/p6_c1_gradient_01_contract.md, section 6) and
+for receivers on the surface (docs/p6_c1_oberflaeche_01_contract.md, section 4).
 
 Model arrays are [class (Vp, Vs, rho), column, row]; the harness files hold
 [class, row, column].
@@ -28,6 +29,8 @@ ROUNDING = 10.0 * np.finfo(float).eps        # section 8: times J / h
 AT_SPONGE = ((6.51, 4.0), (74.49, 4.0), (30.3, 34.49))      # receivers whose interpolation reaches the sponge
 FEET = {"V": (22, 31, 36, 40, 46, 55), "S": (22, 33, 37, 40, 44, 52), "E": (22, 31, 36, 40, 46, 55)}
 
+SURFACE_FEET = {"V": (22, 31.13, 36.25, 40, 46.4, 55), "S": (22, 33.13, 37.25, 40, 44.4, 52), "E": (22, 31.13, 36.25, 40, 46.4, 55)}
+
 
 def depth(name: str, x):
     """Depth of the surface below its highest point and its derivative."""
@@ -52,7 +55,8 @@ def draw(seed: int, low: float) -> np.ndarray:
 
 
 class Case:
-    def __init__(self, name: str):
+    def __init__(self, name: str, surface: bool = False):
+        """``surface``: all receivers on the surface."""
         self.name = name
         x, z = (np.arange(NX) + 1.0)[:, None] * DH, np.arange(NY)[None, :] * DH
         base = np.array([520.0, 300.0, 1800.0])[:, None, None] * np.ones((3, NX, NY))
@@ -61,13 +65,14 @@ class Case:
         self.model = (base * (1.0 + 0.05 * draw(20261224, -1.0))).astype("<f4").astype(float)
         self.target = (base * (1.0 + 0.03 * draw(99, -1.0)) * (1.0 + bump)).astype("<f4").astype(float)
         self.sources = [(*point(name, *s), FC) for s in SOURCES[name]]
-        self.receivers = [point(name, f, 1.0 if k % 2 == 0 else 3.0) for k, f in enumerate(FEET[name])]
+        self.receivers = ([point(name, f, 0.0) for f in SURFACE_FEET[name]] if surface else
+                          [point(name, f, 1.0 if k % 2 == 0 else 3.0) for k, f in enumerate(FEET[name])])
         px = np.arange(0.0, (NX + 2) * DH, 0.5 * DH)
         self.profile = np.c_[px, 100.0 - depth(name, px)[0]]
         # as in the program: the highest point of the profile inside the model lies in model row 1
         inside = px[(px >= DH) & (px <= (NX + 0.5) * DH)]
-        surface = depth(name, x)[0] - depth(name, inside)[0].min()
-        self.above = np.broadcast_to(z < surface - 1e-9 * DH, (NX, NY))
+        top = depth(name, x)[0] - depth(name, inside)[0].min()
+        self.above = np.broadcast_to(z < top - 1e-9 * DH, (NX, NY))
         edge = SPONGE_W - 1e-6 * DH
         x0, x1 = x - DH, NX * DH - x
         self.sponge = np.broadcast_to((x0 < edge) | (x1 < edge) | (z[0, -1] - z < edge), (NX, NY))

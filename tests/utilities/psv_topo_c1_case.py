@@ -34,8 +34,9 @@ STAGE = dict(PRO=0.0, TIME_FILT=0, FC_START=0.0, FC_END=0.0, ORDER=0, TIMEWIN=0,
 def write_deck(root: Path, *, nx: int, ny: int, dh: float, time: float, dt: float,
                vp: np.ndarray, vs: np.ndarray, rho: np.ndarray, profile, sources, receivers,
                strip: float = 0.0, sponge_w: float = 0.0, sponge_rate: float = 0.0,
-               topo: int = 1, records: bool = True, stages=(), **overrides) -> Path:
+               topo: int = 1, records: bool = True, stages=(), depth: int | None = None, **overrides) -> Path:
     """``profile``: sequence of (x, h); ``sources``: (x, y, fc[, type]);
+    ``depth``: record 207, None leaves it out;
     ``stages``: workflow rows as changes to ``STAGE``; returns the root."""
     for name in ("model", "su", "log", "topo", "jacobian"):
         (root / name).mkdir(parents=True, exist_ok=True)
@@ -69,6 +70,8 @@ def write_deck(root: Path, *, nx: int, ny: int, dh: float, time: float, dt: floa
     tail[204] = ("PSV_TOPO_STRIP", strip)
     tail[205] = ("PSV_TOPO_SPONGE_W", sponge_w)
     tail[206] = ("PSV_TOPO_SPONGE_RATE", sponge_rate)
+    if depth is not None:
+        tail[207] = ("PSV_TOPO_DEPTH", depth)
     if overrides:
         raise KeyError(sorted(overrides))
     if records:
@@ -279,6 +282,8 @@ class Reference:
 
     def eta(self, x, y):
         s, lo, hi = float(self.surface(x)[0]), 0.0, self.N * self.dh
+        if abs(y - s) <= 1e-3 * self.dh:                          # on the surface
+            return 0.0
         for _ in range(100):
             mid = 0.5 * (lo + hi)
             lo, hi = (lo, mid) if mid + s * float(self.w(np.array(mid))) > y else (mid, hi)

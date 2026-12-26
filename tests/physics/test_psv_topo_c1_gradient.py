@@ -2,6 +2,8 @@
 
 Checks P3-P12 of docs/p6_c1_gradient_01_contract.md, section 7.  The limits
 were fixed there before any program output; section 8 corrects the measure of P4.
+The last part holds the checks A3, A3c, A4, A7 and A8b of
+docs/p6_c1_oberflaeche_01_contract.md, section 5, for receivers on the surface.
 """
 
 from __future__ import annotations
@@ -60,9 +62,14 @@ def test_p3_dot_products_of_one_step_and_of_the_material_map(harness: Path, tmp_
                                                      for n in "VSE" for s in (1, 2, 3) if (n, s) != ("V", 1)])
 def test_p3_to_p7_gradient_and_linearized_data(harness: Path, tmp_path: Path, name: str, seed: int) -> None:
     """Two shots, 22 directions: every region and class alone and all together."""
-    result = gc.study(harness, tmp_path, gc.Case(name), seed, min(14, os.cpu_count() or 1))
+    _taylor(harness, tmp_path, gc.Case(name), seed, None)
+
+
+def _taylor(harness: Path, tmp_path: Path, c: gc.Case, seed: int, keys: tuple | None) -> None:
+    name = c.name
+    result = gc.study(harness, tmp_path, c, seed, min(14, os.cpu_count() or 1), keys)
     assert result["contrast"] >= 0.1
-    assert len(result["directions"]) == 22
+    assert len(result["directions"]) == (22 if keys is None else len(keys))
     for key, direction in result["directions"].items():
         assert direction["chain"] <= P3_LIMIT, (key, direction)
         for kind in ("objective", "data"):
@@ -275,3 +282,100 @@ def test_p11_whole_program_over_float32_files(denise_binary: Path, mpiexec: str,
     value = (4.0 * ratio[1] - ratio[0]) / 3.0
     print("P11", ratio, value)
     assert abs(value - 1.0) <= P11_LIMIT
+
+
+# -- receivers on the surface (docs/p6_c1_oberflaeche_01_contract.md, section 5) -----------
+
+A7_SEPARATE, A8_GRADIENT = 1.0e-8, 1.0e-4
+SURFACE_KEYS = ("all/vp", "all/vs", "all/rho", "surface/vp", "surface/vs", "surface/rho", "near/vs", "all/together")
+
+
+@pytest.fixture(scope="module")
+def surface_valley(harness: Path, tmp_path_factory) -> tuple[gc.Case, np.ndarray]:
+    c = gc.Case("V", surface=True)
+    return c, gc.observe(harness, tmp_path_factory.mktemp("surface_valley"), c)
+
+
+@pytest.mark.parametrize("name", ["V", "S", "E"])
+def test_a3_sampling_and_injection_at_the_surface(harness: Path, tmp_path: Path, name: str) -> None:
+    c = gc.Case(name, surface=True)
+    result = gc.harness_run(harness, tmp_path, "dots", c, [c.model])
+    print("A3", name, result)
+    for a, b in result.values():
+        assert abs(a / b - 1.0) <= P3_LIMIT, result
+
+
+def test_a3c_sampling_and_injection_between_the_surface_and_one_cell(harness: Path, tmp_path: Path) -> None:
+    c = gc.Case("V", surface=True)
+    c.receivers = [(x, y + f * gc.DH) for (x, y), f in zip(c.receivers, (0.0, 0.1, 0.25, 0.49, 0.51, 0.75))]
+    a, b = gc.harness_run(harness, tmp_path, "dots", c, [c.model])["sampling"]
+    print("A3c", a, b)
+    assert abs(a / b - 1.0) <= P3_LIMIT
+
+
+@pytest.mark.parametrize("name", ["V", pytest.param("S", marks=pytest.mark.extended)])
+def test_a3_against_the_independent_adjoint(harness: Path, repository_root: Path, tmp_path: Path, name: str) -> None:
+    c = gc.Case(name, surface=True)
+    observed = gc.observe(harness, tmp_path / "observed", c)
+    run = gc.harness_run(harness, tmp_path / "gradient", "gradient", c, [c.model], observed)
+    reference = _p9(repository_root, c, observed, run)
+    _, at_vx, at_vy = reference.acquisition(gc.NT, [c.sources[0]], c.receivers)
+    for nodes, weights in at_vx + at_vy:
+        assert (nodes[0][weights != 0.0] == 0).all()
+    assert (run["gradient"][:, c.above] == 0.0).all()
+
+
+@pytest.mark.parametrize("name, seed, keys", [("V", 1, SURFACE_KEYS)] + [
+    pytest.param(n, s, None, marks=pytest.mark.extended) for n in "VS" for s in (1, 2, 3)])
+def test_a4_gradient_and_linearized_data(harness: Path, tmp_path: Path, name: str, seed: int, keys: tuple | None) -> None:
+    _taylor(harness, tmp_path, gc.Case(name, surface=True), seed, keys)
+
+
+def _raw(denise_binary: Path, mpiexec: str, root: Path) -> tuple[float, np.ndarray]:
+    """J and raw gradient of one evaluation with the whole program."""
+    run = case.run(denise_binary, mpiexec, root, env={**os.environ, **RAW})
+    assert run.returncode == 0, run.stdout[-3000:]
+    (value,) = gc.program_objective(run.stdout)
+    return value, gc.read_model(root, "jacobian/j.raw")
+
+
+def _receiver_files(root: Path, receivers) -> Path:
+    """READREC = 2: one file per shot instead of the common one."""
+    (root / "receiver.dat").unlink()
+    for shot, points in enumerate(receivers, 1):
+        (root / f"receiver_shot_{shot}.dat").write_text("".join(f"{x:.12g} {y:.12g}\n" for x, y in points), encoding="ascii")
+    return root
+
+
+def test_a7_one_receiver_file_per_shot(harness: Path, denise_binary: Path, mpiexec: str, tmp_path: Path, surface_valley) -> None:
+    c, observed = surface_valley
+    common = _raw(denise_binary, mpiexec, gc.fwi_deck(tmp_path / "common", c, observed))
+    root = _receiver_files(gc.fwi_deck(tmp_path / "single", c, observed, READREC=2), [c.receivers, c.receivers])
+    single = _raw(denise_binary, mpiexec, root)
+    assert single[0] == common[0] and single[1].tobytes() == common[1].tobytes()
+    # different receivers: the second shot drops two of them
+    parts, files, data = [], [], []
+    for shot, drop in enumerate(((), (3, 4))):
+        keep = [k for k in range(len(c.receivers)) if k not in drop]
+        part = gc.Case("V", surface=True)
+        part.sources, part.receivers = [c.sources[shot]], [c.receivers[k] for k in keep]
+        data.append(observed[shot][:, keep])
+        files.append(part.receivers)
+        parts.append(gc.harness_run(harness, tmp_path / f"part{shot}", "gradient", part, [c.model], data[-1][None]))
+    value, gradient = _raw(denise_binary, mpiexec, _receiver_files(gc.fwi_deck(tmp_path / "different", c, data, READREC=2), files))
+    expected, total = sum(p["J"][0] for p in parts), sum(p["gradient"] for p in parts)
+    error = [np.linalg.norm(a - b) / np.linalg.norm(b) for a, b in zip(gradient.astype(float), total)]
+    print("A7", value / expected - 1.0, "gradient", error)
+    assert value != common[0] and abs(value / expected - 1.0) <= A7_SEPARATE
+
+
+def test_a8_depth_below_the_surface_in_an_inversion(denise_binary: Path, mpiexec: str, tmp_path: Path, surface_valley) -> None:
+    c, observed = surface_valley
+    value, gradient = _raw(denise_binary, mpiexec, gc.fwi_deck(tmp_path / "y", c, observed))
+    below = lambda x, y: float(y - gc.DH - gc.depth("V", x)[0])
+    root = gc.fwi_deck(tmp_path / "depth", c, observed, depth=1, receivers=[(x, 0.0) for x, _ in c.receivers],
+                       sources=[(x, below(x, y), fc) for x, y, fc in c.sources])
+    other, changed = _raw(denise_binary, mpiexec, root)
+    error = [np.linalg.norm(a - b) / np.linalg.norm(b) for a, b in zip(changed.astype(float), gradient.astype(float))]
+    print("A8b", other / value - 1.0, error)
+    assert abs(other / value - 1.0) <= A8_GRADIENT and max(error) <= A8_GRADIENT
