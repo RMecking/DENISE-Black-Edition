@@ -1,4 +1,4 @@
-"""Command line: ``python -m tools.denise_tomo {mask,build,invert,check,kernel} [config.json]``."""
+"""Command line: ``python -m tools.denise_tomo {mask,build,invert,check,kernel,report,export} [config.json]``."""
 
 from __future__ import annotations
 
@@ -27,10 +27,27 @@ def _mask(cfg, base):
             "soil_nodes": int(soil.sum()), "violations": errors}
 
 
+def _field_check(args, log) -> int:
+    """``report`` and ``export`` (docs/feld_pruefkette_01_contract.md): a violation is a message, not a traceback."""
+    from .exchange import export
+    from .report import report
+    try:
+        cfg, base = load_config(args.config)
+        result = report(cfg, base, progress=log) if args.command == "report" else export(cfg, base)
+    except KeyError as error:
+        log(f"FEHLER: Angabe {error} fehlt in der Aufrufdatei")
+        return 2
+    except (ValueError, OSError) as error:
+        log(f"FEHLER: {error}")
+        return 2
+    print(json.dumps(result, indent=1, ensure_ascii=True))
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.denise_tomo",
                                      description="Start model from first arrivals (S6-STARTMODELL-01).")
-    parser.add_argument("command", choices=("mask", "build", "invert", "check", "kernel"))
+    parser.add_argument("command", choices=("mask", "build", "invert", "check", "kernel", "report", "export"))
     parser.add_argument("config", nargs="?")
     args = parser.parse_args(argv)
     if args.command == "kernel":
@@ -38,8 +55,10 @@ def main(argv=None) -> int:
         return 0
     if not args.config:
         parser.error("a config file is required")
-    cfg, base = load_config(args.config)
     log = lambda msg: print(msg, file=sys.stderr, flush=True)  # noqa: E731
+    if args.command in ("report", "export"):
+        return _field_check(args, log)
+    cfg, base = load_config(args.config)
     if args.command == "mask":
         result = _mask(cfg, base)
     elif args.command == "build":
