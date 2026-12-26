@@ -187,9 +187,14 @@ F6 and F7 concern line 301 and belong to stage 3.
 
 The review of the first candidate ended with "pass with limits". No limit of
 section 7 was changed. Changed after it, and after outputs were known: doubled
-columns and an `FFID` with two sources stop the import (sections 2 and 3); what
-counts as an independent control group (section 4); distance of source and
-receiver of one number, pairing of successive groups, decay and noise of the
-check run, original file in every table (section 5). The jump rule itself is
-the same: a side with one group or none gives the same result as before. The
-runs of stage 3 were made with the state before these changes.
+columns, doubled fields of the description and an `FFID` with two sources stop
+the import (sections 2 and 3); what counts as an independent control group
+(section 4); distance of source and receiver of one number, pairing of
+successive groups, decay and noise of the check run, original file in every
+table (section 5). The jump rule itself is the same: a side with one group or
+none gives the same result as before.
+
+The runs of stage 3 on line 301, the blind test included, were made with the
+state before these changes. Two of them (the unchanged folder and the altered
+one) were repeated with commit `b59c5f8a`: F6, the F7 comparison with the
+unchanged picks and the reported group came out the same.
