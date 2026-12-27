@@ -2,7 +2,8 @@
 
 Status: candidate, checks of section 5 done, reviewed twice independently; the
 small corrections made after the reviews are marked. Base
-`d76024a8f356beced0cb16d60886a5e257213d8e`.
+`d76024a8f356beced0cb16d60886a5e257213d8e`. Section 8, the ladder case of stage 3, was
+added after the merge of this stage; the reviews do not cover it.
 Sections 1-6 were written before the first line of program code and before any
 program output; later additions are marked as such.
 Owner decisions of 2026-12-26 and 2026-12-27: the operator family of
@@ -315,11 +316,76 @@ B5/B6 and, on straight slopes, by the closed solution above.
 - layered ground, a hill, fewer than 15 points per wavelength;
 - receivers closer to the force than 10 m (B1) and 15 m (B2);
 - an inversion with forces: B8 runs three iterations and shows that J decreases,
-  the ladder case is a later stage. Close to a force the gradient can be large;
-  the existing tapers were not tried for this;
+  the ladder case is a later stage (computed since then, see section 8). Close to a
+  force the gradient can be large; the existing tapers were not tried for this;
 - a signal from a file or a time shift in an inversion with several shots: runs of the
   second review agreed within 1e-7 with the built-in signal and with the Python
   reference, but no test of the repository would notice a mistake there;
 - a vibrator with base plate, sweep and correlation, source estimation, field data.
 
 Hosted CI runs 20 tests more than before, together about 1.9 minutes on one core.
+
+## 8. Ladder case: inclusion under a valley, measured at the surface
+
+Added on 2026-12-27, after the run (stage 3). Case, settings, measures and limits
+were written down before the first program output and not changed afterwards. By
+decision of the Owner, receivers closer than 6 m to the source are left out, and
+there is no second arm without terrain: section 10 of the gradient contract shows
+that such an arm fails. Program: commit
+`f6abf2b80556d092108cb8ee5db5df9a243e06b4`.
+
+**Case.** Terrain, start model, true model, settings of the inversion and measures
+L1 to L3 are those of section 10 of the gradient contract. Different are:
+
+| | |
+| --- | --- |
+| grid | 391 x 171 nodes, DH 0.4 m, DT 2.0e-4 s, 2000 steps; strip and sponge as there |
+| shots | 9 vertical forces (type 3) of 1000 N/m **on the surface**, x from -40 to 40 m every 10 m, Ricker 20 Hz |
+| receivers | on the surface, x from -40 to 40 m every 2 m, vx and vy; per shot only those with a horizontal distance of at least 6 m, which leaves 36 to 38; one receiver file per shot (READREC 2) |
+| positions | record 207 = 1, depth 0 |
+| observed data | same program, true model, half DH and half DT, no factor |
+
+For comparison the same case at the same DH with the sources and receivers of the
+gradient contract in the ground (explosions 2 m, receivers 1 m deep), computed on
+2026-12-26 with the present boundary table. The remark in section 10 there, that
+the case was not repeated with this table, describes the state before that run.
+
+**Checks before the inversion.** J of the true model is 0.074 % of J of the start
+model (limit 5 %; in the ground 0.88 %). J and the gradients of both models are
+bitwise equal on the two computers used.
+
+**Result.**
+
+| | Limit | On the surface | In the ground |
+| --- | --- | ---: | ---: |
+| L1 | 0.10 | 0.00073 | 0.032 |
+| L2 | 0.70 | 0.105 | 0.420 |
+| L3 | 2 m | 0.08 m | 0.60 m |
+| L2 for Vp | none | 0.301 | 0.812 |
+| L3 for Vp | none | 0.50 m | 1.52 m |
+| mean increase of Vs, abs(x) <= 2 m, 11 to 15 m (true 51.3 m/s) | none | 49.3 m/s | 35.5 m/s |
+| the same, 16 to 19 m (true 19.7 m/s) | none | 15.4 m/s | 0.8 m/s |
+| end | | 40 of 40 iterations | 40 of 40 iterations |
+
+All three limits are met. L3 rests on 232 of 1230 cells; 0.08 m is less than a cell
+and not a resolution. At the end J is 0.99 of the J of the true model, which is the
+difference between the two grids: more iterations would only fit this difference.
+The density is unchanged, no trial step was rejected because of Vp/Vs, and the
+result is symmetric to 0.03 m/s.
+
+**What the case does not show.**
+
+- Why it is better than the case in the ground: kind of source, its position and
+  the receivers left out changed together. It does not follow that a measurement
+  at the surface is better in general.
+- The start model is the true one except for the inclusion. The data are synthetic,
+  without noise and attenuation, from the same program with the correct source
+  signal, in uniform ground. Nothing follows for field data or a poorer start
+  model.
+- Receivers closer than 6 m to a force.
+- The lowest part of the inclusion stays too weak: +1 instead of +7 m/s at 19 m.
+  Below it Vs is up to 6.5 m/s too low, at about 23 m.
+- Below the middle of the valley the error of Vs changes between neighbouring
+  cells by up to 8.5 m/s; no smoothing was used.
+- The grid has 13.8 points per Rayleigh wavelength at 50 Hz, section 7 tested 15
+  and 30.

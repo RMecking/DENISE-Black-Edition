@@ -261,6 +261,7 @@ Ricker 20 Hz, buried explosions. Not shown:
 - receivers between 0 and 1 DH against SPECFEM2D (A3c compares them with the
   independent forward run in Python);
 - an inversion with surface receivers: J and gradient are checked, the ladder
-  case is a later stage. Close to a surface receiver the gradient can be large;
+  case is a later stage (computed since then, see section 8 of
+  `p6_c1_oberflaeche_02_contract.md`). Close to a surface receiver the gradient can be large;
   the existing tapers were not tried for this;
 - surface force sources, field data.
