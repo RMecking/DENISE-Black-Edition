@@ -1,7 +1,7 @@
 # P6-C1-OBERFLAECHE-01, stage 2b: force source at the terrain surface
 
-Status: candidate, checks of section 5 done, reviewed independently; the small
-corrections made after the review are marked. Base
+Status: candidate, checks of section 5 done, reviewed twice independently; the
+small corrections made after the reviews are marked. Base
 `d76024a8f356beced0cb16d60886a5e257213d8e`.
 Sections 1-6 were written before the first line of program code and before any
 program output; later additions are marked as such.
@@ -230,7 +230,7 @@ of the first runs, so the table below holds unchanged.
 | B5b | traces, types 2, 3 and 4: at most 1.8e-10; J 2e-16, gradient at most 2.2e-15 |
 | B7 | exactly 0 |
 | B8 | J 4.3e-10, gradient at most 2.5e-8; J falls from 8.14e-13 over 4.53e-13 and 3.14e-13 to 2.30e-13 |
-| B9 | abort with the message, no traces; also for type 2.7 (after the review) |
+| B9 | abort with the message, no traces; also for type 2.7 (after the review). This holds for the first shot: a forward run with several shots stops at the shot with the wrong source, and the finished traces of the shots before it stay, as in the base. The inversion checks the source types of all shots before it starts (after the second review) |
 | B10 | 122 tests of the two C1 files that existed before: 1725 output files bitwise equal. The only other one is the input of the rejection test for the source type, which now uses type 5 because type 2 has become admissible. Not compared: compiled test programs and the source list of the gradient test program, which has six columns now. Of 345 object files only the two of the C1 module differ |
 | B11 | at most 3.4e-8; each source contributes at least 14 % (added after the review, like B12 and B13) |
 | B12 | at most 6.1e-8 |
@@ -317,6 +317,9 @@ B5/B6 and, on straight slopes, by the closed solution above.
 - an inversion with forces: B8 runs three iterations and shows that J decreases,
   the ladder case is a later stage. Close to a force the gradient can be large;
   the existing tapers were not tried for this;
+- a signal from a file or a time shift in an inversion with several shots: runs of the
+  second review agreed within 1e-7 with the built-in signal and with the Python
+  reference, but no test of the repository would notice a mistake there;
 - a vibrator with base plate, sweep and correlation, source estimation, field data.
 
 Hosted CI runs 20 tests more than before, together about 1.9 minutes on one core.
