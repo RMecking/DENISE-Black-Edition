@@ -2,9 +2,10 @@
 
 Status: stages 2 (implementation and local tests) and 3 (ladder case) done.
 Sections 1-8 and the reference of the small case (section 7) were written
-before the production code. Added later: the norm check in G9, the sentences
-on a negative `ITERMAX` and on the misfit log, the graphics card result
-(section 8) and the result of the ladder case (section 9). Base
+before the production code. Added later: the example of the output line in
+section 6 (adapted to the code), the norm check in G9, the sentences on a
+negative `ITERMAX` and on the misfit log, the graphics card result (section 8)
+and the result of the ladder case (section 9). Base
 `972b40bf3afc88be4bf9e74b6edd7dbfb93aa31a`.
 Owner decisions S1-S6 and E1-E5, both 2026-12-27.
 Implementation `src/SH/visco_sh_exact_bounds.c` and
@@ -259,11 +260,37 @@ Result: passed, with a benefit in the data misfit only. The model is not
 better than with the old mode. The new mode has the lower J in every iteration
 from 31 on and reaches the final J of the old mode in iteration 55.
 
-Known limit: without smoothing, single cells next to cells at the bound can
-stay below it. After 60 iterations 14 cells between cells at the bound (at
-most 3 cells above and below) are lower than 445 m/s, the lowest 435 m/s; with
-the old mode it is 1 cell with 444 m/s. The effect of smoothing on this was not
-tested.
+The runs of this section and the graphics card comparison of section 8 used
+the source tree `c01e959c`. Later changes of the program concern only a
+negative `ITERMAX` and the wording of two messages; the new mode is bitwise
+the same before and after them.
+
+**Known limit: isolated slow cells.** Without smoothing, single cells that
+have reached the upper bound can leave it again and move down over many
+iterations, while the cells directly above and below stay fast. Counted below
+8 m depth, cells below 445 m/s that are at least 3 m/s slower than both
+vertical neighbours:
+
+| iteration | 32 | 33 | 40 | 50 | 60 | lowest Vs at 60 |
+| --- | --- | --- | --- | --- | --- | --- |
+| new mode | 0 | 9 | 25 | 59 | 68 | 430.4 m/s |
+| old mode | 0 | 0 | 0 | 0 | 2 | 442.0 m/s |
+
+All 68 cells had been at the bound before (449.9 m/s or more). They do not
+change the error in the cells with true Vs 450 m/s: it stays 0.649 if they
+are filled with the slower vertical neighbour.
+
+Cause, taken from the stored fields without a new run: an independent L-BFGS
+computation reproduces every step of iterations 2 to 60 to 5e-8 of its
+maximum, so this is a property of the method, not of the implementation. The
+gradient releases the cells (it points inward in all 68), but it is smooth
+from cell to cell. The jump between neighbouring cells comes from the model
+changes stored in the L-BFGS memory: they differ from cell to cell, because
+the cells reach the bound in different iterations. Without the memory the step
+in these cells would be 1 to 16 % of the executed one.
+
+Not tested: smoothing (it acts on the initial metric, not on the stored
+pairs), and other ways to treat the memory at the bound.
 
 The case does not cover noisy data, a bound that differs from the true
 maximum, or field data.
