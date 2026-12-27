@@ -276,21 +276,28 @@ vertical neighbours:
 | new mode | 0 | 9 | 25 | 59 | 68 | 430.4 m/s |
 | old mode | 0 | 0 | 0 | 0 | 2 | 442.0 m/s |
 
-All 68 cells had been at the bound before (449.9 m/s or more). They do not
+The number grows from iteration 33 to 56 and then stays at 68 or 69; whether
+it grows again after iteration 60 is not known. All 68 cells had been at the
+bound before (449.9 m/s or more). They do not
 change the error in the cells with true Vs 450 m/s: it stays 0.649 if they
 are filled with the slower vertical neighbour.
 
 Cause, taken from the stored fields without a new run: an independent L-BFGS
 computation reproduces every step of iterations 2 to 60 to 5e-8 of its
-maximum, so this is a property of the method, not of the implementation. The
-gradient releases the cells (it points inward in all 68), but it is smooth
-from cell to cell. The jump between neighbouring cells comes from the model
-changes stored in the L-BFGS memory: they differ from cell to cell, because
-the cells reach the bound in different iterations. Without the memory the step
-in these cells would be 1 to 16 % of the executed one.
+maximum, so this is a property of the method of section 4, not of the
+implementation. The gradient releases the cells (it points inward in all 68),
+and 78 % of their later way down runs along their own gradient. But the
+gradient is smooth from cell to cell. The jump between neighbouring cells
+comes from the model changes stored in the L-BFGS memory. They differ from
+cell to cell, probably because the cells reach the bound in different
+iterations. In iterations 31 to 60 the part of the step that is left without
+the memory (gamma times metric times gradient, with gamma and kappa of the
+executed step) is 1 to 16 % of the executed step, summed over these cells.
 
 Not tested: smoothing (it acts on the initial metric, not on the stored
-pairs), and other ways to treat the memory at the bound.
+pairs), and other ways to treat the memory at the bound. After long stages
+with L-BFGS and without smoothing, look at the model near the bound before
+interpreting single cells there.
 
 The case does not cover noisy data, a bound that differs from the true
 maximum, or field data.
