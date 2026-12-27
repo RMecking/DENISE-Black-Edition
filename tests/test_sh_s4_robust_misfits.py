@@ -40,7 +40,8 @@ import pytest
 
 from tests.test_sh_k8_shot_parallel import (
     ALL_RECORDS as K8_RECORDS, _lines as k8_lines, _make_case as k8_make_case,
-    _mpirun as k8_mpirun, _outputs as k8_outputs, _parameter as k8_parameter)
+    _mpirun as k8_mpirun, _outputs as k8_outputs, _parameter as k8_parameter,
+    without_bound_count)
 from tests.test_sh_s2_data_operators import (
     CELLS, DT, HARNESS_SOURCES as S2_HARNESS_SOURCES, MODES, NS, PICKS, RECEIVER_GRID,
     WORKFLOW_HEADER, _direction, _f32, _filter, _misfit_rows, _parameter as s2_parameter,
@@ -727,7 +728,8 @@ def test_d7_lnorm2_bitwise_equal_to_the_base(s4_case: dict, s4_k8_case: dict) ->
         files = {p.name.replace(f"d7_{name}", "TAG", 1): p.read_bytes()
                  for p in (root / "model").glob(f"d7_{name}_*")}
         files["misfit"] = (root / "log/misfit").read_bytes()
-        outputs[name] = (files, [ln for ln in run.stdout.splitlines() if ln.startswith("Exact SH")])
+        outputs[name] = (files, [ln for ln in without_bound_count(run).stdout.splitlines()
+                                 if ln.startswith("Exact SH")])
     assert sorted(outputs["new"][0]) == sorted(outputs["base"][0])
     assert [k for k in outputs["base"][0] if outputs["base"][0][k] != outputs["new"][0][k]] == []
     assert outputs["new"][1] == outputs["base"][1]
@@ -738,6 +740,7 @@ def test_d7_lnorm2_bitwise_equal_to_the_base(s4_case: dict, s4_k8_case: dict) ->
             for name, binary in (("new", s4_k8_case["binary"]), ("base", base))}
     for run in runs.values():
         _ok(run)
+    runs = {name: without_bound_count(run) for name, run in runs.items()}
     count = _assert_equal(s4_k8_case, "d7_base", runs["base"], "d7_new", runs["new"])
     print(f"S4-D7 LNORM 2: S-2 fixture {len(outputs['new'][0])} files, K-8 fixture G=2 "
           f"{count} files bytewise equal to the base binary")

@@ -264,6 +264,7 @@ def test_base(s4_k8_case, norm, groups):
         tag = f"{label}_{norm}_{groups}"
         run = s4._k8_fwi(case, tag, rows, groups=groups, binary=binary)
         s4._ok(run)
+        run = s4.without_bound_count(run)
         files = s4.k8_outputs(case, tag)
         assert any(k.endswith(".stf") for k in files)
         (case["root"] / f"{tag}.stdout").write_text(run.stdout)

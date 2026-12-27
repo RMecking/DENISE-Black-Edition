@@ -76,6 +76,9 @@ int visco_sh_exact_trial_objective(
 
     status = visco_sh_exact_build_trial_parameter_state(
             &request->trial_state);
+    if ((status == 0) && (request->project_trial != NULL))
+        status = request->project_trial(request->project_context,
+                                        &request->trial_state);
     local_failure = status != 0;
     if (MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_MAX,
                       denise_sh_group_comm()) != MPI_SUCCESS) return -2;

@@ -196,6 +196,29 @@ def _lines(stdout: str) -> tuple[list[str], list[str]]:
     return ordered, sorted(shots)
 
 
+BOUND_COUNT = re.compile(r"Exact SH bounds: stage \d+ iteration \d+ OPT_BOUNDS 0 "
+                         r"reset_lower \d+ reset_upper \d+")
+
+
+def without_bound_count(run):
+    """The run for a comparison with a base binary older than SH-SCHRANKEN-01: without the
+    lines that count the reset cells of the old bound rule.  Only this complete line is
+    dropped; every other line, also of the projected bounds, stays."""
+    kept = [ln for ln in run.stdout.splitlines(keepends=True)
+            if not BOUND_COUNT.fullmatch(ln.strip())]
+    return subprocess.CompletedProcess(run.args, run.returncode, "".join(kept), run.stderr)
+
+
+def test_without_bound_count_drops_only_this_line() -> None:
+    count = "Exact SH bounds: stage 1 iteration 2 OPT_BOUNDS 0 reset_lower 0 reset_upper 7"
+    others = ["Exact SH bounds: OPT_BOUNDS 1 VSLOWERLIM 1.0e+02 VSUPPERLIM 4.5e+02", count + " x",
+              "Exact SH bounds: stage 1 iteration 2 alpha 1.0e-02 clamped 4 blocked 7",
+              count.replace("BOUNDS 0", "BOUNDS 1"), "Exact SH L-BFGS: stage 1 iteration 2"]
+    text = "\n".join([others[0], count, " " + count, *others[1:]]) + "\n"
+    run = without_bound_count(subprocess.CompletedProcess([], 0, text))
+    assert run.stdout.splitlines() == others
+
+
 def _assert_equal_runs(case: dict, ref_tag: str, ref_run, tag: str, run) -> int:
     ref, got = _outputs(case, ref_tag), _outputs(case, tag)
     assert sorted(got) == sorted(ref), sorted(set(got) ^ set(ref))
@@ -386,7 +409,7 @@ def test_k6_one_group_against_the_base(k8_case: dict, nprocx: int) -> None:
         run = _fwi(k8_case, tag, groups=1, nprocx=nprocx, precond=0, records=base_records,
                    binary=binary)
         _ok(run)
-        off[name] = (tag, run)
+        off[name] = (tag, without_bound_count(run))
     _assert_equal_runs(k8_case, off["base"][0], off["base"][1], off["cand"][0], off["cand"][1])
     on = {}
     for name, binary in (("base", Path(BASE_BINARY)), ("cand", None)):

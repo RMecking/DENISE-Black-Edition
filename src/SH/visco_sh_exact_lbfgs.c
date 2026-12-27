@@ -193,7 +193,7 @@ void visco_sh_exact_lbfgs_get_sigma(const struct visco_sh_exact_lbfgs *lbfgs,
 /* ---------------------------------------------------------------------- */
 
 struct lbfgs_view {
-    float **base[3], **grad[3], **step[3], **mask, **precond;
+    float **base[3], **grad[3], **step[3], **mask, **precond, **blocked;
     double weight[3];
     int active[3];
 };
@@ -205,7 +205,7 @@ static int step_local_priority(const struct visco_sh_exact_lbfgs *l,
     float weights[3];
     int i, j, c, any_active;
 
-    *masked_cells = 0.0;
+    masked_cells[0] = masked_cells[1] = 0.0;
     if ((l == NULL) || !l->initialised || !l->stage_ready) return 31;
     if ((r == NULL) || (report == NULL)) return 31;
     if ((r->nx != l->nx) || (r->ny != l->ny)) return 31;
@@ -215,6 +215,7 @@ static int step_local_priority(const struct visco_sh_exact_lbfgs *l,
     v->step[0] = r->step_primary; v->step[1] = r->step_rho; v->step[2] = r->step_q;
     v->mask = r->update_mask;
     v->precond = r->precond;
+    v->blocked = r->blocked;
     for (c = 0; c < 3; ++c) {
         if (!lbfgs_rows_valid(v->base[c], l->ny) ||
                 !lbfgs_rows_valid(v->grad[c], l->ny) ||
@@ -222,6 +223,7 @@ static int step_local_priority(const struct visco_sh_exact_lbfgs *l,
     }
     if (!lbfgs_rows_valid(v->mask, l->ny)) return 33;
     if ((v->precond != NULL) && !lbfgs_rows_valid(v->precond, l->ny)) return 33;
+    if ((v->blocked != NULL) && !lbfgs_rows_valid(v->blocked, l->ny)) return 33;
 
     weights[0] = r->weight_primary; weights[1] = r->weight_rho;
     weights[2] = r->weight_q;
@@ -235,8 +237,12 @@ static int step_local_priority(const struct visco_sh_exact_lbfgs *l,
     for (j = 1; j <= l->ny; ++j) {
         for (i = 1; i <= l->nx; ++i) {
             if (!lbfgs_mask_value_is_valid(v->mask[j][i])) return 34;
+            if ((v->blocked != NULL) &&
+                    !lbfgs_mask_value_is_valid(v->blocked[j][i])) return 34;
             if (v->mask[j][i] != 1.0f) continue;
-            *masked_cells += 1.0;
+            masked_cells[0] += 1.0;
+            if (v->active[0] && (v->blocked != NULL) &&
+                    (v->blocked[j][i] == 1.0f)) masked_cells[1] += 1.0;
             for (c = 0; c < 3; ++c) {
                 if (!isfinite(v->base[c][j][i]) || !(v->base[c][j][i] > 0.0f))
                     return 34;
@@ -268,6 +274,11 @@ static float pair_y(const struct visco_sh_exact_lbfgs *l, const struct lbfgs_vie
 
 static int entry_in_e(const struct lbfgs_view *v, int c, int j, int i) {
     return v->active[c] && (v->mask[j][i] == 1.0f);
+}
+
+/* SH-SCHRANKEN-01: entry of E that is taken out of this direction. */
+static int entry_blocked(const struct lbfgs_view *v, int c, int j, int i) {
+    return (c == 0) && (v->blocked != NULL) && (v->blocked[j][i] == 1.0f);
 }
 
 static double diag_d(const struct lbfgs_view *v, int c, int j, int i) {
@@ -334,16 +345,16 @@ int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
         struct visco_sh_exact_lbfgs_report *report) {
     struct visco_sh_exact_lbfgs_report out;
     struct lbfgs_view v;
-    double masked_cells, sums[4], n_active, gamma, kappa, yDy, beta;
+    double masked_cells[2], sums[4], n_active, gamma, kappa, yDy, beta;
     int local_priority, global_priority, reset = 0, i, j, c, k, slot, n;
     size_t idx;
 
     memset(&v, 0, sizeof(v));
-    local_priority = step_local_priority(lbfgs, request, report, &v, &masked_cells);
+    local_priority = step_local_priority(lbfgs, request, report, &v, masked_cells);
     if (MPI_Allreduce(&local_priority, &global_priority, 1, MPI_INT, MPI_MIN,
                       denise_sh_group_comm()) != MPI_SUCCESS) return -39;
     if (global_priority != LBFGS_OK_PRIORITY) return -global_priority;
-    if (lbfgs_sum(&masked_cells, 1) != 0) return -39;
+    if (lbfgs_sum(masked_cells, 2) != 0) return -39;
     n_active = (double)(v.active[0] + v.active[1] + v.active[2]);
 
     memset(&out, 0, sizeof(out));
@@ -423,7 +434,7 @@ int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
         for (j = 1; j <= lbfgs->ny; ++j)
             for (i = 1; i <= lbfgs->nx; ++i) {
                 idx = lbfgs_index(lbfgs, j, i);
-                q[idx] = entry_in_e(&v, c, j, i)
+                q[idx] = (entry_in_e(&v, c, j, i) && !entry_blocked(&v, c, j, i))
                          ? lbfgs->sigma[c] * (double)v.grad[c][j][i] : 0.0;
             }
     }
@@ -508,6 +519,13 @@ int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
         beta = lbfgs->rho[slot] * yr;
         axpy_pair(lbfgs, &v, slot, 0, 1, lbfgs->alpha[k] - beta);
     }
+    if (v.blocked != NULL) {
+        /* SH-SCHRANKEN-01: r = 0 on the blocked entries. */
+        double *r = lbfgs_work_field(lbfgs, 1, 0);
+        for (j = 1; j <= lbfgs->ny; ++j)
+            for (i = 1; i <= lbfgs->nx; ++i)
+                if (entry_blocked(&v, 0, j, i)) r[lbfgs_index(lbfgs, j, i)] = 0.0;
+    }
 
     /* Descent test and normalisation sums: gd, gDg, dDd, d.d */
     sums[0] = sums[1] = sums[2] = sums[3] = 0.0;
@@ -516,7 +534,7 @@ int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
         for (j = 1; j <= lbfgs->ny; ++j)
             for (i = 1; i <= lbfgs->nx; ++i) {
                 double g, d, dd;
-                if (!entry_in_e(&v, c, j, i)) continue;
+                if (!entry_in_e(&v, c, j, i) || entry_blocked(&v, c, j, i)) continue;
                 idx = lbfgs_index(lbfgs, j, i);
                 g = lbfgs->sigma[c] * (double)v.grad[c][j][i];
                 d = r[idx];
@@ -536,7 +554,7 @@ int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
             for (j = 1; j <= lbfgs->ny; ++j)
                 for (i = 1; i <= lbfgs->nx; ++i) {
                     double g;
-                    if (!entry_in_e(&v, c, j, i)) continue;
+                    if (!entry_in_e(&v, c, j, i) || entry_blocked(&v, c, j, i)) continue;
                     g = lbfgs->sigma[c] * (double)v.grad[c][j][i];
                     gg += g * g;
                 }
@@ -561,7 +579,7 @@ int visco_sh_exact_lbfgs_step(struct visco_sh_exact_lbfgs *lbfgs,
     }
 
     /* Step 5: global normalisation and output. */
-    kappa = 1.0 / sqrt(sums[3] / (n_active * masked_cells));
+    kappa = 1.0 / sqrt(sums[3] / (n_active * masked_cells[0] - masked_cells[1]));
     out.kappa = kappa;
     out.action = 3;
     for (c = 0; c < 3; ++c) {
