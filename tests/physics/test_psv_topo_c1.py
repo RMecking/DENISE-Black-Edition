@@ -4,7 +4,7 @@ Checks K2, K3, K6 and K7 of docs/p6_c1_vorwaerts_01_contract.md, section 7,
 the SBP table, a small frozen SPECFEM2D reference (section 10) and the
 checks N3 and N5 of the boundary table (section 11); checks A3c, A5b, A6 and A8
 of docs/p6_c1_oberflaeche_01_contract.md, section 5, for receivers on the surface;
-checks B2, B4, B5b and B9 of docs/p6_c1_oberflaeche_02_contract.md, section 5, for
+checks B2, B4, B5b, B9 and B11-B13 of docs/p6_c1_oberflaeche_02_contract.md, section 5, for
 forces there.  The limits were fixed there before any program output.
 """
 
@@ -32,6 +32,7 @@ TABLE = 1.0e-13
 K4_LAG, K4_AMPLITUDE, K4_L2 = 0.02, 0.05, 0.10
 A8_LIMIT = 1.0e-5
 B4_WORK, B4_ORDER, B2_P_WAVE = 1.0e-10, (1.9, 2.1), 0.10
+B11_LIMIT, B11_SHARE = 1.0e-6, 0.10
 SHALLOW = (0.0, 0.1, 0.25, 0.49, 0.51, 0.75)          # in DH
 VP, VS, RHO, FC = 520.0, 300.0, 1800.0, 20.0
 
@@ -343,6 +344,7 @@ REJECTIONS = {
     "depth_without_topo": (dict(topo=0, sponge_w=0.0, sponge_rate=0.0, depth=1), "must be 0 with PSV_TOPO_C1=0"),
     "depth_refrecy": (dict(REFREC="0.0,0.5", depth=1), "REFRECY=0 is required"),
     "source_type": (dict(sources=[(55.0, 5.0, FC, 5)]), "supports the source types 1"),
+    "source_type_fraction": (dict(sources=[(80.0, 0.0, FC, 2.7)], depth=1), "supports the source types 1"),
     "force_buried": (dict(sources=[(55.0, 5.0, FC, 2)]), "a force must lie on the surface"),
     "force_just_below": (dict(sources=[(80.0, 6.501, FC, 3)]), "is a force 0.00099"),    # 1 mm, read in single precision
     "force_above": (dict(sources=[(80.0, 6.0, FC, 4, 10.0)]), "has normal depth -0.5 m"),
@@ -478,7 +480,7 @@ def _shot(harness: Path, mpiexec: str, root: Path, deck: dict) -> np.ndarray:
     case.write_deck(root, **deck)
     # all digits, as in the reference
     (root / "receiver.dat").write_text("".join(f"{x:.17g} {y:.17g}\n" for x, y in deck["receivers"]), encoding="ascii")
-    x, y, fc, kind, angle, _ = case.full_source(deck["sources"][0])
+    x, y, fc, kind, angle, *_ = case.full_source(deck["sources"][0])
     _harness(harness, mpiexec, root, "shot", deck["nx"], deck["ny"], deck["dh"], deck["dt"], nt, deck["strip"],
              deck["sponge_w"], deck["sponge_rate"], x, y, fc, len(deck["receivers"]), kind, angle)
     return np.fromfile(root / "traces.f64").reshape(-1, nt, 2)
@@ -537,6 +539,50 @@ def test_b4a_long_run_after_a_force(denise_binary: Path, mpiexec: str, tmp_path:
     growth = (energy[1:] / energy[:-1] - 1.0).max()
     print("B4a growth", growth, "decay", energy[-1] / energy[0])
     assert energy.min() > 0 and growth <= K6_GROWTH
+
+
+def _program(denise_binary: Path, mpiexec: str, root: Path, sources, signal=None, **changes) -> np.ndarray:
+    """Traces [component, receiver, sample] of the whole program, all sources in one run."""
+    deck = force_deck(2, sources=sources, RUN_MULTIPLE_SHOTS=0, **changes)
+    case.write_deck(root, **deck)
+    if signal is not None:
+        (root / "wavelet").mkdir()
+        (root / "wavelet/source_shot_1.dat").write_text("".join(f"{v:.9e}\n" for v in signal), encoding="ascii")
+    run = case.run(denise_binary, mpiexec, root)
+    assert run.returncode == 0, run.stdout[-3000:]
+    nt = int(round(deck["time"] / deck["dt"]))
+    return np.stack([case.read_su(root / f"su/{name}.su.shot1", nt).astype(float) for name in ("vx", "vy")])
+
+
+def test_b11_sources_at_once_equal_the_sum_of_single_runs(denise_binary: Path, mpiexec: str, tmp_path: Path) -> None:
+    """Every source has its own position, type, signal, amplitude and time shift."""
+    sources = [(55.3, 4.1, 50.0, 1, 0.0, 2.0e-3, 0.003), (70.3, surface_y(70.3), 60.0, 3, 0.0, 1.7),
+               (86.41, surface_y(86.41), 45.0, 4, 60.0, 1.5, 0.0052)]
+    single = [_program(denise_binary, mpiexec, tmp_path / f"single{k}", [s]) for k, s in enumerate(sources)]
+    together = _program(denise_binary, mpiexec, tmp_path / "together", sources)
+    for k in range(2):
+        size = np.linalg.norm(together[k])
+        shares = [np.linalg.norm(part[k]) / size for part in single]
+        error = np.linalg.norm(together[k] - sum(part[k] for part in single)) / size
+        print("B11", "xy"[k], error, "shares", shares)
+        assert min(shares) >= B11_SHARE and error <= B11_LIMIT
+
+
+@pytest.mark.parametrize("name", ["shift", "file"])
+def test_b12_b13_time_shift_and_signal_file_of_a_force(denise_binary: Path, mpiexec: str, tmp_path: Path, name: str) -> None:
+    """A shift of 50 steps delays the traces by 50 samples; the same signal from a file gives the same traces."""
+    source = (70.3, surface_y(70.3), 60.0, 4, 35.0, 2.5)
+    b = _program(denise_binary, mpiexec, tmp_path / "plain", [source])
+    if name == "shift":
+        a, b = _program(denise_binary, mpiexec, tmp_path / name, [(*source, 0.01)])[..., 50:], b[..., :-50]
+    else:
+        ts = 1.5 / 60.0
+        tau = np.pi * (np.arange(1, b.shape[-1] + 1) * 2.0e-4 - ts) / ts
+        a = _program(denise_binary, mpiexec, tmp_path / name, [source], (1.0 - 4.0 * tau ** 2) * np.exp(-2.0 * tau ** 2), QUELLART=3)
+    for k in range(2):
+        error = np.linalg.norm(a[k] - b[k]) / np.linalg.norm(b[k])
+        print("B12/B13", name, "xy"[k], error)
+        assert error <= B11_LIMIT
 
 
 def packet(a: np.ndarray, b: np.ndarray, t: np.ndarray, centre: float, half: float) -> tuple[float, float, float, float]:

@@ -157,8 +157,8 @@ double psv_topo_c1_min_frequency(const struct acq *acq, int ishot, int nsrc) {
 	int k, ns = RUN_MULTIPLE_SHOTS ? 1 : nsrc;
 	for (k = 1; k <= ns; k++) {
 		int l = RUN_MULTIPLE_SHOTS ? ishot : k;
-		int type = (int)acq->srcpos[8][l];
-		if (type < 1 || type > 4) err(" P6-C1: PSV_TOPO_C1=1 supports the source types 1 (explosion in the ground) and 2, 3, 4 (force on the surface). ");
+		float type = acq->srcpos[8][l];
+		if (type != 1.0f && type != 2.0f && type != 3.0f && type != 4.0f) err(" P6-C1: PSV_TOPO_C1=1 supports the source types 1 (explosion in the ground) and 2, 3, 4 (force on the surface). ");
 		if (!(acq->srcpos[5][l] > 0.0f)) err(" P6-C1: the source frequency must be > 0. ");
 		fc_min = fmin(fc_min, (double)acq->srcpos[5][l]);
 	}

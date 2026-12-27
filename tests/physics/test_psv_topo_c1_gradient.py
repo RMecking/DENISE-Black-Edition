@@ -77,7 +77,7 @@ def _taylor(harness: Path, tmp_path: Path, c: gc.Case, seed: int, keys: tuple | 
             verdict = gc.judge(direction[kind])
             # J: measure of section 8, relative to the admissible error
             error = gc.share(direction, P4_BEST) if kind == "objective" else verdict["best"] / P4_BEST
-            print(name, seed, key, kind, verdict, "slope", direction["slope"], "share", error)
+            print(name, seed, key, kind, verdict, "slope", direction["slope"], "share", error, "chain", direction["chain"])
             assert error <= 1.0, (key, kind, direction)
             assert all(P4_ORDER[0] <= o <= P4_ORDER[1] for o in verdict["orders"] if o is not None), (key, kind, direction)
 

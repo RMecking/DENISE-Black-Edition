@@ -35,7 +35,7 @@ def write_deck(root: Path, *, nx: int, ny: int, dh: float, time: float, dt: floa
                vp: np.ndarray, vs: np.ndarray, rho: np.ndarray, profile, sources, receivers,
                strip: float = 0.0, sponge_w: float = 0.0, sponge_rate: float = 0.0,
                topo: int = 1, records: bool = True, stages=(), depth: int | None = None, **overrides) -> Path:
-    """``profile``: sequence of (x, h); ``sources``: (x, y, fc[, type[, angle[, amplitude]]]);
+    """``profile``: sequence of (x, h); ``sources``: (x, y, fc[, type[, angle[, amplitude[, shift]]]]);
     ``depth``: record 207, None leaves it out;
     ``stages``: workflow rows as changes to ``STAGE``; returns the root."""
     for name in ("model", "su", "log", "topo", "jacobian"):
@@ -45,8 +45,8 @@ def write_deck(root: Path, *, nx: int, ny: int, dh: float, time: float, dt: floa
     (root / "topo/profile.txt").write_text(
         "# x [m]  height [m]\n" + "".join(f"{x:.12g} {h:.12g}\n" for x, h in profile), encoding="ascii")
     (root / "source.dat").write_text(f"{len(sources)}\n" + "".join(
-        f"{x:.9g} 0.0 {y:.9g} 0.0 {fc:.9g} {amplitude} {angle} {kind}\n"
-        for x, y, fc, kind, angle, amplitude in map(full_source, sources)), encoding="ascii")
+        f"{x:.9g} 0.0 {y:.9g} {shift} {fc:.9g} {amplitude} {angle} {kind}\n"
+        for x, y, fc, kind, angle, amplitude, shift in map(full_source, sources)), encoding="ascii")
     (root / "receiver.dat").write_text("".join(f"{x:.12g} {y:.12g}\n" for x, y in receivers), encoding="ascii")
     config = HomogeneousPSVConfig(nx=nx, ny=ny, dh_m=dh, time_s=time, dt_s=dt, fd_order=4, max_relative_error=0,
                                   absorbing_width_gridpoints=0)
@@ -87,8 +87,8 @@ def write_deck(root: Path, *, nx: int, ny: int, dh: float, time: float, dt: floa
 
 
 def full_source(source) -> tuple:
-    """(x, y, fc, type, angle, amplitude) with the defaults explosion, 0, 1."""
-    return (*source, *(1, 0.0, 1.0)[len(source) - 3:])
+    """(x, y, fc, type, angle, amplitude, time shift) with the defaults explosion, 0, 1, 0."""
+    return (*source, *(1, 0.0, 1.0, 0.0)[len(source) - 3:])
 
 
 def run(binary: Path, mpiexec: str, root: Path, env: dict | None = None,
@@ -311,11 +311,11 @@ class Reference:
     def acquisition(self, nt, sources, receivers):
         """Positions as in the decks; nodes, weights and samples of the points."""
         src = []
-        for x, y, fc, kind, _, amplitude in map(full_source, sources):
+        for x, y, fc, kind, _, amplitude, shift in map(full_source, sources):
             if kind != 1:
                 continue
             x, y = float(np.float32(x)), float(np.float32(y))
-            s = self.signal(nt, fc, amplitude)
+            s = self.signal(nt, fc, amplitude, shift)
             idx, w = self.bilinear(x - self.dh, self.eta(x - self.dh, y - self.dh), self.r, 0.0)
             src.append((idx, w / (self.H[idx[0], 0] * self.Js[idx]), (s[2:] - s[:-2]) / self.dt))
         pts = [(x - self.dh, self.eta(x - self.dh, y - self.dh)) for x, y in receivers]
@@ -323,17 +323,17 @@ class Reference:
         ry = [self.bilinear(x, e, self.rh, 0.0) for x, e in pts]
         return src, rx, ry
 
-    def signal(self, nt, fc, amplitude=1.0):
+    def signal(self, nt, fc, amplitude=1.0, shift=0.0):
         """Samples n = 0 .. nt + 1 of the Ricker signal, 0 at both ends."""
         ts = 1.5 / float(np.float32(fc))
-        tau = np.pi * (np.arange(1, nt + 1) * self.dt - ts) / ts
+        tau = np.pi * (np.arange(1, nt + 1) * self.dt - ts - float(np.float32(shift))) / ts
         return amplitude * np.concatenate([[0.0], (1 - 4 * tau ** 2) * np.exp(-2 * tau ** 2), [0.0]])
 
     def surface_loads(self, nt, sources):
         """Forces on the surface as boundary values of the stress: the traction of the
         force, spread over the nodes, instead of zero in the edge terms."""
         out = []
-        for x, y, fc, kind, angle, amplitude in map(full_source, sources):
+        for x, y, fc, kind, angle, amplitude, shift in map(full_source, sources):
             if kind == 1:
                 continue
             x = float(np.float32(x)) - self.dh
@@ -344,7 +344,7 @@ class Reference:
             for stress, part, rows, offset in ((sxy, fx, self.r, 0.5 * self.dh), (syy, fy, self.rh, 0.0)):
                 (_, columns), w = self.bilinear(x, 0.0, rows, offset)
                 np.add.at(stress[0], columns, -part * w / self.dh)         # outward normal: upwards
-            s = self.signal(nt, fc, amplitude)
+            s = self.signal(nt, fc, amplitude, shift)
             out.append((self.edge_x @ sxy, self.edge_y @ syy, 0.5 * (s[1:-1] + s[:-2])))
         return out
 

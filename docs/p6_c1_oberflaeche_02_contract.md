@@ -1,6 +1,7 @@
 # P6-C1-OBERFLAECHE-01, stage 2b: force source at the terrain surface
 
-Status: candidate, not reviewed. Base
+Status: candidate, checks of section 5 done, reviewed independently; the small
+corrections made after the review are marked. Base
 `d76024a8f356beced0cb16d60886a5e257213d8e`.
 Sections 1-6 were written before the first line of program code and before any
 program output; later additions are marked as such.
@@ -27,7 +28,8 @@ spread over a base plate, the coupling of a vibrator, sweeps and correlation,
 source estimation, attenuation, several processes, CUDA, field data.
 
 No new record. With record 202 = 0, and with record 202 = 1 and explosions only,
-every output is bitwise that of the base.
+every output is bitwise that of the base. Exception (after the review): with
+record 202 = 1 a source type with a fraction now aborts, see section 2.
 
 ## 2. Input
 
@@ -39,6 +41,7 @@ amplitude, angle, type.
 | y | on the surface: with record 207 = 1 the depth 0, else `DH + s(x)`; a distance of at most 1e-3 DH from the surface counts as on it, as for receivers |
 | amplitude | force in **N per metre** across the plane, times the signal |
 | angle | used by type 4 only, in degrees against the vertical |
+| time shift | as before for the built-in signals that use it. With a signal from a file (QUELLART 3) it has no effect, on this path as on all others (added after the review) |
 | type | 2 horizontal, positive to the right; 3 vertical, positive **downwards**; 4 inclined: `Fx = -sin(angle)`, `Fy = cos(angle)`, so 0 points down and 90 to the left, the rule of the Cartesian path |
 
 The traces are then particle velocities in m/s. On the Cartesian path the signal
@@ -47,7 +50,14 @@ is added to the velocity itself; this corresponds to a force
 change with the model during an inversion. That path stays as it is.
 
 Aborts with a message: a force that is not on the surface (buried or above); a
-force in the sponge; a source type other than 1 to 4.
+force in the sponge; a source type other than 1 to 4. This includes types with a
+fraction such as 2.7 (after the review); the base cut the fraction off, so 1.5
+ran as an explosion, and the first version of this stage ran 2.7 as type 2.
+
+The report file has two more lines for each force, after its `source` line:
+`# force k type fx fy` and `force` with the number of the source, its type and the
+direction (fx to the right, fy downwards, length 1). Runs without forces do not
+have them (text added after the review).
 
 ## 3. The force as a boundary condition
 
@@ -167,6 +177,22 @@ the force depends on the density or on the slope. B4c: a force placed half a tim
 step wrong shifts an arrival by 0.2 % of the period, which B1 and B2 would not
 notice; the order drops to 1.
 
+**Added after the review** of the first committed state, before the outputs of the
+corrected program. The review found no wrong result, but showed with faults put in
+on purpose that no check would notice a mistake with several sources in one run,
+with a time shift or with a signal from a file. All forces of B2 to B8 are single,
+unshifted and use the built-in signal.
+
+| No. | Check | Limit |
+| --- | --- | --- |
+| B11 | whole program, `RUN_MULTIPLE_SHOTS = 0`: explosion, vertical and inclined force in one run, each with its own position, frequency and amplitude, two of them shifted in time, against the sum of the three single runs; relative L2 of each component. Each source must contribute at least 10 % | 1e-6 |
+| B12 | inclined force with a time shift of 50 steps against the traces without shift, moved by 50 samples | 1e-6 |
+| B13 | inclined force with the Ricker signal read from a file (QUELLART 3) against the built-in signal | 1e-6 |
+
+All three are exact in the scheme; the limit covers traces, signal file and time
+shift in single precision. Hosted CI runs them. The reviewer's own runs of such
+cases had given 1e-7 or less before this limit was written down.
+
 Faults to be put in on purpose, in copies: weight of the boundary row left out;
 force missing in the density part; force shifted by half a step; sign reversed;
 angle counted the other way.
@@ -186,6 +212,11 @@ and of B2.
 
 ## 7. Results (2026-12-27, laptop, at most four processes)
 
+After the review and its corrections all C1 tests, the long tests with forces, the
+file comparison of B10 and the faults were repeated, with the same results. The two
+program runs of B1 were repeated as well; traces and report files are bitwise those
+of the first runs, so the table below holds unchanged.
+
 | No. | Result |
 | --- | --- |
 | B1 | table below |
@@ -194,12 +225,16 @@ and of B2.
 | B4a | no growth: from sample to sample the energy falls by at least 7.8e-4 of its value, in the end to 3e-17 of its largest value |
 | B4b | 9.9e-16 |
 | B4c | orders 1.998-2.015 |
-| B5, B6 | 150 directions (V and S, seeds 1, 2, 3, 25 each). J: orders 1.985-2.002, error at most 0.16 of the admissible error. Data: orders 1.998-2.000, best agreement at most 6.5e-9 |
+| B5 | 150 directions (V and S, seeds 1, 2, 3, 25 each): at most 7.5e-15 (V) and 1.7e-13 (S); numbers added after the review |
+| B6 | the same directions. J: orders 1.985-2.002, error at most 0.16 of the admissible error. Data: orders 1.998-2.000, best agreement at most 6.5e-9 |
 | B5b | traces, types 2, 3 and 4: at most 1.8e-10; J 2e-16, gradient at most 2.2e-15 |
 | B7 | exactly 0 |
 | B8 | J 4.3e-10, gradient at most 2.5e-8; J falls from 8.14e-13 over 4.53e-13 and 3.14e-13 to 2.30e-13 |
-| B9 | abort with the message, no traces |
+| B9 | abort with the message, no traces; also for type 2.7 (after the review) |
 | B10 | 122 tests of the two C1 files that existed before: 1725 output files bitwise equal. The only other one is the input of the rejection test for the source type, which now uses type 5 because type 2 has become admissible. Not compared: compiled test programs and the source list of the gradient test program, which has six columns now. Of 345 object files only the two of the C1 module differ |
+| B11 | at most 3.4e-8; each source contributes at least 14 % (added after the review, like B12 and B13) |
+| B12 | at most 6.1e-8 |
+| B13 | at most 2.9e-7 |
 
 **B1.** Check of the oracle with angle 0: correlation at least 0.99997, amplitude
 within 0.32 %, so direction and size of the force are right there. The traces of
@@ -241,16 +276,42 @@ expected text was shortened.
 | sign reversed | B2, B4b, B5b |
 | angle counted the other way | B2 and B5b with type 4 |
 | horizontal force at the nodes beside the right ones | B2 with type 4, B3, B4b, B5b |
-| rate of the signal instead of the signal | B2, B4b, B4c, B5b |
+| rate of the signal instead of the signal | B2, B4b, B4c, B5b, B11 |
+| horizontal force always with the signal of the first source (from the review) | B11 |
+| only the first source of a run acts as a force (from the review) | B11 |
+| time shift ignored for forces (from the review) | B12 |
+| signal from a file is zero for forces (from the review) | B13 |
 
-B2 does not notice the half step, as expected in section 5.
+B2 does not notice the half step, as expected in section 5. None of the checks
+B2 to B10 notices the last four; before B11 to B13 they went unnoticed.
 
-**Verified range.** Uniform ground, elastic; level ground, the Gaussian valley and
-the ramp, slopes up to 31 degrees. Against SPECFEM2D and Lamb the force stands on
-level ground; a force **on** a slope is checked by B3, B4b, B5b and B5/B6 only.
+**Force on a slope (independent review, 2026-12-27).** The reviewer put the force
+on a long straight slope and compared with a closed solution for the rotated
+half-space, computed with a wavenumber integral that uses no code of this package.
+Vp 560, Vs 320 m/s, Ricker 20 Hz, six receivers 10, 20 and 30 m up and down the
+slope, no fit, worst value in percent:
+
+| Slope | Force | Points per wavelength | Travel time | Amplitude | Relative L2 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 20 degrees | vertical | 15 | 0.021 | -1.41 | 1.39 |
+| 20 degrees | type 4, 35 degrees | 15 | 0.023 | -1.32 | 1.32 |
+| 30 degrees | vertical | 15 | 0.033 | -1.48 | 1.43 |
+| 30 degrees | horizontal | 15 | 0.055 | -1.73 | 2.17 |
+| 30 degrees | vertical | 30 | 0.007 | -0.45 | 0.44 |
+| 30 degrees | horizontal | 30 | 0.011 | -0.37 | 0.46 |
+
+The size is that of level ground and falls to about a quarter with half the cell
+size. A wrong factor of the slope would be 15 % at 30 degrees. The runs belong to
+the review, not to the tests of the repository; they are reported without a limit.
+
+**Verified range.** Uniform ground, elastic; level ground, the Gaussian valley, the
+ramp and straight slopes, slopes up to 31 degrees. Against SPECFEM2D and in B2 the
+force stands on level ground; a force **on** a slope is checked by B3, B4b, B5b,
+B5/B6 and, on straight slopes, by the closed solution above.
 15 and 30 points per Rayleigh wavelength at 50 Hz, Ricker 20 Hz. Not shown:
 
-- a force on a slope against an independent physical reference;
+- a force on a slope against another program, and curved ground directly below the
+  force against an independent physical reference;
 - layered ground, a hill, fewer than 15 points per wavelength;
 - receivers closer to the force than 10 m (B1) and 15 m (B2);
 - an inversion with forces: B8 runs three iterations and shows that J decreases,
@@ -258,4 +319,4 @@ level ground; a force **on** a slope is checked by B3, B4b, B5b and B5/B6 only.
   the existing tapers were not tried for this;
 - a vibrator with base plate, sweep and correlation, source estimation, field data.
 
-Hosted CI runs 16 tests more than before, together about 1.7 minutes on one core.
+Hosted CI runs 20 tests more than before, together about 1.9 minutes on one core.

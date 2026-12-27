@@ -116,7 +116,7 @@ def harness_run(harness: Path, root: Path, task: str, c: Case, models, observed=
     root.mkdir(parents=True, exist_ok=True)
     (root / "topo").mkdir(exist_ok=True)
     np.asarray(models, float).transpose(0, 1, 3, 2).tofile(root / "models.f64")
-    np.array([case.full_source(s) for s in c.sources], float).tofile(root / "sources.f64")
+    np.array([case.full_source(s)[:6] for s in c.sources], float).tofile(root / "sources.f64")
     ns, nr = len(c.sources), len(c.receivers)
     (np.zeros((ns, 2, nr, NT), "<f4") if observed is None else np.asarray(observed, "<f4")).tofile(root / "observed.f32")
     # all digits: the reference must see the same positions and heights
