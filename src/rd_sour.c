@@ -9,14 +9,18 @@
 float *rd_sour(int *nts,FILE* fp_source){
 
 	/* local variables */
-	float *psource;
-	int i, c;
+	float *psource, value;
+	int i;
+	char message[256];
 
 	if (fp_source==NULL) err(" Source file could no be opened !");
 	/* fscanf(fp_source,"%i", nts); */
         *nts=0;
-        while ((c=fgetc(fp_source)) != EOF)
-         if (c=='\n') ++(*nts);
+        while (fscanf(fp_source,"%e",&value)==1) ++(*nts);
+        if (!feof(fp_source)){
+                snprintf(message,sizeof(message)," Signal file (QUELLART 3): after %d values there is something other than a number. ",*nts);
+                err(message);
+        }
         rewind(fp_source);
 			/*printf(" Number of samples (nts) in source file: %i\n",*nts);*/
 		  

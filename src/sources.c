@@ -19,7 +19,7 @@ float **sources(int *nsrc){
 	float **srcpos;
 	int   i, l, isrc=0, current_source=0, nvarin=0,nsrc_dummy;
 	float xsrc, ysrc, zsrc, tshift, fc, amp, dz, x;
-	char  cline[256];
+	char  cline[256], message[256];
 	FILE *fpsrc;
 
 
@@ -34,7 +34,8 @@ float **sources(int *nsrc){
 
 			
 			/* read number of source positions */	
-			fscanf(fpsrc,"%d",nsrc);
+			if ((fscanf(fpsrc,"%d",nsrc)!=1) || (*nsrc<1))
+				err(" SOURCE_FILE: the first line must be the number of sources, at least 1. ");
 						
 			fprintf(FP," Number of source positions specified in %s : %d \n",SOURCE_FILE,*nsrc);
 			
@@ -44,9 +45,13 @@ float **sources(int *nsrc){
 			fgets(cline,255,fpsrc);		/* Dummy fgets for ignoring first line */
 
 			for (l=1;l<=*nsrc;l++){
-				fgets(cline,255,fpsrc);
+				if (fgets(cline,255,fpsrc)==NULL) cline[0]='\0';
 
 				nvarin=sscanf(cline,"%f%f%f%f%f%f%f%f",&xsrc, &zsrc, &ysrc, &tshift, &srcpos[5][l], &srcpos[6][l], &srcpos[7][l], &srcpos[8][l]);
+				if (nvarin==EOF){ /* the variables still hold the previous source */
+					snprintf(message,sizeof(message)," SOURCE_FILE %s: %d sources announced, but the line of source %d is missing or empty. ",SOURCE_FILE,*nsrc,l);
+					err(message);
+				}
 				switch(nvarin){
 					case 0: xsrc=0.0;
 					case 1: zsrc=0.0;

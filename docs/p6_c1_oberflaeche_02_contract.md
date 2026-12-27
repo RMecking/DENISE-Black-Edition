@@ -2,8 +2,9 @@
 
 Status: candidate, checks of section 5 done, reviewed twice independently; the
 small corrections made after the reviews are marked. Base
-`d76024a8f356beced0cb16d60886a5e257213d8e`. Section 8, the ladder case of stage 3, was
-added after the merge of this stage; the reviews do not cover it.
+`d76024a8f356beced0cb16d60886a5e257213d8e`. Sections 8 (ladder case of stage 3)
+and 9 (several shots with their own signals) were added after the merge of this stage;
+the reviews do not cover them.
 Sections 1-6 were written before the first line of program code and before any
 program output; later additions are marked as such.
 Owner decisions of 2026-12-26 and 2026-12-27: the operator family of
@@ -320,7 +321,8 @@ B5/B6 and, on straight slopes, by the closed solution above.
   force the gradient can be large; the existing tapers were not tried for this;
 - a signal from a file or a time shift in an inversion with several shots: runs of the
   second review agreed within 1e-7 with the built-in signal and with the Python
-  reference, but no test of the repository would notice a mistake there;
+  reference, but no test of the repository would notice a mistake there (tests added
+  since then, see section 9);
 - a vibrator with base plate, sweep and correlation, source estimation, field data.
 
 Hosted CI runs 20 tests more than before, together about 1.9 minutes on one core.
@@ -389,3 +391,47 @@ result is symmetric to 0.03 m/s.
   cells by up to 8.5 m/s; no smoothing was used.
 - The grid has 13.8 points per Rayleigh wavelength at 50 Hz, section 7 tested 15
   and 30.
+
+## 9. Several shots, each with its own signal
+
+Added on 2026-12-27, after the merge of section 8. Checks and limits were written
+down before the first program output. The computation on this path is unchanged.
+
+Valley of the gradient contract, receivers on the surface; shot 1 an explosion 2 m
+deep, shot 2 an inclined force on the surface, each with its own frequency,
+amplitude and time shift. B14 takes the built-in Ricker signal with the time shifts
+of the source file; B15 reads the same signals from one file per shot
+(QUELLART 3), with no shift in the source file. Reference is the independent run in
+Python and its adjoint.
+
+| Check | Limit | B14 | B15 |
+| --- | --- | ---: | ---: |
+| traces of a forward run with both shots, largest relative L2 | 1e-6 | 5.6e-8 | 3.0e-7 |
+| J | 1e-6 | 7.2e-8 | 7.0e-8 |
+| gradient for Vp, Vs and density, largest relative L2 | 1e-6 | 5.3e-7 | 6.1e-7 |
+| share of each shot in J | at least 0.1 | 0.35 | 0.35 |
+| two iterations: J decreases, and J of the second equals J of a trial model of the first | 1e-6 | met | met |
+
+The first version of B15 missed the limit (2.2e-6). The test had computed the signal
+of the files with DT in double precision, the program and the reference use single
+precision; the test was corrected, the limit was not changed.
+
+Mistakes put in on purpose, all reported: signal of shot 1 for all shots (in the
+inversion, only in the trial models, only in the forward run); time shift left out,
+with the wrong sign, or taken from shot 1; frequency taken from shot 1.
+
+Not covered: a time shift with the other built-in signals (QUELLART 2, 4, 6, 7) in an
+inversion.
+
+**Source file.** `src/sources.c` now stops the program on every path if a source
+announced in the first line is missing or its line is empty, or if the first line is
+not a number of at least 1. Before, the source above was used again without a
+message.
+
+**Signal file (QUELLART 3).** The program now stops on every path if the file of a
+shot holds fewer values than the run has time steps, or anything other than
+numbers. Before, it read beyond the values or went on with zeros, mostly without a
+message and with wrong traces. A last line without a line end now counts.
+
+Source and signal files that were valid give the same traces bit for bit
+(`tests/physics/test_source_file.py`).
