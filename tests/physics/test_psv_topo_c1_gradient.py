@@ -2,8 +2,9 @@
 
 Checks P3-P12 of docs/p6_c1_gradient_01_contract.md, section 7.  The limits
 were fixed there before any program output; section 8 corrects the measure of P4.
-The last part holds the checks A3, A3c, A4, A7 and A8b of
-docs/p6_c1_oberflaeche_01_contract.md, section 5, for receivers on the surface.
+The last parts hold the checks A3, A3c, A4, A7 and A8b of
+docs/p6_c1_oberflaeche_01_contract.md, section 5, for receivers on the surface and
+B3 and B5-B8 of docs/p6_c1_oberflaeche_02_contract.md, section 5, for forces there.
 """
 
 from __future__ import annotations
@@ -69,7 +70,7 @@ def _taylor(harness: Path, tmp_path: Path, c: gc.Case, seed: int, keys: tuple | 
     name = c.name
     result = gc.study(harness, tmp_path, c, seed, min(14, os.cpu_count() or 1), keys)
     assert result["contrast"] >= 0.1
-    assert len(result["directions"]) == (22 if keys is None else len(keys))
+    assert len(result["directions"]) == ((25 if "source" in c.regions else 22) if keys is None else len(keys))
     for key, direction in result["directions"].items():
         assert direction["chain"] <= P3_LIMIT, (key, direction)
         for kind in ("objective", "data"):
@@ -379,3 +380,63 @@ def test_a8_depth_below_the_surface_in_an_inversion(denise_binary: Path, mpiexec
     error = [np.linalg.norm(a - b) / np.linalg.norm(b) for a, b in zip(changed.astype(float), gradient.astype(float))]
     print("A8b", other / value - 1.0, error)
     assert abs(other / value - 1.0) <= A8_GRADIENT and max(error) <= A8_GRADIENT
+
+
+# -- forces on the surface (docs/p6_c1_oberflaeche_02_contract.md, section 5) --------------
+
+B3_LIMIT, B8_LIMIT = 1.0e-10, 1.0e-6
+FORCE_KEYS = ("all/rho", "source/vp", "source/vs", "source/rho", "all/together")
+
+
+@pytest.fixture(scope="module")
+def force_valley(harness: Path, tmp_path_factory) -> tuple[gc.Case, np.ndarray]:
+    c = gc.Case("V", surface=True, force=True)
+    return c, gc.observe(harness, tmp_path_factory.mktemp("force_valley"), c)
+
+
+@pytest.mark.parametrize("name", ["S", "E"])
+def test_b3_exchange_of_force_and_receiver(harness: Path, tmp_path: Path, name: str) -> None:
+    c = gc.Case(name)
+    c.model[2, (np.arange(gc.NX) + 1.0) * gc.DH > 40.0] *= 1.5
+    # the source file is read in single precision: the same places for the receivers
+    c.receivers = [gc.point(name, float(np.float32(x)), 0.0) for x in (36.2, 44.4)]
+    c.sources = [(*p, gc.FC, kind) for p in c.receivers for kind in (2, 3)]
+    traces = gc.harness_run(harness, tmp_path, "objective", c, [c.model])["traces"][0].reshape(2, 2, 2, gc.NT, 2)
+    for a in range(2):
+        for b in range(2):
+            there, back = traces[0, b, 1, :, a], traces[1, a, 0, :, b]      # force b at A, component a at B and reversed
+            error = np.linalg.norm(there - back) / np.linalg.norm(back)
+            print("B3", name, "xy"[a] + "xy"[b], error)
+            assert np.abs(back).max() > 0.0 and error <= B3_LIMIT
+
+
+def test_b5b_b7_forces_against_the_independent_adjoint(harness: Path, repository_root: Path, tmp_path: Path, force_valley) -> None:
+    c, observed = force_valley
+    run = gc.harness_run(harness, tmp_path / "gradient", "gradient", c, [c.model], observed)
+    trial = gc.harness_run(harness, tmp_path / "objective", "objective", c, [c.model], observed)
+    assert run["J"][0] == trial["J"][0]
+    assert c.above.any() and (run["gradient"][:, c.above] == 0.0).all()
+    _p9(repository_root, c, observed, run)
+
+
+@pytest.mark.parametrize("name, seed, keys", [("V", 1, FORCE_KEYS)] + [
+    pytest.param(n, s, None, marks=pytest.mark.extended) for n in "VS" for s in (1, 2, 3)])
+def test_b5_b6_gradient_and_linearized_data(harness: Path, tmp_path: Path, name: str, seed: int, keys: tuple | None) -> None:
+    _taylor(harness, tmp_path, gc.Case(name, surface=True, force=True), seed, keys)
+
+
+def test_b8_whole_program_with_forces(harness: Path, denise_binary: Path, mpiexec: str, tmp_path: Path, force_valley) -> None:
+    c, observed = force_valley
+    expected = gc.harness_run(harness, tmp_path / "gradient", "gradient", c, [c.model], observed)
+    value, gradient = _raw(denise_binary, mpiexec, gc.fwi_deck(tmp_path / "raw", c, observed))
+    error = [np.linalg.norm(a - b) / np.linalg.norm(b) for a, b in zip(gradient.astype(float), expected["gradient"])]
+    print("B8", value / expected["J"][0] - 1.0, error)
+    assert abs(value / expected["J"][0] - 1.0) <= B8_LIMIT and max(error) <= B8_LIMIT
+    root = gc.fwi_deck(tmp_path / "run", c, observed, ITERMAX=3, INV_MOD_OUT=1)
+    run = case.run(denise_binary, mpiexec, root)
+    assert run.returncode == 0, run.stdout[-3000:]
+    values, trials = gc.program_objective(run.stdout), gc.program_objective(run.stdout, "trial model")
+    print("B8", values, trials)
+    assert len(values) == 3 and values[2] < values[1] < values[0] and trials[-1] < values[2]
+    start, model = gc.read_model(root, "model/m"), gc.read_model(root, "model/inv_stage_1_it_3")
+    assert model[:, c.fixed].tobytes() == start[:, c.fixed].tobytes()

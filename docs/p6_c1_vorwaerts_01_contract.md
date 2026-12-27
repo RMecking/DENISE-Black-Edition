@@ -42,7 +42,8 @@ Requirements with `PSV_TOPO_C1 = 1`, each violation aborts with a message:
 PHYSICS 1, MODE 0 (or 1, see section 1), L 0, FDORDER 4 with MAXRELERROR 0, NPROCX = NPROCY = 1,
 INVMAT1 1, READMOD 1, FW 0, BOUNDARY 0, FREE_SURF 0, FREE_SURF_EXACT 0,
 FLUID_CONTACT 0, SH_TOPO_FS 0, SNAP 0, SEISMO 1, N_STREAMER 0, CPU backend,
-explosive sources (type 1).
+explosive sources (type 1); since `p6_c1_oberflaeche_02_contract.md` also forces
+(types 2 to 4) on the surface.
 
 ## 3. Coordinates and height profile
 

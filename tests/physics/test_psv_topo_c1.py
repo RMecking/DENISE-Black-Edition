@@ -3,8 +3,9 @@
 Checks K2, K3, K6 and K7 of docs/p6_c1_vorwaerts_01_contract.md, section 7,
 the SBP table, a small frozen SPECFEM2D reference (section 10) and the
 checks N3 and N5 of the boundary table (section 11); checks A3c, A5b, A6 and A8
-of docs/p6_c1_oberflaeche_01_contract.md, section 5, for receivers on the surface.
-The limits were fixed there before any program output.
+of docs/p6_c1_oberflaeche_01_contract.md, section 5, for receivers on the surface;
+checks B2, B4, B5b and B9 of docs/p6_c1_oberflaeche_02_contract.md, section 5, for
+forces there.  The limits were fixed there before any program output.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.utilities import lamb_line_force as lamb
 from tests.utilities import psv_topo_c1_case as case
 
 pytestmark = pytest.mark.integration
@@ -29,6 +31,7 @@ CONSERVATION = 1.0e-12
 TABLE = 1.0e-13
 K4_LAG, K4_AMPLITUDE, K4_L2 = 0.02, 0.05, 0.10
 A8_LIMIT = 1.0e-5
+B4_WORK, B4_ORDER, B2_P_WAVE = 1.0e-10, (1.9, 2.1), 0.10
 SHALLOW = (0.0, 0.1, 0.25, 0.49, 0.51, 0.75)          # in DH
 VP, VS, RHO, FC = 520.0, 300.0, 1800.0, 20.0
 
@@ -339,7 +342,11 @@ REJECTIONS = {
     "depth_value": (dict(depth=2), "record 207 (PSV_TOPO_DEPTH) must be 0 or 1"),
     "depth_without_topo": (dict(topo=0, sponge_w=0.0, sponge_rate=0.0, depth=1), "must be 0 with PSV_TOPO_C1=0"),
     "depth_refrecy": (dict(REFREC="0.0,0.5", depth=1), "REFRECY=0 is required"),
-    "source_type": (dict(sources=[(55.0, 5.0, FC, 2)]), "explosive sources only"),
+    "source_type": (dict(sources=[(55.0, 5.0, FC, 5)]), "supports the source types 1"),
+    "force_buried": (dict(sources=[(55.0, 5.0, FC, 2)]), "a force must lie on the surface"),
+    "force_just_below": (dict(sources=[(80.0, 6.501, FC, 3)]), "is a force 0.00099"),    # 1 mm, read in single precision
+    "force_above": (dict(sources=[(80.0, 6.0, FC, 4, 10.0)]), "has normal depth -0.5 m"),
+    "force_sponge": (dict(sources=[(15.0, 0.0, FC, 3)], depth=1), "lies in the sponge"),
     "same_node": (dict(receivers=[(60.0, 5.0), (60.05, 5.0)]), "number of receivers differs"),
     "fluid_material": (dict(vs=0.0), "the soil needs Vs > 0"),
     "time_step": (dict(dt=4.0e-4), "exceeds the admissible time step"),
@@ -450,3 +457,118 @@ def test_k7_cuda_aborts(denise_binary: Path, mpiexec: str, tmp_path: Path) -> No
     root = case.write_deck(tmp_path / "cuda", **valley_deck(time=0.002))
     run = case.run(denise_binary, mpiexec, root, env={**os.environ, "DENISE_PSV_BACKEND": "cuda"}, timeout=60)
     assert run.returncode != 0 and "CUDA backend" in run.stdout, run.stdout[-3000:]
+
+
+# -- forces on the surface (docs/p6_c1_oberflaeche_02_contract.md, section 5) --------------
+
+def surface_y(x: float) -> float:
+    """Input y of the surface of ``valley_deck`` (DH = 0.5 m)."""
+    return 0.5 + 6.0 * math.exp(-((x - 80.0) / 12.0) ** 2)
+
+
+def force_deck(kind: int, angle: float = 0.0, **changes) -> dict:
+    x = float(np.float32(70.3))                # slope of 23 degrees, between the nodes
+    return valley_deck(**{**dict(sources=[(x, surface_y(x), 60.0, kind, angle)], time=0.09, sponge_w=6.0,
+                                 receivers=[(v, surface_y(v)) for v in (x, 60.0, 66.13, 80.1, 88.4, 100.0)]), **changes})
+
+
+def _shot(harness: Path, mpiexec: str, root: Path, deck: dict) -> np.ndarray:
+    """Unrounded traces [receiver, sample, component] of the shot driver."""
+    nt = int(round(deck["time"] / deck["dt"]))
+    case.write_deck(root, **deck)
+    # all digits, as in the reference
+    (root / "receiver.dat").write_text("".join(f"{x:.17g} {y:.17g}\n" for x, y in deck["receivers"]), encoding="ascii")
+    x, y, fc, kind, angle, _ = case.full_source(deck["sources"][0])
+    _harness(harness, mpiexec, root, "shot", deck["nx"], deck["ny"], deck["dh"], deck["dt"], nt, deck["strip"],
+             deck["sponge_w"], deck["sponge_rate"], x, y, fc, len(deck["receivers"]), kind, angle)
+    return np.fromfile(root / "traces.f64").reshape(-1, nt, 2)
+
+
+@pytest.mark.parametrize("kind, angle", [(2, 0.0), pytest.param(3, 0.0, marks=pytest.mark.extended), (4, 35.0)])
+def test_b5b_force_equals_the_loaded_boundary_of_the_reference(harness: Path, mpiexec: str, repository_root: Path, tmp_path: Path,
+                                                               kind: int, angle: float) -> None:
+    deck = force_deck(kind, angle)
+    traces = _shot(harness, mpiexec, tmp_path / "run", deck)
+    keys = ("nx", "ny", "dh", "dt", "vp", "vs", "rho", "profile", "strip", "sponge_w", "sponge_rate")
+    reference = case.Reference(case.sbp_table(repository_root), **{k: deck[k] for k in keys})
+    for k, b in enumerate(reference.run(traces.shape[1], deck["sources"], deck["receivers"])):
+        error = relative(traces[:, :, k], b)
+        print("B5b", kind, "xy"[k], error)
+        assert error.max() <= K3_LIMIT, error
+
+
+def test_b4b_energy_equals_the_work_of_the_force(harness: Path, mpiexec: str, tmp_path: Path) -> None:
+    """The first receiver lies at the force; the waves do not reach the sponge within the run."""
+    deck = force_deck(4, 35.0)
+    v = _shot(harness, mpiexec, tmp_path / "run", deck)[0]
+    report = case.read_report(tmp_path / "run/harness.topo_c1.shot1")
+    (n, energy), dt, dh, (direction,) = report["energy"].T, report["dt"], report["dh"], report["force"][:, 2:]
+    assert (n == np.arange(1, len(v))).all()
+    ts = 1.5 / 60.0
+    tau = np.pi * (np.arange(1, len(v) + 1) * dt - ts) / ts
+    s = np.r_[0.0, (1.0 - 4.0 * tau ** 2) * np.exp(-2.0 * tau ** 2)]
+    force, v = 0.5 * (s[1:] + s[:-1]), np.r_[[[0.0, 0.0]], v]
+    work = np.cumsum(dt / dh ** 2 * force * (0.5 * (v[1:] + v[:-1]) @ direction))[:-1]
+    error = np.abs(energy - work).max() / energy.max()
+    print("B4b", error, "largest", energy.max(), "last", energy[-1])
+    assert energy[-1] > 0.1 * energy.max() > 0.0 and error <= B4_WORK
+
+
+def test_b4c_order_in_time(harness: Path, mpiexec: str, tmp_path: Path) -> None:
+    runs = [_shot(harness, mpiexec, tmp_path / f"part{k}", force_deck(4, 35.0, dt=2.0e-4 / k))[:, k - 1::k] for k in (1, 2, 4)]
+    orders = np.log2(np.linalg.norm(runs[0] - runs[1], axis=1) / np.linalg.norm(runs[1] - runs[2], axis=1))
+    print("B4c", orders)
+    assert (B4_ORDER[0] <= orders).all() and (orders <= B4_ORDER[1]).all()
+
+
+def test_b4a_long_run_after_a_force(denise_binary: Path, mpiexec: str, tmp_path: Path) -> None:
+    deck = valley_deck(nx=201, ny=101, profile=valley(100.0, sigma=6.0, depth=3.0), sources=[(46.0, 0.0, 40.0, 4, 35.0)],
+                       receivers=[(50.0, 0.0)], sponge_w=12.0, time=0.01, depth=1)
+    probe = case.write_deck(tmp_path / "probe", **deck)
+    run = case.run(denise_binary, mpiexec, probe)
+    assert run.returncode == 0, run.stdout[-3000:]
+    limit, transit = case.read_report(probe / "su/vx.su.topo_c1.shot1")["dt_max"], 20.0 * 100.0 / VS
+    at = case.write_deck(tmp_path / "at", **{**deck, "dt": limit, "time": transit})
+    run = case.run(denise_binary, mpiexec, at)
+    assert run.returncode == 0, run.stdout[-3000:]
+    n, energy = case.read_report(at / "su/vx.su.topo_c1.shot1")["energy"].T
+    assert n[-1] * limit > 0.99 * transit
+    energy = energy[n * limit > 5.0 / 40.0]
+    growth = (energy[1:] / energy[:-1] - 1.0).max()
+    print("B4a growth", growth, "decay", energy[-1] / energy[0])
+    assert energy.min() > 0 and growth <= K6_GROWTH
+
+
+def packet(a: np.ndarray, b: np.ndarray, t: np.ndarray, centre: float, half: float) -> tuple[float, float, float, float]:
+    """Windowed a against b: correlation at the lag of largest magnitude within half a period, lag in periods,
+    amplitude error, relative L2."""
+    u = (t - centre) / half
+    window = np.where(np.abs(u) <= 1, 0.5 * (1 + np.cos(np.pi * u)), 0.0)
+    a, b, dt = a * window, b * window, t[1] - t[0]
+    c = np.correlate(a, b, "full") / (np.linalg.norm(a) * np.linalg.norm(b))
+    lags = np.arange(len(c)) - len(t) + 1
+    j = int(np.argmax(np.where(np.abs(lags) * dt * FC <= 0.5, np.abs(c), -1.0)))
+    lag = lags[j] + 0.5 * (c[j - 1] - c[j + 1]) / (c[j - 1] - 2 * c[j] + c[j + 1])
+    return c[j], lag * dt * FC, np.abs(a).max() / np.abs(b).max() - 1.0, np.linalg.norm(a - b) / np.linalg.norm(b)
+
+
+@pytest.mark.parametrize("kind, angle, amplitude", [(3, 0.0, 1.0), (4, 30.0, 2.5)])
+def test_b2_lamb_problem(denise_binary: Path, mpiexec: str, tmp_path: Path, kind: int, angle: float, amplitude: float) -> None:
+    """Level ground, closed solution, 15 points per Rayleigh wavelength at 50 Hz, no fit."""
+    dh, dt, x0, distances, peak = 0.3678, 2.4e-4, 42.0, (15.0, 30.0, 45.0, 60.0, 75.0, 90.0), 1.5 / FC
+    root = case.write_deck(tmp_path / "run", nx=470, ny=240, dh=dh, dt=dt, time=0.5, vp=VP, vs=VS, rho=RHO,
+                           profile=[(-1.0, 3.0), (80.0, 3.0), (200.0, 3.0)], sources=[(x0, 0.0, FC, kind, angle, amplitude)],
+                           receivers=[(x0 + d, 0.0) for d in distances], sponge_w=27.6, sponge_rate=698.4, depth=1)
+    run = case.run(denise_binary, mpiexec, root)
+    assert run.returncode == 0, run.stdout[-3000:]
+    nt = int(case.read_report(root / "su/vx.su.topo_c1.shot1")["nt"])
+    traces = [case.read_su(root / f"su/{name}.su.shot1", nt).astype(float) for name in ("vx", "vy")]
+    t = dt * np.arange(1, nt + 1)
+    a = math.radians(angle)
+    for i, d in enumerate(distances):
+        exact = lamb.velocity(d, t, vp=VP, vs=VS, rho=RHO, fc=FC, fx=-amplitude * math.sin(a), fz=amplitude * math.cos(a))
+        for k in range(2):
+            sign, lag, size, l2 = packet(traces[k][i], exact[k], t, peak + d / 275.9, peak)
+            early = packet(traces[k][i], exact[k], t, peak + d / VP, 1.0 / FC)[3] if d >= 60.0 else 0.0
+            print("B2", kind, "xy"[k], d, f"correlation {sign:.5f} lag {lag:.5f} amplitude {size:.5f} L2 {l2:.5f} P {early:.5f}")
+            assert sign > 0 and abs(lag) <= K4_LAG and abs(size) <= K4_AMPLITUDE and l2 <= K4_L2 and early <= B2_P_WAVE

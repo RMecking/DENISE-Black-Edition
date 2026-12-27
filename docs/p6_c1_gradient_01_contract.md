@@ -25,7 +25,8 @@ terrain or the source signal, data filters, windows, weights or
 normalization, surface sources or receivers, domain decomposition, shot
 groups, CUDA, field data. The package does not close P-6. Since
 P6-C1-OBERFLAECHE-01 receivers may lie on the surface, in the gradient as well:
-`p6_c1_oberflaeche_01_contract.md`.
+`p6_c1_oberflaeche_01_contract.md`; so may force sources:
+`p6_c1_oberflaeche_02_contract.md`.
 
 No new input records. Record 202 keeps its number and range; 203-206 apply
 unchanged.
