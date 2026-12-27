@@ -1,6 +1,7 @@
 """Test cases, perturbations and an independent adjoint for the
-P6-C1-GRADIENT-01 tests (docs/p6_c1_gradient_01_contract.md, section 6) and
-for receivers on the surface (docs/p6_c1_oberflaeche_01_contract.md, section 4).
+P6-C1-GRADIENT-01 tests (docs/p6_c1_gradient_01_contract.md, section 6), for
+receivers on the surface (docs/p6_c1_oberflaeche_01_contract.md, section 4) and
+for forces there (docs/p6_c1_oberflaeche_02_contract.md, section 4).
 
 Model arrays are [class (Vp, Vs, rho), column, row]; the harness files hold
 [class, row, column].
@@ -21,14 +22,13 @@ from tests.utilities import psv_topo_c1_case as case
 NX, NY, DH, DT, NT, FC = 161, 81, 0.5, 2.0e-4, 600, 60.0
 STRIP, SPONGE_W, SPONGE_RATE = 24.0, 6.0, 700.0
 CLASSES = ("vp", "vs", "rho")
-REGIONS = ("all", "surface", "strip", "edge", "below", "near", "sponge")
 STEPS = (8e-3, 4e-3, 2e-3, 1e-3, 1e-4, 1e-5)
 FLOOR = 1.0e-9                               # a pair counts if its smaller error is above
 SOURCES = {"V": ((27.0, 2.0), (43.0, 1.5)), "S": ((30.0, 2.0), (42.0, 1.5)), "E": ((27.0, 2.0), (43.0, 1.5))}
 ROUNDING = 10.0 * np.finfo(float).eps        # section 8: times J / h
 AT_SPONGE = ((6.51, 4.0), (74.49, 4.0), (30.3, 34.49))      # receivers whose interpolation reaches the sponge
 FEET = {"V": (22, 31, 36, 40, 46, 55), "S": (22, 33, 37, 40, 44, 52), "E": (22, 31, 36, 40, 46, 55)}
-
+FORCES = ((3, 0.0), (4, 35.0))                # type and angle of the two shots
 SURFACE_FEET = {"V": (22, 31.13, 36.25, 40, 46.4, 55), "S": (22, 33.13, 37.25, 40, 44.4, 52), "E": (22, 31.13, 36.25, 40, 46.4, 55)}
 
 
@@ -55,8 +55,8 @@ def draw(seed: int, low: float) -> np.ndarray:
 
 
 class Case:
-    def __init__(self, name: str, surface: bool = False):
-        """``surface``: all receivers on the surface."""
+    def __init__(self, name: str, surface: bool = False, force: bool = False):
+        """``surface``: all receivers on the surface; ``force``: forces on the surface instead of the explosions."""
         self.name = name
         x, z = (np.arange(NX) + 1.0)[:, None] * DH, np.arange(NY)[None, :] * DH
         base = np.array([520.0, 300.0, 1800.0])[:, None, None] * np.ones((3, NX, NY))
@@ -64,7 +64,8 @@ class Case:
         bump = np.exp(-((x - 40.0) ** 2 + (z - 14.0) ** 2) / 18.0) * np.array([0.2, 0.2, 0.1])[:, None, None]
         self.model = (base * (1.0 + 0.05 * draw(20261224, -1.0))).astype("<f4").astype(float)
         self.target = (base * (1.0 + 0.03 * draw(99, -1.0)) * (1.0 + bump)).astype("<f4").astype(float)
-        self.sources = [(*point(name, *s), FC) for s in SOURCES[name]]
+        self.sources = ([(*point(name, foot, 0.0), FC, *f) for (foot, _), f in zip(SOURCES[name], FORCES)] if force else
+                        [(*point(name, *s), FC) for s in SOURCES[name]])
         self.receivers = ([point(name, f, 0.0) for f in SURFACE_FEET[name]] if surface else
                           [point(name, f, 1.0 if k % 2 == 0 else 3.0) for k, f in enumerate(FEET[name])])
         px = np.arange(0.0, (NX + 2) * DH, 0.5 * DH)
@@ -84,12 +85,18 @@ class Case:
         z = np.broadcast_to(z, (NX, NY))
         self.regions = dict(all=np.ones((NX, NY), bool), surface=first, strip=z < STRIP, edge=np.abs(z - STRIP) <= 1.0,
                             below=z > STRIP, near=near, sponge=self.sponge)
+        if force:                             # first two cells below the surface in the columns next to a force
+            below = np.zeros((NX, NY), bool)
+            rows = np.argmin(self.above, axis=1)
+            for i in np.flatnonzero(np.min([np.abs(x[:, 0] - s[0]) for s in self.sources], axis=0) <= 1.5 * DH):
+                below[i, rows[i]:rows[i] + 2] = True
+            self.regions["source"] = below
         self.fixed = self.above | self.sponge
 
     def directions(self, seed: int) -> dict[str, np.ndarray]:
-        """The 22 perturbations ``m p`` of one seed for h = 1."""
+        """The perturbations ``m p`` of one seed for h = 1, every region with every class: 22, with forces 25."""
         p, out = draw(seed, 0.0) * self.model * ~self.above, {}
-        for region in REGIONS:
+        for region in self.regions:
             for c, name in enumerate(CLASSES):
                 d = np.zeros_like(p)
                 d[c] = p[c] * self.regions[region]
@@ -109,7 +116,7 @@ def harness_run(harness: Path, root: Path, task: str, c: Case, models, observed=
     root.mkdir(parents=True, exist_ok=True)
     (root / "topo").mkdir(exist_ok=True)
     np.asarray(models, float).transpose(0, 1, 3, 2).tofile(root / "models.f64")
-    np.array(c.sources, float).tofile(root / "sources.f64")
+    np.array([case.full_source(s)[:6] for s in c.sources], float).tofile(root / "sources.f64")
     ns, nr = len(c.sources), len(c.receivers)
     (np.zeros((ns, 2, nr, NT), "<f4") if observed is None else np.asarray(observed, "<f4")).tofile(root / "observed.f32")
     # all digits: the reference must see the same positions and heights

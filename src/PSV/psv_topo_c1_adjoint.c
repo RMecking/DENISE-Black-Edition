@@ -63,6 +63,7 @@ double psv_topo_c1_objective(const struct psv_c1_problem *p) {
 	psv_topo_c1_shot_open(&shot, g, p->acq, p->ishot, p->nsrc, p->ntr, NULL);
 	for (n = 1; n <= NT; n++) {
 		psv_topo_c1_velocity(g);
+		psv_topo_c1_surface_force(g, &shot, n);
 		psv_topo_c1_finish_step(g, &shot, n);
 		record(g, &shot, NT, n, d);
 	}
@@ -227,6 +228,7 @@ static void forward_run(struct psv_topo_c1 *g, const struct psv_c1_shot *s, int 
 			g->exx = f[0]; g->eyy = f[1]; g->gxy = f[2]; g->kx = f[3]; g->ky = f[4];
 		}
 		psv_topo_c1_velocity(g);
+		psv_topo_c1_surface_force(g, s, n);
 		psv_topo_c1_finish_step(g, s, n);
 		if (d) record(g, s, NT, n, d);
 	}

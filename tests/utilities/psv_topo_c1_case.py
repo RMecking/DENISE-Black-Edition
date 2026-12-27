@@ -35,7 +35,7 @@ def write_deck(root: Path, *, nx: int, ny: int, dh: float, time: float, dt: floa
                vp: np.ndarray, vs: np.ndarray, rho: np.ndarray, profile, sources, receivers,
                strip: float = 0.0, sponge_w: float = 0.0, sponge_rate: float = 0.0,
                topo: int = 1, records: bool = True, stages=(), depth: int | None = None, **overrides) -> Path:
-    """``profile``: sequence of (x, h); ``sources``: (x, y, fc[, type]);
+    """``profile``: sequence of (x, h); ``sources``: (x, y, fc[, type[, angle[, amplitude[, shift]]]]);
     ``depth``: record 207, None leaves it out;
     ``stages``: workflow rows as changes to ``STAGE``; returns the root."""
     for name in ("model", "su", "log", "topo", "jacobian"):
@@ -45,8 +45,8 @@ def write_deck(root: Path, *, nx: int, ny: int, dh: float, time: float, dt: floa
     (root / "topo/profile.txt").write_text(
         "# x [m]  height [m]\n" + "".join(f"{x:.12g} {h:.12g}\n" for x, h in profile), encoding="ascii")
     (root / "source.dat").write_text(f"{len(sources)}\n" + "".join(
-        f"{s[0]:.9g} 0.0 {s[1]:.9g} 0.0 {s[2]:.9g} 1.0 0.0 {s[3] if len(s) > 3 else 1}\n" for s in sources),
-        encoding="ascii")
+        f"{x:.9g} 0.0 {y:.9g} {shift} {fc:.9g} {amplitude} {angle} {kind}\n"
+        for x, y, fc, kind, angle, amplitude, shift in map(full_source, sources)), encoding="ascii")
     (root / "receiver.dat").write_text("".join(f"{x:.12g} {y:.12g}\n" for x, y in receivers), encoding="ascii")
     config = HomogeneousPSVConfig(nx=nx, ny=ny, dh_m=dh, time_s=time, dt_s=dt, fd_order=4, max_relative_error=0,
                                   absorbing_width_gridpoints=0)
@@ -86,6 +86,11 @@ def write_deck(root: Path, *, nx: int, ny: int, dh: float, time: float, dt: floa
     return root
 
 
+def full_source(source) -> tuple:
+    """(x, y, fc, type, angle, amplitude, time shift) with the defaults explosion, 0, 1, 0."""
+    return (*source, *(1, 0.0, 1.0, 0.0)[len(source) - 3:])
+
+
 def run(binary: Path, mpiexec: str, root: Path, env: dict | None = None,
         timeout: float = 900.0, ranks: int = 1) -> subprocess.CompletedProcess[str]:
     return subprocess.run([mpiexec, "--oversubscribe", "-n", str(ranks), str(binary), "denise.inp", "workflow.inp"],
@@ -100,12 +105,12 @@ def read_su(path: Path, samples: int) -> np.ndarray:
 
 def read_report(path: Path) -> dict:
     """Report file of section 5: scalars, tables and the energy."""
-    out: dict = {"source": [], "receiver": [], "surface": [], "energy": []}
+    out: dict = {"source": [], "force": [], "receiver": [], "surface": [], "energy": []}
     for line in path.read_text(encoding="ascii").splitlines():
         if line.startswith("#") or line.startswith("time "):
             continue
         key, *rest = line.split()
-        if key in ("source", "receiver", "surface", "energy"):
+        if isinstance(out.get(key), list):
             out[key].append([float(v) for v in rest])
         else:
             out.update({name: float(value) for name, value in zip(rest[::2], rest[1::2])})
@@ -210,6 +215,8 @@ class Reference:
                 if 0 <= i - 1 + k < nx:
                     d[i, i - 1 + k], p[i, i - 1 + k] = cd / dh, cp
         self.dx, self.px = Sparse(d), Sparse(p)
+        # what Dm and Dhm subtract at the edges: H^-1 B^T and Hh^-1 B times the stress there
+        self.edge_x, self.edge_y = o["B"].T / self.H / dh, o["B"] / self.Hh / dh
         for name in ("P", "Ph", "Dm", "Dhm"):
             setattr(self, name, Sparse(getattr(self, name)))
         jac = lambda s, e: 1.0 + s[None, :] * dw(e)[:, None]
@@ -265,8 +272,11 @@ class Reference:
         gxy = a - self.Jxy * (wy @ self.dx.T) + self.P.T @ (self.gh * (b @ self.px.T))
         return -exx / (self.H * self.Js), -b / (self.H * self.Js), -gxy / (self.Hh * self.Jxy)
 
-    def step(self, u, sources=(), sponge=True):
+    def step(self, u, sources=(), sponge=True, loads=()):
         kx, ky = self.K(u)
+        for fx, fy, amp in loads:                                 # in place: K of the gradient case records them
+            kx += amp * fx
+            ky += amp * fy
         u["vx"] += self.dt / (self.rx * self.Jvx) * kx
         u["vy"] += self.dt / (self.ry * self.Jvy) * ky
         exx, eyy, gxy = self.E(u["vx"], u["vy"])
@@ -300,12 +310,12 @@ class Reference:
 
     def acquisition(self, nt, sources, receivers):
         """Positions as in the decks; nodes, weights and samples of the points."""
-        t = np.arange(1, nt + 1) * self.dt
         src = []
-        for x, y, fc, *_ in sources:
-            x, y, fc = (float(np.float32(v)) for v in (x, y, fc))
-            tau = np.pi * (t - 1.5 / fc) / (1.5 / fc)
-            s = np.concatenate([[0.0], (1 - 4 * tau ** 2) * np.exp(-2 * tau ** 2), [0.0]])
+        for x, y, fc, kind, _, amplitude, shift in map(full_source, sources):
+            if kind != 1:
+                continue
+            x, y = float(np.float32(x)), float(np.float32(y))
+            s = self.signal(nt, fc, amplitude, shift)
             idx, w = self.bilinear(x - self.dh, self.eta(x - self.dh, y - self.dh), self.r, 0.0)
             src.append((idx, w / (self.H[idx[0], 0] * self.Js[idx]), (s[2:] - s[:-2]) / self.dt))
         pts = [(x - self.dh, self.eta(x - self.dh, y - self.dh)) for x, y in receivers]
@@ -313,12 +323,38 @@ class Reference:
         ry = [self.bilinear(x, e, self.rh, 0.0) for x, e in pts]
         return src, rx, ry
 
+    def signal(self, nt, fc, amplitude=1.0, shift=0.0):
+        """Samples n = 0 .. nt + 1 of the Ricker signal, 0 at both ends."""
+        ts = 1.5 / float(np.float32(fc))
+        tau = np.pi * (np.arange(1, nt + 1) * self.dt - ts - float(np.float32(shift))) / ts
+        return amplitude * np.concatenate([[0.0], (1 - 4 * tau ** 2) * np.exp(-2 * tau ** 2), [0.0]])
+
+    def surface_loads(self, nt, sources):
+        """Forces on the surface as boundary values of the stress: the traction of the
+        force, spread over the nodes, instead of zero in the edge terms."""
+        out = []
+        for x, y, fc, kind, angle, amplitude, shift in map(full_source, sources):
+            if kind == 1:
+                continue
+            x = float(np.float32(x)) - self.dh
+            assert abs(float(np.float32(y)) - self.dh - float(self.surface(x)[0])) <= 1e-3 * self.dh
+            a = math.radians(angle)
+            fx, fy = {2: (1.0, 0.0), 3: (0.0, 1.0), 4: (-math.sin(a), math.cos(a))}[kind]
+            sxy, syy = np.zeros((self.N + 2, self.nx)), np.zeros((self.N + 1, self.nx))
+            for stress, part, rows, offset in ((sxy, fx, self.r, 0.5 * self.dh), (syy, fy, self.rh, 0.0)):
+                (_, columns), w = self.bilinear(x, 0.0, rows, offset)
+                np.add.at(stress[0], columns, -part * w / self.dh)         # outward normal: upwards
+            s = self.signal(nt, fc, amplitude, shift)
+            out.append((self.edge_x @ sxy, self.edge_y @ syy, 0.5 * (s[1:-1] + s[:-2])))
+        return out
+
     def run(self, nt, sources, receivers):
         """Returns vx, vy [receiver, sample]."""
         src, rx, ry = self.acquisition(nt, sources, receivers)
+        loads = self.surface_loads(nt, sources)
         u, vx, vy = self.zeros(), np.zeros((len(rx), nt)), np.zeros((len(rx), nt))
         for n in range(nt):
-            self.step(u, [(idx, w, amp[n]) for idx, w, amp in src])
+            self.step(u, [(idx, w, amp[n]) for idx, w, amp in src], loads=[(fx, fy, amp[n]) for fx, fy, amp in loads])
             vx[:, n] = [(u["vx"][idx] * w).sum() for idx, w in rx]
             vy[:, n] = [(u["vy"][idx] * w).sum() for idx, w in ry]
         return vx, vy

@@ -55,17 +55,26 @@ struct psv_topo_c1 {
 	double *sp_i, *sp_h, *sp_r, *sp_rh;
 	/* fields */
 	double *vx, *vy, *sxx, *syy, *sxy;
-	/* strain and force of the current step are also stored here if set */
+	/* strain and force (stress divergence and load of the surface) of the
+	 * current step are also stored here if set */
 	double *exx, *eyy, *gxy, *kx, *ky;
 	/* work rows */
 	double *q1, *q2, *a, *b, *t1, *t2, *line, *line2, *line3, *line4;
 };
 
-/* one shot on the grid; rate[k][n]: source k = 1..ns, step n = 1..NT */
+/* one shot on the grid; source k = 1..ns, step n = 1..NT.  Explosion: rate[k][n]
+ * and its stress nodes src[k-1].  Force on the surface: rate[k][n] in N/m, its
+ * direction and its nodes of vx and vy in force[k-1], active = 1 */
+struct psv_c1_force {
+	int active;
+	double x, y;
+	struct psv_c1_point at_vx, at_vy;
+};
 struct psv_c1_shot {
 	int ishot, ns, ntr;
 	double **rate;
 	struct psv_c1_point *src, *rx, *ry;
+	struct psv_c1_force *force;
 };
 
 /* what one evaluation of the objective needs; model: dense double arrays
@@ -112,6 +121,7 @@ FILE *psv_topo_c1_report(const struct psv_topo_c1 *g, const char *name);
 void psv_topo_c1_shot_open(struct psv_c1_shot *s, const struct psv_topo_c1 *g, const struct acq *acq,
                            int ishot, int nsrc, int ntr, FILE *out);
 void psv_topo_c1_shot_close(struct psv_c1_shot *s);
+void psv_topo_c1_surface_force(struct psv_topo_c1 *g, const struct psv_c1_shot *s, int n);
 void psv_topo_c1_finish_step(struct psv_topo_c1 *g, const struct psv_c1_shot *s, int n);
 void psv_topo_c1_pick(struct psv_topo_c1 *g, const struct psv_c1_shot *s, int k, double *u, double *v);
 

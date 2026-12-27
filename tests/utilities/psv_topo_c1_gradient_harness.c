@@ -3,7 +3,8 @@
  *
  * usage: psv_topo_c1_gradient_harness TASK NX NY DH DT NT STRIP WIDTH RATE NSRC NTR
  * input in the current directory: models.f64 (K blocks of Vp, Vs, rho, each
- * NY x NX; block 0 is the base model), sources.f64 (x, y, fc per shot),
+ * NY x NX; block 0 is the base model), sources.f64 (x, y, fc, type, angle,
+ * amplitude per shot),
  * observed.f32 (shot, vx/vy, receiver, sample), receiver.dat, topo/profile.txt
  *   objective  J of every block -> objective.f64, traces -> traces.f64
  *   gradient   J and gradient of block 0 -> objective.f64, gradient.f64, traces.f64
@@ -54,8 +55,9 @@ static double *zeros(size_t n) {
 static void set_shot(int s) {
 	int k;
 	for (k = 1; k <= 8; k++) q.srcpos[k][s] = 0.0f;
-	q.srcpos[1][s] = shots[3 * (s - 1)]; q.srcpos[2][s] = shots[3 * (s - 1) + 1];
-	q.srcpos[5][s] = shots[3 * (s - 1) + 2]; q.srcpos[6][s] = 1.0f; q.srcpos[8][s] = 1.0f;
+	q.srcpos[1][s] = shots[6 * (s - 1)]; q.srcpos[2][s] = shots[6 * (s - 1) + 1];
+	q.srcpos[5][s] = shots[6 * (s - 1) + 2]; q.srcpos[8][s] = shots[6 * (s - 1) + 3];
+	q.srcpos[7][s] = shots[6 * (s - 1) + 4]; q.srcpos[6][s] = shots[6 * (s - 1) + 5];
 }
 static struct psv_c1_problem problem(int block, int shot) {
 	struct psv_c1_problem p;
@@ -130,6 +132,7 @@ static void tangent(int shot, double *out) {
 	for (n = 1; n <= NT; n++) {
 		tape(rec);
 		psv_topo_c1_velocity(g);
+		psv_topo_c1_surface_force(g, &s, n);
 		tape(NULL);
 		for (b = 1; b < blocks; b++) {
 			use(df[b]);

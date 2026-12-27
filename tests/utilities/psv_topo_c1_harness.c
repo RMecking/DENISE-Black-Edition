@@ -8,9 +8,10 @@
  *          random material and fields, no sponge: drift of the discrete
  *          energy at FRACTION of the admissible DT; norm bound
  *        psv_topo_c1_harness norm ...   the same arguments, uniform material
- *        psv_topo_c1_harness shot NX NY DH DT NT STRIP WIDTH RATE X Y FC NTR
+ *        psv_topo_c1_harness shot NX NY DH DT NT STRIP WIDTH RATE X Y FC NTR [TYPE ANGLE]
  *          the shot driver on the model and receiver files of a deck (current
- *          directory); writes the unrounded traces to traces.f64
+ *          directory), explosion if TYPE is missing; writes the unrounded traces
+ *          to traces.f64
  * prints one JSON object. */
 
 #include "fd.h"
@@ -56,7 +57,7 @@ static float **load_model(const char *name) {
 	return f;
 }
 
-static int shot(char **a) {
+static int shot(int argc, char **a) {
 	struct matPSV m;
 	struct seisPSV s;
 	struct acq q;
@@ -70,7 +71,7 @@ static int shot(char **a) {
 	s.sectionvx = matrix(1, ntr, 1, NT); s.sectionvy = matrix(1, ntr, 1, NT);
 	q.srcpos = matrix(1, 8, 1, 1); q.signals = matrix(1, 1, 1, NT);
 	q.srcpos[1][1] = atof(a[10]); q.srcpos[2][1] = atof(a[11]); q.srcpos[3][1] = q.srcpos[4][1] = 0.0f;
-	q.srcpos[5][1] = atof(a[12]); q.srcpos[6][1] = 1.0f; q.srcpos[7][1] = 0.0f; q.srcpos[8][1] = 1.0f;
+	q.srcpos[5][1] = atof(a[12]); q.srcpos[6][1] = 1.0f; q.srcpos[7][1] = argc > 14 ? atof(a[15]) : 0.0f; q.srcpos[8][1] = argc > 14 ? atof(a[14]) : 1.0f;
 	psv_topo_c1_traces = calloc((size_t)2 * ntr * NT, sizeof(double));
 	psv_topo_c1(&m, &s, &q, 1, 1, ntr);
 	fp = fopen("traces.f64", "wb");
@@ -87,7 +88,7 @@ int main(int argc, char **argv) {
 	int step, k;
 	MPI_Init(&argc, &argv);
 	FP = stderr;
-	if (argc == 14 && strcmp(argv[1], "shot") == 0) return shot(argv);
+	if ((argc == 14 || argc == 16) && strcmp(argv[1], "shot") == 0) return shot(argc, argv);
 	step = argc == 5 && strcmp(argv[1], "step") == 0;
 	if (!step && !(argc == 10 && (strcmp(argv[1], "energy") == 0 || strcmp(argv[1], "norm") == 0))) { fprintf(stderr, "usage\n"); MPI_Abort(MPI_COMM_WORLD, 2); }
 	NX = atoi(argv[2]); NY = atoi(argv[3]);

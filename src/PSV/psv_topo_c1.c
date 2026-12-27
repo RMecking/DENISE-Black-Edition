@@ -1,7 +1,8 @@
 /*------------------------------------------------------------------------
  *  P6-C1-VORWAERTS-01: one shot on the terrain-following SBP grid, called by
  *  FD_PSV() instead of psv() when PSV_TOPO_C1 = 1
- *  (docs/p6_c1_vorwaerts_01_contract.md).
+ *  (docs/p6_c1_vorwaerts_01_contract.md); forces on the surface:
+ *  docs/p6_c1_oberflaeche_02_contract.md.
  *  ----------------------------------------------------------------------*/
 
 #include "fd.h"
@@ -9,7 +10,7 @@
 
 #define TEXT 512
 #define ENERGY_SAMPLES 400
-#define ON_SURFACE 1.0e-3       /* a receiver this close to the surface (in DH) lies on it */
+#define ON_SURFACE 1.0e-3       /* a receiver or force this close to the surface (in DH) lies on it */
 
 double *psv_topo_c1_traces = NULL;
 
@@ -35,7 +36,7 @@ static struct psv_c1_point locate(const struct psv_topo_c1 *g, double x, double 
 }
 
 /* x, y in the coordinates of the input files; least: smallest normal depth,
- * 0 for receivers; returns eta */
+ * 0 for receivers and forces; returns eta */
 static double place(const struct psv_topo_c1 *g, const char *what, int k, double x, double y, double least, double *depth) {
 	char text[TEXT];
 	double xe = (g->nx - 1) * g->dh, xr = x - g->dh, yr = y - g->dh;
@@ -46,7 +47,7 @@ static double place(const struct psv_topo_c1 *g, const char *what, int k, double
 	if (least == 0.0 && fabs(yr - psv_topo_c1_surface(g, xr, NULL)) <= ON_SURFACE * g->dh) return *depth = 0.0;
 	*depth = psv_topo_c1_normal_depth(g, xr, yr);
 	if (*depth < least * (1.0 - 1.0e-6)) {
-		snprintf(text, TEXT, " P6-C1: %s %d at x = %.6g m, y = %.6g m has normal depth %.6g m below the surface (surface at y = %.6g m); at least %.6g m is required (sources: DH, receivers: 0). ",
+		snprintf(text, TEXT, " P6-C1: %s %d at x = %.6g m, y = %.6g m has normal depth %.6g m below the surface (surface at y = %.6g m); at least %.6g m is required (explosions: DH, forces and receivers: 0). ",
 		         what, k, x, y, *depth, g->dh + psv_topo_c1_surface(g, xr, NULL), least);
 		err(text);
 	}
@@ -84,8 +85,9 @@ static double *read_receivers(int ishot, int ntr) {
 	return xy;
 }
 
-/* DENISE rate (s[n+1] - s[n-1])/DT of psource.c for one source */
-static void source_rate(double *rate, const float *spos, const float *signal) {
+/* time function of one source: explosion, the DENISE rate (s[n+1] - s[n-1])/DT of
+ * psource.c; force, (s[n] + s[n-1])/2 in the middle of the velocity step n */
+static void source_rate(double *rate, const float *spos, const float *signal, int force) {
 	extern int NT, QUELLART, N_ORDER;
 	extern float DT;
 	double dt = (double)DT, fc = (double)spos[5], ts = 1.0 / fc, tau;
@@ -98,7 +100,7 @@ static void source_rate(double *rate, const float *spos, const float *signal) {
 			s[n] = (double)spos[6] * (1.0 - 4.0 * tau * tau) * exp(-2.0 * tau * tau);
 		} else s[n] = (double)signal[n];
 	}
-	for (n = 1; n <= NT; n++) rate[n] = (s[n + 1] - s[n - 1]) / dt;
+	for (n = 1; n <= NT; n++) rate[n] = force ? 0.5 * (s[n] + s[n - 1]) : (s[n + 1] - s[n - 1]) / dt;
 	free(s);
 }
 
@@ -111,6 +113,33 @@ static void add_source(struct psv_topo_c1 *g, const struct psv_c1_point *p, doub
 		v = amp * p->w[k] / (g->H[j] * (1.0 + g->s_i[i] * g->dw_r[j]));
 		psv_c1_row(g, g->sxx, j)[i] += v;
 		psv_c1_row(g, g->syy, j)[i] += v;
+	}
+}
+
+/* v += b f with the load f = w F / (W DH^2) of the surface nodes; f joins the
+ * recorded force k, from which the reverse run forms the density gradient */
+static void add_load(struct psv_topo_c1 *g, const struct psv_c1_point *p, double amp,
+                     double *v, double *b, double *k, const double *W) {
+	int q;
+	if (amp == 0.0) return;
+	for (q = 0; q < 4; q++) {
+		int j = p->j[q], i = p->i[q];
+		double f;
+		if (p->w[q] == 0.0) continue;
+		f = p->w[q] * amp / (W[j] * g->dh * g->dh);
+		psv_c1_row(g, v, j)[i] += psv_c1_row(g, b, j)[i] * f;
+		if (k) psv_c1_row(g, k, j)[i] += f;
+	}
+}
+
+/* forces on the surface, time step n = 1..NT, after the velocity update */
+void psv_topo_c1_surface_force(struct psv_topo_c1 *g, const struct psv_c1_shot *s, int n) {
+	int k;
+	for (k = 0; k < s->ns; k++) {
+		const struct psv_c1_force *f = &s->force[k];
+		if (!f->active) continue;
+		add_load(g, &f->at_vx, f->x * s->rate[k + 1][n], g->vx, g->bx, g->kx, g->H);
+		add_load(g, &f->at_vy, f->y * s->rate[k + 1][n], g->vy, g->by, g->ky, g->Hh);
 	}
 }
 
@@ -128,7 +157,8 @@ double psv_topo_c1_min_frequency(const struct acq *acq, int ishot, int nsrc) {
 	int k, ns = RUN_MULTIPLE_SHOTS ? 1 : nsrc;
 	for (k = 1; k <= ns; k++) {
 		int l = RUN_MULTIPLE_SHOTS ? ishot : k;
-		if ((int)acq->srcpos[8][l] != 1) err(" P6-C1: PSV_TOPO_C1=1 supports explosive sources only (source type 1). ");
+		float type = acq->srcpos[8][l];
+		if (type != 1.0f && type != 2.0f && type != 3.0f && type != 4.0f) err(" P6-C1: PSV_TOPO_C1=1 supports the source types 1 (explosion in the ground) and 2, 3, 4 (force on the surface). ");
 		if (!(acq->srcpos[5][l] > 0.0f)) err(" P6-C1: the source frequency must be > 0. ");
 		fc_min = fmin(fc_min, (double)acq->srcpos[5][l]);
 	}
@@ -152,6 +182,34 @@ FILE *psv_topo_c1_report(const struct psv_topo_c1 *g, const char *name) {
 	return out;
 }
 
+/* places source k = 0.. with the entries spos of the source file */
+static void open_source(struct psv_c1_shot *s, const struct psv_topo_c1 *g, int k, int l,
+                        const float *spos, const float *signal, FILE *out) {
+	struct psv_c1_force *f = &s->force[k];
+	int type = (int)spos[8];
+	double x = (double)spos[1], y = (double)spos[2], eta, depth, azimuth = (double)spos[7] * PI / 180.0;
+	f->active = type != 1;
+	eta = place(g, "source", l, x, y, f->active ? 0.0 : g->dh, &depth);
+	source_rate(s->rate[k + 1], spos, signal, f->active);
+	if (out) fprintf(out, "source %d %.17g %.17g %.17g %.17g\n", l, x, y, eta, depth);
+	if (!f->active) {
+		s->src[k] = locate(g, x - g->dh, eta, 0, 0.0);
+		return;
+	}
+	if (depth != 0.0) {
+		char text[TEXT];
+		snprintf(text, TEXT, " P6-C1: source %d at x = %.6g m, y = %.6g m is a force %.6g m below the surface (surface at y = %.6g m); a force must lie on the surface. ",
+		         l, x, y, depth, g->dh + psv_topo_c1_surface(g, x - g->dh, NULL));
+		err(text);
+	}
+	/* directions of update_v_PML_PSV.c */
+	f->x = type == 2 ? 1.0 : (type == 4 ? -sin(azimuth) : 0.0);
+	f->y = type == 3 ? 1.0 : (type == 4 ? cos(azimuth) : 0.0);
+	f->at_vx = locate(g, x - g->dh, 0.0, 0, 0.5 * g->dh);
+	f->at_vy = locate(g, x - g->dh, 0.0, 1, 0.0);
+	if (out) fprintf(out, "# force k type fx fy\nforce %d %d %.17g %.17g\n", l, type, f->x, f->y);
+}
+
 /* places sources and receivers of one shot; out: open report or NULL */
 void psv_topo_c1_shot_open(struct psv_c1_shot *s, const struct psv_topo_c1 *g, const struct acq *acq,
                            int ishot, int nsrc, int ntr, FILE *out) {
@@ -162,19 +220,17 @@ void psv_topo_c1_shot_open(struct psv_c1_shot *s, const struct psv_topo_c1 *g, c
 	s->ns = RUN_MULTIPLE_SHOTS ? 1 : nsrc;
 	s->ntr = ntr;
 	s->src = (struct psv_c1_point *)malloc((size_t)s->ns * sizeof(*s->src));
+	s->force = (struct psv_c1_force *)calloc((size_t)s->ns, sizeof(*s->force));
 	s->rx = (struct psv_c1_point *)malloc((size_t)(ntr + 1) * sizeof(*s->rx));
 	s->ry = (struct psv_c1_point *)malloc((size_t)(ntr + 1) * sizeof(*s->ry));
 	s->rate = dmatrix(1, s->ns, 1, NT);
-	if (!s->src || !s->rx || !s->ry) err(" PSV_TOPO_C1: allocation of the acquisition failed. ");
+	if (!s->src || !s->force || !s->rx || !s->ry) err(" PSV_TOPO_C1: allocation of the acquisition failed. ");
 	if (out) fprintf(out, "# source k x y eta normal_depth\n");
 	for (k = 1; k <= s->ns; k++) {
 		float spos[9];
 		int l = RUN_MULTIPLE_SHOTS ? ishot : k;
 		for (n = 1; n <= 8; n++) spos[n] = acq->srcpos[n][l];
-		eta = place(g, "source", l, (double)spos[1], (double)spos[2], g->dh, &depth);
-		s->src[k - 1] = locate(g, (double)spos[1] - g->dh, eta, 0, 0.0);
-		source_rate(s->rate[k], spos, acq->signals[k]);
-		if (out) fprintf(out, "source %d %.17g %.17g %.17g %.17g\n", l, (double)spos[1], (double)spos[2], eta, depth);
+		open_source(s, g, k - 1, l, spos, acq->signals[k], out);
 	}
 	xy = read_receivers(ishot, ntr);
 	if (out) fprintf(out, "# receiver k x y eta normal_depth\n");
@@ -193,15 +249,15 @@ void psv_topo_c1_shot_open(struct psv_c1_shot *s, const struct psv_topo_c1 *g, c
 
 void psv_topo_c1_shot_close(struct psv_c1_shot *s) {
 	extern int NT;
-	free(s->src); free(s->rx); free(s->ry);
+	free(s->src); free(s->force); free(s->rx); free(s->ry);
 	free_dmatrix(s->rate, 1, s->ns, 1, NT);
 }
 
-/* the part of time step n = 1..NT after the velocity update */
+/* the part of time step n = 1..NT after the velocity update and the forces */
 void psv_topo_c1_finish_step(struct psv_topo_c1 *g, const struct psv_c1_shot *s, int n) {
 	int k;
 	psv_topo_c1_stress(g);
-	for (k = 0; k < s->ns; k++) add_source(g, &s->src[k], s->rate[k + 1][n]);
+	for (k = 0; k < s->ns; k++) if (!s->force[k].active) add_source(g, &s->src[k], s->rate[k + 1][n]);
 	psv_topo_c1_sponge(g);
 }
 
@@ -247,6 +303,7 @@ void psv_topo_c1(struct matPSV *matPSV, struct seisPSV *seisPSV, struct acq *acq
 			fprintf(out, "energy %d %.17g\n", n - 1, es);
 			if (!isfinite(es)) { fclose(out); err(" P6-C1: the wavefield is not finite; simulation is unstable. "); }
 		}
+		psv_topo_c1_surface_force(g, &shot, n);
 		psv_topo_c1_finish_step(g, &shot, n);
 		for (k = 0; k < ntr; k++) {
 			double u, v;
