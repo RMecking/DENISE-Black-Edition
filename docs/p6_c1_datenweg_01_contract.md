@@ -1,7 +1,8 @@
 # P6-C1-DATENWEG-01: frequency stages, data selection and choice of the component over topography
 
 Status: stage 2, candidate. Independent review of commit `86ff0120` on 2026-12-28:
-passed with conditions, no fault in the program; afterwards only texts were changed. Base
+passed with conditions, no fault found in the program that must be fixed before a lock;
+afterwards only texts were changed. Base
 `3c02f0d64d75d6cde206ec5ce82e694a98081034`.
 Sections 1-5 were written before the first line of program code. Section 5 was
 changed once after that, still before any program output: `FC_END` of two members
