@@ -23,10 +23,16 @@ float ** wavelet(float ** srcpos_loc, int nsrc, int ishot){
 	float *psource=NULL, tshift, amp=0.0, a, fc, tau, t, ts, ag;
 	float ** signals, k1, f0, t1;
 	double complex amp1;
-        char signal_wave[STRING_SIZE];
+        char signal_wave[STRING_SIZE], message[256];
 
         sprintf(signal_wave,"%s_shot_%i.dat",SIGNAL_FILE,ishot);
-	if (QUELLART==3) psource=rd_sour(&nts,fopen(signal_wave,"r"));
+	if (QUELLART==3){
+		psource=rd_sour(&nts,fopen(signal_wave,"r"));
+		if (nts<NT){
+			snprintf(message,sizeof(message)," Signal file %s holds %d values, the run needs one for each of its NT = %d time steps. ",signal_wave,nts,NT);
+			err(message);
+		}
+	}
 	
 	signals=fmatrix(1,nsrc,1,NT);
 	

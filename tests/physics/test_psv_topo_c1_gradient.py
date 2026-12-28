@@ -4,7 +4,8 @@ Checks P3-P12 of docs/p6_c1_gradient_01_contract.md, section 7.  The limits
 were fixed there before any program output; section 8 corrects the measure of P4.
 The last parts hold the checks A3, A3c, A4, A7 and A8b of
 docs/p6_c1_oberflaeche_01_contract.md, section 5, for receivers on the surface and
-B3 and B5-B8 of docs/p6_c1_oberflaeche_02_contract.md, section 5, for forces there.
+B3 and B5-B8 of docs/p6_c1_oberflaeche_02_contract.md, section 5, for forces there;
+section 9 there: B14 and B15, several shots with a signal of their own.
 """
 
 from __future__ import annotations
@@ -440,3 +441,69 @@ def test_b8_whole_program_with_forces(harness: Path, denise_binary: Path, mpiexe
     assert len(values) == 3 and values[2] < values[1] < values[0] and trials[-1] < values[2]
     start, model = gc.read_model(root, "model/m"), gc.read_model(root, "model/inv_stage_1_it_3")
     assert model[:, c.fixed].tobytes() == start[:, c.fixed].tobytes()
+
+
+# -- several shots, each with its own signal (docs/p6_c1_oberflaeche_02_contract.md, section 9) -----
+
+B14_LIMIT, B14_SHARE = 1.0e-6, 0.1
+
+
+@pytest.fixture(scope="module")
+def two_signals(repository_root: Path) -> tuple[gc.Case, list, np.ndarray, float, np.ndarray]:
+    """Explosion below and inclined force on the surface with own frequency, amplitude and time shift; the traces
+    of the true model, J and the gradient of the start model are those of the independent run in Python.
+    The time shifts are no whole numbers of time steps, so rounding them would be noticed."""
+    c = gc.Case("V", surface=True)
+    c.sources = [(*gc.point("V", 27.0, 2.0), 60.0, 1, 0.0, 2.0e-3, 0.00313), (*gc.point("V", 43.0, 0.0), 70.0, 4, 35.0, 1.7, 0.01047)]
+
+    def reference(model: np.ndarray) -> gc.AdjointReference:
+        return gc.AdjointReference(case.sbp_table(repository_root), nx=gc.NX, ny=gc.NY, dh=gc.DH, dt=gc.DT, vp=model[0],
+                                   vs=model[1], rho=model[2], profile=c.profile, strip=gc.STRIP, sponge_w=gc.SPONGE_W,
+                                   sponge_rate=gc.SPONGE_RATE)
+
+    true, start = reference(c.target), reference(c.model)
+    observed = np.array([true.run(gc.NT, [s], c.receivers) for s in c.sources])
+    parts = [start.gradient(gc.NT, [s], c.receivers, data.astype("<f4")) for s, data in zip(c.sources, observed)]
+    values = np.array([part[0] for part in parts])
+    print("B14 shares of the shots in J", values / values.sum())
+    assert (values / values.sum()).min() >= B14_SHARE
+    # as in the program with the time step and the shift in single precision
+    signals = [start.signal(gc.NT, s[2], shift=s[6])[1:-1] for s in c.sources]
+    return c, signals, observed, float(values.sum()), parts[0][1] + parts[1][1]
+
+
+@pytest.mark.parametrize("name", ["built_in", "file"])
+def test_b14_b15_every_shot_has_its_own_signal(denise_binary: Path, mpiexec: str, tmp_path: Path, two_signals, name: str) -> None:
+    """Forward run, J, gradient and trial models: B14 with the time shifts of the source file, B15 with the
+    same signals from one file per shot and no shift in the source file."""
+    c, signals, observed, value, gradient = two_signals
+    changes = {} if name == "built_in" else dict(QUELLART=3, sources=[s[:6] for s in c.sources])
+
+    def add_files(root: Path) -> Path:
+        if name == "file":
+            (root / "wavelet").mkdir()
+            for shot, signal in enumerate(signals, 1):
+                (root / f"wavelet/source_shot_{shot}.dat").write_text("".join(f"{v:.9e}\n" for v in signal), encoding="ascii")
+        return root
+
+    root = add_files(case.write_deck(tmp_path / "forward", **c.deck(c.target, **changes)))
+    run = case.run(denise_binary, mpiexec, root)
+    assert run.returncode == 0, run.stdout[-3000:]
+    for shot in (1, 2):
+        for k, component in enumerate(("vx", "vy")):
+            expected = observed[shot - 1, k]
+            traces = case.read_su(root / f"su/{component}.su.shot{shot}", gc.NT).astype(float)
+            error = np.linalg.norm(traces - expected) / np.linalg.norm(expected)
+            print("B14/B15 traces", name, shot, component, error)
+            assert error <= B14_LIMIT
+    result = _raw(denise_binary, mpiexec, add_files(gc.fwi_deck(tmp_path / "raw", c, observed, **changes)))
+    error = [np.linalg.norm(a - b) / np.linalg.norm(b) for a, b in zip(result[1].astype(float), gradient)]
+    print("B14/B15", name, result[0] / value - 1.0, error)
+    assert abs(result[0] / value - 1.0) <= B14_LIMIT and max(error) <= B14_LIMIT
+    root = add_files(gc.fwi_deck(tmp_path / "run", c, observed, ITERMAX=2, **changes))
+    run = case.run(denise_binary, mpiexec, root)
+    assert run.returncode == 0, run.stdout[-3000:]
+    values, trials = gc.program_objective(run.stdout), gc.program_objective(run.stdout, "trial model")
+    print("B14/B15", name, values, trials)
+    assert len(values) == 2 and values[1] < values[0]
+    assert min(abs(trial / values[1] - 1.0) for trial in trials) <= B14_LIMIT

@@ -82,6 +82,12 @@ between parameter groups should be preserved. Important paths are:
 - `SOURCE_FILE`: text source geometry. The first line is the source count;
   subsequent records contain x, z, y, time shift, frequency, amplitude,
   azimuth, and source type. Source type 1 is the SH out-of-plane point force.
+  All eight numbers are needed; write decimals with a point, not a comma. A
+  missing, empty or incomplete record stops the program; records beyond the
+  count are ignored.
+- `SIGNAL_FILE`: basename of the source signals for `QUELLART=3`; DENISE appends
+  `_shot_<N>.dat`. One number per time step, nothing else. Fewer values than time
+  steps stop the program; values beyond them are ignored.
 - `REC_FILE`: receiver basename when `READREC=1`; DENISE appends `.dat`. Each
   text line contains x and y in metres, adjusted by `REFREC` and rounded to the
   FD grid.

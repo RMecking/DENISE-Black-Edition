@@ -113,6 +113,7 @@ class Case:
 
 def harness_run(harness: Path, root: Path, task: str, c: Case, models, observed=None, env=None, dt: float = DT) -> dict:
     """One call of the harness; ``models``: list, the first is the base model."""
+    assert not any(case.full_source(s)[6] for s in c.sources), "the harness knows no time shift"
     root.mkdir(parents=True, exist_ok=True)
     (root / "topo").mkdir(exist_ok=True)
     np.asarray(models, float).transpose(0, 1, 3, 2).tofile(root / "models.f64")
