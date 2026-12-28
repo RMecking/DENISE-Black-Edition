@@ -79,11 +79,17 @@ component alone; see `docs/p6_c1_datenweg_01_contract.md`. The offset of the mut
 the straight distance between source and receiver, height difference included.
 
 Choose the sponge (record 205) for the lowest frequency stage: at least two Rayleigh
-wavelengths. The program prints a warning if it is narrower, and goes on. Double the
-width, halve the rate (record 206), and enlarge the model so that the sponge does
-not cover the part of interest. Measured with one shot, Rayleigh velocity about
-275 m/s, error of the traces against a much larger model (values without a limit set
-beforehand):
+wavelengths. An FWI with at least one filtered stage prints a warning if it is
+narrower, and goes on; without a filter, and in forward runs, there is no warning. The
+warning takes the Rayleigh velocity from the uppermost cells of the start model. Over
+a slow top layer on fast ground, low frequencies run faster and their waves are longer
+than that: choose the sponge wider than the warning asks for.
+
+Double the width, halve the rate (record 206), and enlarge the model so that the
+sponge does not cover the part of interest. Measured with one shot, Rayleigh velocity
+about 275 m/s, error of the traces against a much larger model. For 28 m at 10 Hz a
+limit of 5 % had been set beforehand, and it was missed; the other values were measured
+without a limit set beforehand:
 
 | Width of the sponge | unfiltered (20 Hz source) | low pass 15 Hz | low pass 10 Hz |
 | --- | --- | --- | --- |

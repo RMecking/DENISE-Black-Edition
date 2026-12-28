@@ -315,7 +315,8 @@ subject of the forward contract. Known behaviour:
 - A start model outside the bounds aborts only after the first gradient run
   ("no strictly descending valid Trial"), as on the existing path.
 - The rule for the level surface uses the lowest source frequency of all shots
-  with MODE = 1, that of the single shot with MODE = 0. An inversion can
+  with MODE = 1, that of the single shot with MODE = 0. Since P6-C1-DATENWEG-01
+  `FC_END` of every filtered stage counts as well with MODE = 1. An inversion can
   therefore reject a terrain that a forward run accepts.
 - A gradient run takes about 3.2 times as long as a forward run (small model,
   one core).

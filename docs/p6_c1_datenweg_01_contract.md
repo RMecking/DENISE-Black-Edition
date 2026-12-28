@@ -1,6 +1,7 @@
 # P6-C1-DATENWEG-01: frequency stages, data selection and choice of the component over topography
 
-Status: stage 2, candidate, not reviewed. Base
+Status: stage 2, candidate. Independent review of commit `86ff0120` on 2026-12-28:
+passed with conditions, no fault in the program; afterwards only texts were changed. Base
 `3c02f0d64d75d6cde206ec5ce82e694a98081034`.
 Sections 1-5 were written before the first line of program code. Section 5 was
 changed once after that, still before any program output: `FC_END` of two members
@@ -33,6 +34,11 @@ With `PSV_TOPO_C1 = 1` and `MODE = 1` the program now also accepts
 
 No new input record. The forward run (`MODE = 0`) and the flat path do not change.
 With none of these settings active every output is bitwise that of the base.
+
+Two functions of `src/PSV/visco_psv_exact_data_selection.c`, the one that reads the pick
+files and the one with the formula of the time window, are now used by both paths. For
+this they were renamed and declared in `include/fd.h`; no line that computes was
+changed. A later change there affects both paths.
 
 Not in this package: source estimation (`INV_STF`), amplitude weights (records
 171-174), `NORMALIZE`, `TIMEWIN` 2-5, pressure (`QUELLTYPB` 4-7), other misfits,
