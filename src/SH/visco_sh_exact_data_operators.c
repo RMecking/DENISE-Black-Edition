@@ -21,7 +21,7 @@
  * "<prefix><ishot>.dat", the legacy TIMEWIN = 1 file convention. */
 int visco_sh_exact_read_picks(const char *prefix, int ishot, int ntr_glob,
                               float *picks) {
-    char name[STRING_SIZE + 32];
+    char name[STRING_SIZE2 + 32];
     FILE *fp;
     int i, status = 0;
 
@@ -40,6 +40,34 @@ int visco_sh_exact_read_picks(const char *prefix, int ishot, int ntr_glob,
     }
     fclose(fp);
     return status;
+}
+
+/* Offset of a global receiver; binary32 as legacy calc_res, so that ties at
+ * OFFSETC agree. */
+float visco_sh_exact_trace_offset(int **recpos, int global, float source_x,
+        float source_y, float dh) {
+    float xr = (float)recpos[1][global] * dh;
+    float yr = (float)recpos[2][global] * dh;
+    float dx = source_x - xr, dy = source_y - yr;
+    return (float)sqrt((double)(dx * dx + dy * dy));
+}
+
+int visco_sh_exact_offset_muted(float offset, int offset_mute, float offsetc) {
+    return ((offset_mute == 1) && (offset >= offsetc)) ||
+           ((offset_mute == 2) && (offset <= offsetc));
+}
+
+/* Window weights of one trace: 1 on [t_lo, t_hi], exp(-gamma d^2) outside. */
+void visco_sh_exact_window_weights(double *w, int ns, float dt, float gamma,
+        double t_lo, double t_hi) {
+    int k;
+    for (k = 1; k <= ns; ++k) {
+        double t = (double)k * (double)dt;
+        double d = 0.0;
+        if (t > t_hi) d = t - t_hi;
+        else if (t < t_lo) d = t - t_lo;
+        w[k - 1] = (d == 0.0) ? 1.0 : exp(-(double)gamma * d * d);
+    }
 }
 
 /* Diagonal weights w(i, k) of T and M for the local receivers of one shot,
@@ -83,15 +111,9 @@ int visco_sh_exact_data_weights(double *weight, int nrec_local, int ns,
         double *w = weight + (size_t)(i - 1) * (size_t)ns;
         int muted = 0;
 
-        if (offset_mute != 0) {
-            /* binary32 as legacy calc_res, so that ties at OFFSETC agree */
-            float xr = (float)recpos[1][global] * dh;
-            float yr = (float)recpos[2][global] * dh;
-            float dx = source_x - xr, dy = source_y - yr;
-            float offset = (float)sqrt((double)(dx * dx + dy * dy));
-            if ((offset_mute == 1) && (offset >= offsetc)) muted = 1;
-            if ((offset_mute == 2) && (offset <= offsetc)) muted = 1;
-        }
+        if (offset_mute != 0)
+            muted = visco_sh_exact_offset_muted(visco_sh_exact_trace_offset(
+                    recpos, global, source_x, source_y, dh), offset_mute, offsetc);
         if (muted) {
             for (k = 0; k < ns; ++k) w[k] = 0.0;
             continue;
@@ -101,15 +123,8 @@ int visco_sh_exact_data_weights(double *weight, int nrec_local, int ns,
             for (k = 0; k < ns; ++k) w[k] = 1.0;
         } else {
             double p = (double)picks[global];
-            double t_lo = p - (double)twin_minus;
-            double t_hi = p + (double)twin_plus;
-            for (k = 1; k <= ns; ++k) {
-                double t = (double)k * (double)dt;
-                double d = 0.0;
-                if (t > t_hi) d = t - t_hi;
-                else if (t < t_lo) d = t - t_lo;
-                w[k - 1] = (d == 0.0) ? 1.0 : exp(-(double)gamma * d * d);
-            }
+            visco_sh_exact_window_weights(w, ns, dt, gamma,
+                    p - (double)twin_minus, p + (double)twin_plus);
         }
         if (mask_last_sample) w[ns - 1] = 0.0;
     }

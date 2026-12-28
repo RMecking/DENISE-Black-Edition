@@ -121,6 +121,7 @@ extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
 extern int OPT_LS_PARABOLA;
 extern int SH_TOPO_FS;
 extern char SH_TOPO_FS_FILE[STRING_SIZE2];
+extern char SH_WINDOWS_FILE[STRING_SIZE2];
 extern int PSV_TOPO_C1, PSV_TOPO_DEPTH;
 extern char PSV_TOPO_FILE[STRING_SIZE2];
 extern float PSV_TOPO_STRIP, PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE;
@@ -818,6 +819,25 @@ int  c=0, lineno=0, l, nread, next;
 	 case 207 :
 	   if(fscanf(fp_in,"%s =%i",s,&PSV_TOPO_DEPTH)!=2)
 	      err(" P6-C1 record 207 PSV_TOPO_DEPTH is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	    break;
+	 /* SH-FENSTER-01: optional, off if absent, empty or "-".  The rest of
+	  * the line is read, so that an empty value does not take the next
+	  * line.  The final newline goes back for the line count. */
+	 case 208 :
+	    {
+	      char value[STRING_SIZE2+2], extra[2];
+	      if(fscanf(fp_in,"%*[^=\n]")==EOF || getc(fp_in)!='=')
+	         err(" SH-FENSTER-01 record 208 SH_WINDOWS_FILE: the line has no '='. ");
+	      value[0]='\0';
+	      if(fscanf(fp_in,"%*[ \t]")==EOF) break;
+	      if(fscanf(fp_in,"%257[^ \t\r\n]",value)==EOF) break;
+	      if(strlen(value)>=STRING_SIZE2)
+	         err(" SH-FENSTER-01 record 208 SH_WINDOWS_FILE: the file name is longer than 255 characters. ");
+	      fscanf(fp_in,"%*[ \t\r]");
+	      if(fscanf(fp_in,"%1[^\n]",extra)==1)
+	         err(" SH-FENSTER-01 record 208 SH_WINDOWS_FILE: the line has more than one entry after '='. ");
+	      if(strcmp(value,"-")!=0) strcpy(SH_WINDOWS_FILE,value);
+	    }
 	    break;
 	 default:
 	    break;

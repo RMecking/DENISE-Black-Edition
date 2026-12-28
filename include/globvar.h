@@ -44,6 +44,9 @@ int PSV_TOPO_C1 = 0;
 int PSV_TOPO_DEPTH = 0;           /* record 207, P6-C1-OBERFLAECHE-01: y column = depth below the surface */
 char PSV_TOPO_FILE[STRING_SIZE2] = "";
 float PSV_TOPO_STRIP = 0.0f, PSV_TOPO_SPONGE_W = 0.0f, PSV_TOPO_SPONGE_RATE = 0.0f;
+/* SH-FENSTER-01 record 208: table of time windows of the exact visco-SH FWI,
+ * empty = off (previous behaviour) */
+char SH_WINDOWS_FILE[STRING_SIZE2] = "";
 /* A-1 records 150-153: M9 MODE=2 image conditioning, 0 = off */
 int RTM_ILLUM = 0, RTM_IMAGE_IMPEDANCE = 0, RTM_IMAGE_LAPLACE = 0;
 float RTM_ILLUM_EPS = 0.0f;
