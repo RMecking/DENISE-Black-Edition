@@ -181,6 +181,7 @@ DENISE += alloc_fwiPSV.c \
 	  psv_topo_c1_adjoint.c \
 	  psv_topo_c1_fwi.c \
 	  psv_topo_c1_sbp.c \
+	  psv_topo_c1_select.c \
 	  psv_topo_c1_setup.c \
 	  psv_topo_c1_step.c \
 	  RTM_PSV.c \

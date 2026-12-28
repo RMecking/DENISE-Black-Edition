@@ -1,7 +1,8 @@
 """Test cases, perturbations and an independent adjoint for the
 P6-C1-GRADIENT-01 tests (docs/p6_c1_gradient_01_contract.md, section 6), for
 receivers on the surface (docs/p6_c1_oberflaeche_01_contract.md, section 4) and
-for forces there (docs/p6_c1_oberflaeche_02_contract.md, section 4).
+for forces there (docs/p6_c1_oberflaeche_02_contract.md, section 4).  Choice of the
+data: psv_topo_c1_select_case.py.
 
 Model arrays are [class (Vp, Vs, rho), column, row]; the harness files hold
 [class, row, column].
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -111,8 +113,23 @@ class Case:
                        sponge_w=SPONGE_W, sponge_rate=SPONGE_RATE), **changes}
 
 
-def harness_run(harness: Path, root: Path, task: str, c: Case, models, observed=None, env=None, dt: float = DT) -> dict:
-    """One call of the harness; ``models``: list, the first is the base model."""
+def build_harness(repository_root: Path, output: Path) -> Path:
+    compiler = shutil.which("mpicc")
+    assert compiler, "mpicc is required for the P6-C1 harness"
+    sources = ["tests/utilities/psv_topo_c1_gradient_harness.c", "src/PSV/visco_psv_exact_data_selection.c",
+               *(f"src/PSV/psv_topo_c1{s}.c" for s in ("", "_adjoint", "_sbp", "_select", "_setup", "_step")),
+               *(f"src/{s}.c" for s in ("apply_tdfilt", "inseis", "rd_sour", "receiver", "timedomain_filt", "util", "wavelet")),
+               *(f"libcseife/{s}.c" for s in ("cseife", "cseife_rekfl", "cseife_rfk"))]
+    run = subprocess.run([compiler, "-std=gnu99", "-O2", "-fcommon", *(f"-I{repository_root / d}" for d in ("include", "libcseife")),
+                          *(str(repository_root / s) for s in sources), "-o", str(output), "-lm"],
+                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert run.returncode == 0, run.stdout
+    return output
+
+
+def harness_run(harness: Path, root: Path, task: str, c: Case, models, observed=None, env=None, dt: float = DT,
+                files: dict | None = None) -> dict:
+    """One call of the harness; ``models``: list, the first is the base model; ``files``: further text files."""
     assert not any(case.full_source(s)[6] for s in c.sources), "the harness knows no time shift"
     root.mkdir(parents=True, exist_ok=True)
     (root / "topo").mkdir(exist_ok=True)
@@ -123,6 +140,8 @@ def harness_run(harness: Path, root: Path, task: str, c: Case, models, observed=
     # all digits: the reference must see the same positions and heights
     (root / "receiver.dat").write_text("".join(f"{x:.17g} {y:.17g}\n" for x, y in c.receivers), encoding="ascii")
     (root / "topo/profile.txt").write_text("".join(f"{x:.17g} {h:.17g}\n" for x, h in c.profile), encoding="ascii")
+    for name, text in (files or {}).items():
+        (root / name).write_text(text, encoding="ascii")
     run = subprocess.run([str(harness), task, *map(str, (NX, NY, DH, dt, NT, STRIP, SPONGE_W, SPONGE_RATE, ns, nr))],
                          cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600,
                          env={**os.environ, **(env or {})})
@@ -145,20 +164,22 @@ def observe(harness: Path, root: Path, c: Case, target=None, dt: float = DT) -> 
     return harness_run(harness, root, "objective", c, models, dt=dt)["traces"][0].transpose(0, 3, 1, 2).astype("<f4")
 
 
-def study(harness: Path, root: Path, c: Case, seed: int, workers: int, keys=None) -> dict:
+def study(harness: Path, root: Path, c: Case, seed: int, workers: int, keys=None, files=None, adjoint_source=None) -> dict:
     """P3-P7 of one case and seed: for every direction the dot product of the
-    whole chain and the errors of the central differences of J and of the data."""
+    whole chain and the errors of the central differences of J and of the data.
+    ``files``, ``adjoint_source``: choice of the data, traces of the program -> q."""
     observed = observe(harness, root / "observed", c)
-    base = harness_run(harness, root / "gradient", "gradient", c, [c.model], observed)
+    base = harness_run(harness, root / "gradient", "gradient", c, [c.model], observed, files=files)
     residual = base["traces"][0] - observed.transpose(0, 2, 3, 1)
     residual[:, :, 0] = 0.0
+    q = residual if adjoint_source is None else adjoint_source(base["traces"][0], root / "gradient")
     directions = {k: d for k, d in c.directions(seed).items() if keys is None or k in keys}
     names = list(directions)
     pairs = [(k, h) for k in names for h in STEPS]
 
     def tangent(part):
         run = harness_run(harness, root / f"tangent{part}", "tangent", c,
-                          [c.model, *(directions[k] for k in names[part::workers])], observed)
+                          [c.model, *(directions[k] for k in names[part::workers])], observed, files=files)
         return dict(zip(names[part::workers], run["traces"]))
 
     def differences(part):
@@ -166,7 +187,8 @@ def study(harness: Path, root: Path, c: Case, seed: int, workers: int, keys=None
         if not mine:
             return out
         run = harness_run(harness, root / f"objective{part}", "objective", c,
-                          [c.model, *(c.model + s * h * directions[k] for k, h in mine for s in (1, -1))], observed)
+                          [c.model, *(c.model + s * h * directions[k] for k, h in mine for s in (1, -1))], observed,
+                          files=files)
         for n, (k, h) in enumerate(mine):
             a, b = 1 + 2 * n, 2 + 2 * n
             out[k, h] = (run["J"][a] - run["J"][b]) / (2 * h), (run["traces"][a] - run["traces"][b]) / (2 * h)
@@ -178,7 +200,7 @@ def study(harness: Path, root: Path, c: Case, seed: int, workers: int, keys=None
     out = {}
     for k in names:
         slope, lin = float((base["gradient"] * directions[k]).sum()), tangents[k]
-        out[k] = dict(slope=slope, J=float(base["J"][0]), chain=abs(float((lin * residual).sum()) / slope - 1.0),
+        out[k] = dict(slope=slope, J=float(base["J"][0]), chain=abs(float((lin * q).sum()) / slope - 1.0),
                       objective=[abs(quotients[k, h][0] / slope - 1.0) for h in STEPS],
                       data=[float(np.linalg.norm(quotients[k, h][1] - lin) / np.linalg.norm(lin)) for h in STEPS])
     return dict(J=float(base["J"][0]), contrast=float(np.linalg.norm(residual) / np.linalg.norm(observed)), directions=out)
@@ -229,14 +251,15 @@ class AdjointReference(case.Reference):
         return (self.H * ((self.Js * xx) @ self.dx.T + self.Dm @ a),
                 self.Hh * (self.Dhm @ b - (self.Jxy * xy) @ self.dx))
 
-    def gradient(self, nt, sources, receivers, observed):
-        """J and its gradient [class, column, row] for one shot; observed: (vx, vy)."""
+    def gradient(self, nt, sources, receivers, observed, weight=1.0):
+        """J and its gradient [class, column, row] for one shot; observed: (vx, vy), weight: of the residual."""
         src, rx, ry = self.acquisition(nt, sources, receivers)
         self.tape = []
         vx, vy = self.run(nt, sources, receivers)
         tape, self.tape = self.tape, None
         r = np.array([vx, vy]) - np.asarray(observed, float)
         r[:, :, 0] = 0.0
+        value, r = 0.5 * float(((weight * r) ** 2).sum()), weight * weight * r
         a = self.zeros()
         g11, g12, gmu = np.zeros_like(self.c11), np.zeros_like(self.c11), np.zeros_like(self.mu)
         grx, gry = np.zeros_like(self.rx), np.zeros_like(self.ry)
@@ -259,7 +282,7 @@ class AdjointReference(case.Reference):
             gry -= a["vy"] * by / self.ry * ky
             for k, v in zip(("sxx", "syy", "sxy"), self.KT(bx * a["vx"], by * a["vy"])):
                 a[k] += v
-        return 0.5 * float((r ** 2).sum()), self.to_model(g11, g12, gmu, grx, gry)
+        return value, self.to_model(g11, g12, gmu, grx, gry)
 
     def to_model(self, g11, g12, gmu, grx, gry):
         """Transposed material map: averages, moduli, resampling."""

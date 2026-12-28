@@ -91,8 +91,9 @@ static void read_kill_row(int ishot, int nsrc_glob, int ntr_glob, int *kill) {
     fclose(fp);
 }
 
-/* PICKS_FILE<ishot>.dat: one first-arrival time (s) per global receiver. */
-static void read_picks(int ishot, int ntr_glob, double *picks) {
+/* PICKS_FILE<ishot>.dat: one first-arrival time (s) per global receiver.
+ * Also used by psv_topo_c1_select.c, as is the weight below. */
+void visco_psv_exact_read_picks(int ishot, int ntr_glob, double *picks) {
     char name[STRING_SIZE + 32];
     FILE *fp;
     int i;
@@ -111,7 +112,7 @@ static void read_picks(int ishot, int ntr_glob, double *picks) {
 }
 
 /* w_T * m_k at physical sample k (1..ns) for pick p. */
-static double sample_weight(int k, int ns, double p) {
+double visco_psv_exact_sample_weight(int k, int ns, double p) {
     double w = 1.0;
     if (k == 1 || (TIME_FILT && k == ns)) return 0.0;
     if (TIMEWIN == 1) {
@@ -139,7 +140,7 @@ static void accumulate_norm2(float **read, int ntr_glob, int ns,
         for (i = 1; i <= ntr_glob; i++) {
             if (!kept[i]) continue;
             for (k = 1; k <= ns; k++) {
-                double v = sample_weight(k, ns, picks[i]) * (double)read[i][k];
+                double v = visco_psv_exact_sample_weight(k, ns, picks[i]) * (double)read[i][k];
                 norm2[i] += v * v;
             }
         }
@@ -168,7 +169,7 @@ static double weighted_residual(float **data, float **synthetic, float **diff,
         int g = recpos_loc[3][i];
         for (k = 1; k <= ns; k++) {
             float r = synthetic[i][k] - data[i][k];
-            double w = trace_weight[g] * sample_weight(k, ns, picks[g]);
+            double w = trace_weight[g] * visco_psv_exact_sample_weight(k, ns, picks[g]);
             double wr = w * (double)r;
             float source = (float)(w * wr);
             finite &= isfinite(source) && isfinite(wr * wr);
@@ -243,7 +244,7 @@ static struct selection_entry *shot_entry(int **recpos, int ntr_glob,
             kill = ivector(1, ntr_glob);
             read_kill_row(ishot, nsrc_glob, ntr_glob, kill);
         }
-        if (TIMEWIN == 1) read_picks(ishot, ntr_glob, e->picks);
+        if (TIMEWIN == 1) visco_psv_exact_read_picks(ishot, ntr_glob, e->picks);
         else for (i = 1; i <= ntr_glob; i++) e->picks[i] = 0.0;
         for (i = 1; i <= ntr_glob; i++) {
             float offset = trace_offset(recpos, i, srcpos, ishot);
@@ -336,7 +337,7 @@ void visco_psv_exact_selection_operator(struct seisPSVfwi *fwi, int **recpos,
     finish_trace_weights(e, fill, norm2, nkept);
     for (i = 1; i <= ntr_glob; i++)
         for (k = 1; k <= ns; k++) {
-            double x = e->trace_weight[i] * sample_weight(k, ns, e->picks[i]);
+            double x = e->trace_weight[i] * visco_psv_exact_sample_weight(k, ns, e->picks[i]);
             w[(size_t)(i - 1) * ns + (k - 1)] = x;
             w[((size_t)ntr_glob + (i - 1)) * ns + (k - 1)] = x;
         }
@@ -359,7 +360,7 @@ void visco_psv_exact_data_selection_stage(int stage, int **recpos, int ntr_glob,
     if (TIMEWIN == 1 && readrec != 2) {
         double *picks = dvector(1, ntr_glob);
         int ishot;
-        for (ishot = 1; ishot <= nsrc_glob; ishot++) read_picks(ishot, ntr_glob, picks);
+        for (ishot = 1; ishot <= nsrc_glob; ishot++) visco_psv_exact_read_picks(ishot, ntr_glob, picks);
         free_dvector(picks, 1, ntr_glob);
     }
     if (readrec != 2) {

@@ -21,24 +21,24 @@ static double *array(size_t n) {
 	return a;
 }
 
-/* J = 1/2 sum r^2 over the samples 2..NT; d and r: [2 (k NT + n)] = vx and
- * [.. + 1] = vy of receiver k, sample n + 1.  One order of summation for the
- * gradient run and the trial steps; r may be NULL. */
+/* J = 1/2 sum (w (d - d_obs))^2 over the samples 2..NT and the adjoint source
+ * r = w^2 (d - d_obs); d and r: [2 (k NT + n)] = vx and [.. + 1] = vy of
+ * receiver k, sample n + 1.  Data with w = 0 are not looked at.  One order of
+ * summation for the gradient run and the trial steps; r: zeroed or NULL. */
 static double misfit(const struct psv_c1_problem *p, int nt, const double *d, double *r) {
 	double sum = 0.0;
 	int k, n;
 	if (psv_topo_c1_traces) memcpy(psv_topo_c1_traces, d, (size_t)2 * p->ntr * nt * sizeof(double));   /* tests */
 	for (k = 0; k < p->ntr; k++) {
 		double trace = 0.0;
-		for (n = 0; n < nt; n++) {
+		for (n = 1; n < nt; n++) {
 			size_t at = 2 * ((size_t)k * nt + n);
-			double x = 0.0, y = 0.0;
-			if (n > 0) {
-				x = d[at] - (double)p->ox[k + 1][n + 1];
-				y = d[at + 1] - (double)p->oy[k + 1][n + 1];
-			}
+			double w = p->weight ? p->weight[(size_t)k * nt + n] : 1.0, x = 0.0, y = 0.0;
+			if (w == 0.0) continue;
+			if (p->ox) x = w * (d[at] - (double)p->ox[k + 1][n + 1]);
+			if (p->oy) y = w * (d[at + 1] - (double)p->oy[k + 1][n + 1]);
 			trace += x * x + y * y;
-			if (r) { r[at] = x; r[at + 1] = y; }
+			if (r) { r[at] = w * x; r[at + 1] = w * y; }
 		}
 		sum += trace;
 	}
@@ -269,7 +269,7 @@ double psv_topo_c1_gradient(const struct psv_c1_problem *p, double *const grad[3
 		forward_run(g, &shot, start(k, count, NT), start(k + 1, count, NT), k == count - 1 ? store : NULL, size, d);
 	}
 	value = misfit(p, NT, d, r);
-	if (!isfinite(value)) err(" P6-C1 gradient: the wavefield is not finite; simulation is unstable. ");
+	if (!isfinite(value)) err(" P6-C1 gradient: J is not finite: the simulation is unstable or the observed data hold invalid values. ");
 
 	for (k = count - 1; k >= 0; k--) {
 		int from = start(k, count, NT), to = start(k + 1, count, NT);

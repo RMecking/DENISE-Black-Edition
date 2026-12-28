@@ -12,7 +12,14 @@
  *              traces.f64; the tangent run is written out here
  *   dots       dot products of one time step, of the material map and of the
  *              sampling at the receivers of shot 1
- * traces: block, shot, receiver, sample, vx/vy.  Prints one JSON object. */
+ * traces: block, shot, receiver, sample, vx/vy.  Prints one JSON object.
+ *
+ * With a file select.txt (P6-C1-DATENWEG-01) the data of every shot are chosen
+ * by the function of the program: TIME_FILT ORDER FC_START FC_END TIMEWIN GAMMA
+ * TWIN- TWIN+ OFFSET_MUTE OFFSETC TRKILL QUELLTYPB; picks<shot>.dat, kill.dat.
+ * Then also written: used.f32, what the objective uses (observed data as in
+ * observed.f32, then the source signal of every shot), separate.f32, the same
+ * from own calls of apply_tdfilt. */
 
 #include "fd.h"
 #include "globvar.h"
@@ -24,7 +31,8 @@ int MYID = 0;
 static struct psv_topo_c1 grid, *g = &grid;
 static struct acq q;
 static double *models, *shots;
-static float **ox[64], **oy[64];
+static float **ox[64], **oy[64], **signals[64];
+static double *weight[64];
 static int blocks, nsrc, ntr;
 static size_t cells;
 
@@ -67,8 +75,45 @@ static struct psv_c1_problem problem(int block, int shot) {
 	for (c = 0; c < 3; c++) p.model[c] = models + ((size_t)block * 3 + c) * cells;
 	for (k = 0; k < cells; k++) p.vs_level = fmax(p.vs_level, models[cells + k]);
 	p.acq = &q; p.ishot = shot; p.nsrc = nsrc; p.ntr = ntr;
-	p.ox = ox[shot]; p.oy = oy[shot];
+	p.ox = QUELLTYPB == 2 ? NULL : ox[shot]; p.oy = QUELLTYPB == 3 ? NULL : oy[shot];
+	p.weight = weight[shot]; q.signals = signals[shot];
 	return p;
+}
+
+static void append(FILE *fp, float **a, int rows) {
+	int k;
+	for (k = 1; k <= rows; k++) if (fwrite(&a[k][1], sizeof(float), NT, fp) != (size_t)NT) err("output file");
+}
+/* filter, window, mutes and component as in the inversion */
+static void select_data(FILE *in) {
+	FILE *used = fopen("used.f32", "wb"), *separate = fopen("separate.f32", "wb");
+	float **own_signals[64];
+	int s, k;
+	if (fscanf(in, "%d %d %f %f %d %f %f %f %d %f %d %d", &TIME_FILT, &ORDER, &FC_START, &FC_END, &TIMEWIN, &GAMMA,
+	           &TWLENGTH_MINUS, &TWLENGTH_PLUS, &OFFSET_MUTE, &OFFSETC, &TRKILL, &QUELLTYPB) != 12) err("select.txt");
+	MODE = 1;
+	strcpy(PICKS_FILE, "picks"); strcpy(TRKILL_FILE, "kill.dat");
+	psv_topo_c1_select_check(1, &q, nsrc, ntr);
+	for (s = 1; s <= nsrc; s++) {
+		struct psv_c1_problem p;
+		float **own[3], **from[3], **local = matrix(1, 8, 1, 1);
+		for (k = 1; k <= 8; k++) local[k][1] = q.srcpos[k][s];
+		signals[s] = wavelet(local, 1, s);
+		from[0] = ox[s]; from[1] = oy[s]; from[2] = signals[s];
+		for (k = 0; k < 3; k++) {
+			int rows = k < 2 ? ntr : 1;
+			own[k] = matrix(1, rows, 1, NT);
+			memcpy(&own[k][1][1], &from[k][1][1], (size_t)rows * NT * sizeof(float));
+			if (TIME_FILT) apply_tdfilt(own[k], rows, NT, ORDER, FC_END, FC_START);
+		}
+		p = problem(0, s);
+		psv_topo_c1_select_shot(&p, 1);
+		weight[s] = p.weight;
+		own_signals[s] = own[2];
+		for (k = 0; k < 2; k++) { append(used, from[k], ntr); append(separate, own[k], ntr); }
+	}
+	for (s = 1; s <= nsrc; s++) { append(used, signals[s], 1); append(separate, own_signals[s], 1); }
+	fclose(in); fclose(used); fclose(separate);
 }
 
 /* rows of the five fields vx, vy, sxx, syy, sxy or c11, c12, c66, bx, by */
@@ -257,9 +302,10 @@ static void dots(void) {
 }
 
 int main(int argc, char **argv) {
-	size_t bytes, trace;
+	size_t bytes, trace, at;
 	float *obs;
 	double *value, *traces;
+	FILE *selection;
 	int s, k, n, b, c;
 	MPI_Init(&argc, &argv);
 	FP = stderr;
@@ -268,7 +314,7 @@ int main(int argc, char **argv) {
 	NX = atoi(argv[2]); NY = atoi(argv[3]); DH = atof(argv[4]); DT = atof(argv[5]); NT = atoi(argv[6]); NDT = 1;
 	PSV_TOPO_STRIP = atof(argv[7]); PSV_TOPO_SPONGE_W = atof(argv[8]); PSV_TOPO_SPONGE_RATE = atof(argv[9]);
 	nsrc = atoi(argv[10]); ntr = atoi(argv[11]);
-	RUN_MULTIPLE_SHOTS = 1; READREC = 1; QUELLART = 1; N_ORDER = 0;
+	RUN_MULTIPLE_SHOTS = 1; READREC = 1; QUELLART = 1; N_ORDER = 0; QUELLTYPB = 1;
 	strcpy(REC_FILE, "receiver"); strcpy(PSV_TOPO_FILE, "topo/profile.txt");
 	cells = (size_t)NX * NY;
 	models = load("models.f64", &bytes);
@@ -278,23 +324,27 @@ int main(int argc, char **argv) {
 	q.srcpos = matrix(1, 8, 1, nsrc); q.signals = matrix(1, 1, 1, NT);
 	for (s = 1; s <= nsrc; s++) {
 		set_shot(s);
+		signals[s] = q.signals;
 		ox[s] = matrix(1, ntr, 1, NT); oy[s] = matrix(1, ntr, 1, NT);
 		for (k = 0; k < ntr; k++) for (n = 0; n < NT; n++) {
 			ox[s][k + 1][n + 1] = obs[(((size_t)(s - 1) * 2) * ntr + k) * NT + n];
 			oy[s][k + 1][n + 1] = obs[(((size_t)(s - 1) * 2 + 1) * ntr + k) * NT + n];
 		}
 	}
+	selection = fopen("select.txt", "r");
+	if (selection) select_data(selection);
 	trace = (size_t)2 * ntr * NT;
 	if (strcmp(argv[1], "objective") == 0 || strcmp(argv[1], "gradient") == 0) {
 		int gradient = argv[1][0] == 'g';
-		double *grad[3], *all = zeros(3 * cells);
+		double *grad[3], *all = zeros(3 * cells), *one = zeros(3 * cells);
 		if (gradient) blocks = 1;
 		value = zeros(blocks); traces = zeros(trace * nsrc * blocks);
-		for (c = 0; c < 3; c++) grad[c] = all + c * cells;
+		for (c = 0; c < 3; c++) grad[c] = one + c * cells;
 		for (b = 0; b < blocks; b++) for (s = 1; s <= nsrc; s++) {
 			struct psv_c1_problem p = problem(b, s);
 			psv_topo_c1_traces = traces + trace * ((size_t)b * nsrc + s - 1);
 			value[b] += gradient ? psv_topo_c1_gradient(&p, grad, NULL) : psv_topo_c1_objective(&p);
+			for (at = 0; gradient && at < 3 * cells; at++) { all[at] += one[at]; one[at] = 0.0; }   /* as in the program */
 		}
 		save("objective.f64", value, blocks);
 		save("traces.f64", traces, trace * nsrc * blocks);

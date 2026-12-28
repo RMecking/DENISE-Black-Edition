@@ -69,6 +69,30 @@ The program then writes one value per shot and their sum for every workflow
 stage to `<MISFIT_LOG_FILE>.objective`, without gradient, line search or model
 update; see `docs/sh_objective_only_01_contract.md`.
 
+### P/SV over topography: frequency stages and sponge width
+
+With `PSV_TOPO_C1 = 1` (elastic, one process) forward runs and FWI follow a smooth
+surface; see `docs/p6_c1_vorwaerts_01_contract.md`. In FWI each workflow stage may
+have its own filter (`TIME_FILT` 1), time window (`TIMEWIN` 1) and offset mute;
+`TRKILL` 1 removes traces and `QUELLTYPB` 2 or 3 uses the vertical or the horizontal
+component alone; see `docs/p6_c1_datenweg_01_contract.md`. The offset of the mute is
+the straight distance between source and receiver, height difference included.
+
+Choose the sponge (record 205) for the lowest frequency stage: at least two Rayleigh
+wavelengths. The program prints a warning if it is narrower, and goes on. Double the
+width, halve the rate (record 206), and enlarge the model so that the sponge does
+not cover the part of interest. Measured with one shot, Rayleigh velocity about
+275 m/s, error of the traces against a much larger model (values without a limit set
+beforehand):
+
+| Width of the sponge | unfiltered (20 Hz source) | low pass 15 Hz | low pass 10 Hz |
+| --- | --- | --- | --- |
+| 28 m | 2.0 / 2.5 % | 4.3 / 5.5 % | 6.7 / 8.6 % |
+| 42 m | 0.8 / 1.0 % | 2.0 / 2.4 % | 3.9 / 4.6 % |
+| 56 m | 0.4 / 0.5 % | 1.1 / 1.2 % | 2.5 / 2.8 % |
+
+First value: all traces; second: vertical traces more than 5 m from the source.
+
 ## Inputs and outputs
 
 The main input file is parsed positionally by `read_par.c`: the order of its
