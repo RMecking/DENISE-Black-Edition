@@ -206,6 +206,7 @@ static void exact_objective_multi_shot(
         if (exact_sh_agc(LNORM)) shot_request.agc = request->agc;
         shot_request.ncc_scope = NKK_SCOPE;          /* SH-S4 */
         shot_request.ncc_floor = exact_sh_s4_floor();
+        shot_request.windows = visco_sh_exact_windows();     /* SH-FENSTER-01 */
         if (visco_sh_exact_stf_active() && (LNORM == 2)) {
             head[1] = stf_phi;
         } else {
@@ -214,6 +215,10 @@ static void exact_objective_multi_shot(
             shot_status = visco_sh_exact_objective_shot(
                     &shot_request, &shot_result);
             if (shot_status == 0) head[1] = shot_result.objective;
+            if (shot_status == 0)
+                shot_status = visco_sh_exact_windows_record(request->acquisition,
+                        ishot, nrec_local, nrec_global, request->ns,
+                        request->legacy_fwi_seismogram->sectionvzdata);
         }
     }
     free(data_weight);

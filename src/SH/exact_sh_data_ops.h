@@ -35,10 +35,12 @@ static inline int exact_sh_s2_config_valid(void) {
 }
 
 /* Data weights are needed for the window, the mask, and with TIME_FILT = 1
- * for the excluded last sample (Owner decision 2026-11-21). */
+ * for the excluded last sample (Owner decision 2026-11-21), and for the
+ * windows of a table (SH-FENSTER-01). */
 static inline int exact_sh_s2_weighted(void) {
     extern int TIME_FILT, TIMEWIN, OFFSET_MUTE;
-    return (TIME_FILT == 1) || (TIMEWIN != 0) || (OFFSET_MUTE != 0);
+    return (TIME_FILT == 1) || (TIMEWIN != 0) || (OFFSET_MUTE != 0) ||
+            (visco_sh_exact_windows() != NULL);
 }
 
 /* TIME_FILT = 1: filter the local source signals (after the QUELLART = 6
@@ -60,7 +62,9 @@ static inline int exact_sh_s2_filter_shot(float **signals, int nsrc_local,
 }
 
 /* Data weights of one shot (NULL when no data-space operator is on).  The
- * offset uses source column ishot, as legacy calc_res.  Local status. */
+ * offset uses source column ishot, as legacy calc_res.  With the windows of a
+ * table the block of all windows; its first part, window 1, is what the source
+ * estimation of SH-S3 reads.  Local status. */
 static inline int exact_sh_s2_shot_weights(const struct acq *acquisition,
         int ishot, int nrec_local, int nrec_global, int ns, double **weight) {
     extern int TIME_FILT, TIMEWIN, OFFSET_MUTE;
@@ -71,6 +75,9 @@ static inline int exact_sh_s2_shot_weights(const struct acq *acquisition,
 
     *weight = NULL;
     if (!exact_sh_s2_weighted()) return 0;
+    if (visco_sh_exact_windows() != NULL)
+        return visco_sh_exact_windows_shot_weights(acquisition, ishot,
+                nrec_local, nrec_global, ns, weight);
     *weight = (double *)malloc((size_t)(nrec_local > 0 ? nrec_local : 1) *
                                (size_t)ns * sizeof(double));
     if (*weight == NULL) return -2;

@@ -333,7 +333,7 @@ int visco_sh_exact_stf_prepare_shot(
                 local = -5;
                 fprintf(stderr, "Exact SH STF: stage %d shot %d: no trace (or no weight) "
                         "left for the source estimation (OFFSETC_STF, OFFSET_MUTE, "
-                        "TIMEWIN); eps = %e\n", stfs.stage, ishot, stfs.eps[ishot]);
+                        "TIMEWIN, SH_WINDOWS_FILE); eps = %e\n", stfs.stage, ishot, stfs.eps[ishot]);
             }
         }
         if ((local == 0) && (stfs.mode == 3) && stfs.fixed_set[ishot]) {

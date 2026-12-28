@@ -103,8 +103,16 @@ static int exact_shot_preflight(
         return -1;
     /* SH-S2: weights are supplied exactly when a data-space operator is on
      * (window, mask, or the excluded last sample under TIME_FILT = 1). */
-    if (((TIME_FILT == 1) || (TIMEWIN != 0) || (OFFSET_MUTE != 0)) !=
-            (request->data_weight != NULL))
+    if (request->windows == NULL) {
+        if (((TIME_FILT == 1) || (TIMEWIN != 0) || (OFFSET_MUTE != 0)) !=
+                (request->data_weight != NULL))
+            return -1;
+    } else if ((TIMEWIN != 0) ||
+            /* SH-FENSTER-01: windows of a table instead of that of TIMEWIN;
+             * they always need weights. */
+            !exact_sh_windows_valid(request->windows->count, request->windows->factor,
+                    request->windows->trace, request->data_weight, LNORM,
+                    request->ncc_scope))
         return -1;
     if (!exact_sh_local_receivers_valid(request->acquisition->recpos_loc,
             request->nrec_local, request->seismogram->sectionvz,
@@ -245,6 +253,17 @@ reconcile_reverse_inputs:
                 request->seismogram->sectionvz, request->observed_vz,
                 request->data_weight, bar_receiver, &local_objective) != 0) {
             status = exact_sh_abort_phase(denise_sh_group_comm(), "SH-S4b AGC reduction", -2);
+            goto cleanup;
+        }
+    } else if (request->windows != NULL) {
+        /* SH-FENSTER-01: sum over the windows of the table; their adjoint
+         * sources add up at the receiver, the reverse sweep is unchanged. */
+        if (exact_sh_ncc_windows_shot(denise_sh_group_comm(), request->ncc_floor,
+                request->windows->count, request->windows->factor,
+                request->nrec_local, NT, request->seismogram->sectionvz,
+                request->observed_vz, request->data_weight, bar_receiver,
+                request->windows->trace, &local_objective) != 0) {
+            status = exact_sh_abort_phase(denise_sh_group_comm(), "SH-FENSTER-01 shot misfit reduction", -2);
             goto cleanup;
         }
     } else if (LNORM == 5) {

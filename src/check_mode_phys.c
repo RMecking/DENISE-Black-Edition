@@ -25,6 +25,7 @@ void check_mode_phys(){
         extern float NKK_FLOOR, AGC_HALF_WINDOW, AGC_FLOOR_REL;
         extern int SH_TOPO_FS, NPROCX, NPROCY;
         extern char SH_TOPO_FS_FILE[STRING_SIZE2];
+        extern char SH_WINDOWS_FILE[STRING_SIZE2];
 
         if (MYID==0){
 
@@ -73,6 +74,11 @@ void check_mode_phys(){
 			err(" SH-S4b records 178-179 must be 0 outside the exact visco-SH FWI. ");
 		if((NKK_SCOPE!=0 || NKK_FLOOR!=0.0f) && !((PHYSICS==5)&&(MODE==1)&&(L>0)))
 			err(" SH-S4 records 176-177 (NKK_SCOPE, NKK_FLOOR) must be 0 outside the exact visco-SH FWI (PHYSICS=5, MODE=1, L>0). ");
+
+		/* SH-FENSTER-01 record 208 acts only in the exact visco-SH FWI; the
+		 * table is checked by the exact driver. */
+		if(SH_WINDOWS_FILE[0]!='\0' && !((PHYSICS==5)&&(MODE==1)&&(L>0)))
+			err(" SH-FENSTER-01 record 208 (SH_WINDOWS_FILE) must be absent, empty or '-' outside the exact visco-SH FWI (PHYSICS=5, MODE=1, L>0). ");
 
 		/* A-1 records 150-153 exist only on the M9 elastic P/SV MODE=2 path. */
 		if(!((PHYSICS==1)&&(MODE==2))&&

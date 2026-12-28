@@ -30,8 +30,16 @@ static int exact_objective_shot_preflight(
         return -1;
     /* SH-S2: weights are supplied exactly when a data-space operator is on
      * (window, mask, or the excluded last sample under TIME_FILT = 1). */
-    if (((TIME_FILT == 1) || (TIMEWIN != 0) || (OFFSET_MUTE != 0)) !=
-            (request->data_weight != NULL))
+    if (request->windows == NULL) {
+        if (((TIME_FILT == 1) || (TIMEWIN != 0) || (OFFSET_MUTE != 0)) !=
+                (request->data_weight != NULL))
+            return -1;
+    } else if ((TIMEWIN != 0) ||
+            /* SH-FENSTER-01: windows of a table instead of that of TIMEWIN;
+             * they always need weights. */
+            !exact_sh_windows_valid(request->windows->count, request->windows->factor,
+                    request->windows->trace, request->data_weight, LNORM,
+                    request->ncc_scope))
         return -1;
     if (!exact_sh_local_receivers_valid(request->acquisition->recpos_loc,
             request->nrec_local, request->seismogram->sectionvz,
@@ -74,6 +82,13 @@ int visco_sh_exact_objective_shot(
                 request->seismogram->sectionvz, request->observed_vz,
                 request->data_weight, NULL, &local_objective) != 0)
             return exact_sh_abort_phase(denise_sh_group_comm(), "SH-S4b AGC reduction", -2);
+    } else if (request->windows != NULL) {
+        if (exact_sh_ncc_windows_shot(denise_sh_group_comm(), request->ncc_floor,
+                request->windows->count, request->windows->factor,
+                request->nrec_local, NT, request->seismogram->sectionvz,
+                request->observed_vz, request->data_weight, NULL,
+                request->windows->trace, &local_objective) != 0)
+            return exact_sh_abort_phase(denise_sh_group_comm(), "SH-FENSTER-01 shot misfit reduction", -2);
     } else if (LNORM == 5) {
         if (exact_sh_ncc_shot(denise_sh_group_comm(), request->ncc_scope,
                 request->ncc_floor, request->nrec_local, NT,

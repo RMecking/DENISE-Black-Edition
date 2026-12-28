@@ -249,6 +249,7 @@ extern char INV_MODELFILE[STRING_SIZE];
 extern int POS[3], NPROCX, NPROCY, FREE_SURF, BOUNDARY;
 extern char MISFIT_LOG_FILE[STRING_SIZE];
 extern char PICKS_FILE[STRING_SIZE];
+extern char SH_WINDOWS_FILE[STRING_SIZE2];   /* SH-FENSTER-01 record 208 */
 extern float GAMMA, TWLENGTH_MINUS, TWLENGTH_PLUS, OFFSETC;
 extern int ORDER;
 extern char *FILEINP1;
@@ -557,6 +558,12 @@ MPI_Allreduce(&stagemax,&min_stagemax,1,MPI_INT,MPI_MIN,MPI_COMM_WORLD);
 MPI_Allreduce(&stagemax,&max_stagemax,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
 exact_sh_require_collective_success(stagemax<1 || min_stagemax!=max_stagemax,
         "Exact viscoelastic SH FWI requires the same nonempty workflow on every rank.");
+if(SH_WINDOWS_FILE[0]!='\0'){
+    /* SH-FENSTER-01: window table, contract sections 2 and 5. */
+    char reason[8*STRING_SIZE2];
+    exact_status=visco_sh_exact_windows_load(SH_WINDOWS_FILE,stagemax,reason,sizeof(reason));
+    exact_sh_require_collective_success(exact_status,reason);
+}
 for(nstage=1;nstage<=stagemax;nstage++){
     FP_stage=fopen(FILEINP1,"r");
     exact_sh_require_collective_success(FP_stage==NULL,
@@ -591,6 +598,12 @@ for(nstage=1;nstage<=stagemax;nstage++){
             "control or parameter (TIME_FILT 0/1 with ORDER >= 1 and "
             "0 <= FC_low < FC_high < 1/(2 DT); TIMEWIN 0/1 with GAMMA, TWIN-, "
             "TWIN+ >= 0; OFFSET_MUTE 0/1/2 with OFFSETC > 0).");
+    if(visco_sh_exact_windows_in_stage(nstage)>0){
+        /* SH-FENSTER-01: controls of a stage with windows. */
+        char reason[8*STRING_SIZE2];
+        exact_status=visco_sh_exact_windows_stage_config(nstage,reason,sizeof(reason));
+        exact_sh_require_collective_success(exact_status,reason);
+    }
     /* SH-S3: INV_STF 0/1/3 with EPS_STF > 0, OFFSETC_STF >= 0 (only 0 with
      * INV_STF = 1) and a support of N_w >= 1 samples
      * (docs/sh_s3_stf_contract.md). */
@@ -947,6 +960,25 @@ MPI_Barrier(MPI_COMM_WORLD);
 /* Reading source positions from SOURCE_FILE */
 acq.srcpos=sources(&nsrc);
 
+if(SH_WINDOWS_FILE[0]!='\0'){
+    /* SH-FENSTER-01: pick and kill files and the windows of every stage on
+       every trace, before the first iteration (contract section 5).  The
+       workflow rows are read again because OFFSET_MUTE, TIME_FILT and
+       OFFSETC_STF belong to the stage. */
+    char reason[8*STRING_SIZE2];
+    for(nstage=1;nstage<=stagemax;nstage++){
+        FP_stage=fopen(FILEINP1,"r");
+        exact_sh_require_collective_success(FP_stage==NULL,
+                "Exact viscoelastic SH FWI cannot reopen workflow input file.");
+        read_par_inv_silent(FP_stage,nstage,stagemax);
+        exact_status=visco_sh_exact_windows_prepare(nstage,RUN_MULTIPLE_SHOTS ? nsrc : 1,
+                ntr_glob,&acq,reason,sizeof(reason));
+        exact_sh_require_collective_success(exact_status,reason);
+    }
+    exact_sh_require_collective_success(visco_sh_exact_windows_create_reports(),
+            "Exact SH windows: the report files <MISFIT_LOG_FILE>.windows and .window_traces cannot be written.");
+}
+
 if(SWS_TAPER_FILE==1){
     /* SH-MASK: cells with file value 0 are fixed (AND with the CPML mask).
        The message names the violated condition (smallest status of all ranks). */
@@ -1234,6 +1266,9 @@ if(TIME_FILT!=0 || TIMEWIN!=0 || OFFSET_MUTE!=0){
                TWLENGTH_MINUS,TWLENGTH_PLUS,OFFSET_MUTE,OFFSETC);
     }
 }
+/* SH-FENSTER-01: windows of the stage (none without a table). */
+exact_sh_require_collective_success(visco_sh_exact_windows_stage_begin(nstage),
+        "Exact SH windows: stage start failed.");
 /* SH-S3: per-stage source estimation state (eps per shot, O1 signals). */
 exact_sh_require_collective_success(
         visco_sh_exact_stf_stage_begin(nstage,RUN_MULTIPLE_SHOTS ? nsrc : 1),
@@ -1349,6 +1384,9 @@ if(ITERMAX==0){
             MYID==0 ? exact_sh_write_objective(exact_only_values,exact_only_shots,
                     exact_objective_result.objective,nstage) : 0,
             "Exact SH objective only: the output file <MISFIT_LOG_FILE>.objective cannot be written.");
+    exact_sh_require_collective_success(
+            visco_sh_exact_windows_report(nstage,0,exact_objective_result.objective),
+            "Exact SH windows: the reports cannot be written.");
     if(MYID==0){
         printf("Exact SH objective only: stage %d shots %d objective %.17g\n",nstage,
                exact_only_shots,exact_objective_result.objective);
@@ -1647,6 +1685,9 @@ if(visco_sh_exact_stf_active()){
             visco_sh_exact_stf_write(INV_MODELFILE,nstage,iter),
             "Exact SH STF output failed.");
 }
+exact_sh_require_collective_success(
+        visco_sh_exact_windows_report(nstage,iter,exact_objective_result.objective),
+        "Exact SH windows: the reports cannot be written.");
 L2sum=exact_objective_result.objective;
 seisSHfwi.L2=L2sum;
 
@@ -2204,6 +2245,8 @@ if(EPRECOND==4){
    free_matrix(fwiSH.hess_murho,-nd+1,NY+nd,-nd+1,NX+nd);
    free_matrix(fwiSH.hess_tsrho,-nd+1,NY+nd,-nd+1,NX+nd);   
 }
+
+ visco_sh_exact_windows_free();   /* SH-FENSTER-01 */
 
  /* free memory for global source positions */
  free_matrix(acq.srcpos,1,8,1,nsrc);
