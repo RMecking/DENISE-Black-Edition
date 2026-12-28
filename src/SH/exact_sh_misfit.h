@@ -359,4 +359,96 @@ static inline int exact_sh_ncc_shot(MPI_Comm comm, int scope, double floor_rel,
     return 0;
 }
 
+/* SH-FENSTER-01 (docs/sh_fenster_01_contract.md): several windows per trace. */
+#define EXACT_SH_WINDOWS_MAX 6
+
+/* Condition of the shot evaluators on the windows of a stage (local). */
+static inline int exact_sh_windows_valid(int count, const double *factor,
+        const double *trace, const double *weights, int norm, int scope) {
+    int w, positive = 0;
+    if ((count < 1) || (count > EXACT_SH_WINDOWS_MAX) || (factor == NULL) ||
+            (trace == NULL) || (weights == NULL) || (norm != 5) || (scope != 0))
+        return 0;
+    for (w = 0; w < count; ++w) {
+        if (!isfinite(factor[w]) || (factor[w] < 0.0)) return 0;
+        if (factor[w] > 0.0) positive = 1;
+    }
+    return positive;
+}
+
+/* Adds factor * W (c2 a - c1 b) of trace i to bar[n*nrec+i].  A zero entry
+ * is replaced, not added to: one window with factor 1 then gives the entries
+ * of exact_sh_ncc_trace_adjoint in every bit, including the sign of zero. */
+static inline void exact_sh_ncc_trace_adjoint_add(int i, int nrec, int nt,
+        float **syn, float **obs, const double *w, double factor, double c1,
+        double c2, double *bar) {
+    int n;
+    for (n = 1; n < nt; ++n) {
+        double wn = w[(size_t)i * nt + n];
+        double a = wn * (double)syn[i + 1][n + 1];
+        double b = wn * (double)obs[i + 1][n + 1];
+        double part = factor * (wn * (c2 * a - c1 * b));
+        double *entry = &bar[(size_t)n * nrec + i];
+        *entry = (*entry == 0.0) ? part : *entry + part;
+    }
+}
+
+/* Shot misfit and adjoint source of LNORM 5, NKK_SCOPE 0, over count windows:
+ *     J = sum_w factor[w] sum_i (1 - c_wi),
+ * every window with its own eps_w = floor_rel * mean |b_wi| of this shot.
+ * weights: window w, trace i, sample n+1 at (w*nrec + i)*nt + n.  bar: NULL
+ * or zeroed [nt*nrec].  trace[(w*nrec + i)*3]: 1 if the trace has observed
+ * energy in the window (0 otherwise), c_wi, |b_wi|^2.  A window with factor 0
+ * fills trace only.  Collective on comm.  Returns 0, or -2 if an MPI call
+ * failed. */
+static inline int exact_sh_ncc_windows_shot(MPI_Comm comm, double floor_rel,
+        int count, const double *factor, int nrec, int nt, float **syn,
+        float **obs, const double *weights, double *bar, double *trace,
+        double *local_objective) {
+    double local[2 * EXACT_SH_WINDOWS_MAX], global[2 * EXACT_SH_WINDOWS_MAX];
+    double total = 0.0, ab, aa, bb;
+    int i, v;
+
+    *local_objective = 0.0;
+    for (v = 0; v < 2 * EXACT_SH_WINDOWS_MAX; ++v) { local[v] = 0.0; global[v] = 0.0; }
+    for (v = 0; v < count; ++v)
+        for (i = 0; i < nrec; ++i) {
+            exact_sh_ncc_trace_sums(i, nt, syn, obs,
+                    weights + (size_t)v * nrec * nt, &ab, &aa, &bb);
+            if (bb > 0.0) { local[2 * v] += sqrt(bb); local[2 * v + 1] += 1.0; }
+        }
+    /* always the full length: the order of the sums must not depend on count */
+    if (MPI_Allreduce(local, global, 2 * EXACT_SH_WINDOWS_MAX, MPI_DOUBLE, MPI_SUM,
+                      comm) != MPI_SUCCESS)
+        return -2;
+
+    for (v = 0; v < count; ++v) {
+        const double *w = weights + (size_t)v * nrec * nt;
+        double eps, objective = 0.0;
+        for (i = 0; i < nrec; ++i) {
+            double *out = trace + ((size_t)v * nrec + i) * 3;
+            out[0] = 0.0; out[1] = 0.0; out[2] = 0.0;
+        }
+        if (!(global[2 * v + 1] > 0.0)) continue;   /* no observed energy */
+        eps = floor_rel * (global[2 * v] / global[2 * v + 1]);
+        for (i = 0; i < nrec; ++i) {
+            double *out = trace + ((size_t)v * nrec + i) * 3;
+            double na, nb;
+            exact_sh_ncc_trace_sums(i, nt, syn, obs, w, &ab, &aa, &bb);
+            if (!(bb > 0.0)) continue;
+            nb = sqrt(bb);
+            na = sqrt(aa + eps * eps);
+            out[0] = 1.0; out[1] = ab / (na * nb); out[2] = bb;
+            if (!(factor[v] > 0.0)) continue;       /* observation window */
+            objective += 1.0 - ab / (na * nb);
+            if (bar != NULL)
+                exact_sh_ncc_trace_adjoint_add(i, nrec, nt, syn, obs, w, factor[v],
+                        1.0 / (na * nb), ab / (na * na * na * nb), bar);
+        }
+        if (factor[v] > 0.0) total += factor[v] * objective;
+    }
+    *local_objective = total;
+    return 0;
+}
+
 #endif

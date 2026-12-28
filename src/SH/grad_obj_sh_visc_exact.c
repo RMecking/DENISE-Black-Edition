@@ -219,6 +219,7 @@ static void exact_multi_gradient_shot(
         if (exact_sh_agc(LNORM)) shot_request.agc = request->agc;
         shot_request.ncc_scope = NKK_SCOPE;          /* SH-S4 */
         shot_request.ncc_floor = exact_sh_s4_floor();
+        shot_request.windows = visco_sh_exact_windows();     /* SH-FENSTER-01 */
         shot_status = visco_sh_exact_objective_gradient_shot(
                 &shot_request, &shot_result);
         if (shot_status == 0) {
@@ -235,6 +236,9 @@ static void exact_multi_gradient_shot(
                  * the data misfit of the forward of the fixed source. */
                 head[1] = shot_result.objective;
             }
+            shot_status = visco_sh_exact_windows_record(request->acquisition,
+                    ishot, nrec_local, nrec_global, request->ns,
+                    request->legacy_fwi_seismogram->sectionvzdata);
         }
     }
     free(data_weight);

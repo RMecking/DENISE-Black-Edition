@@ -406,6 +406,16 @@ struct visco_sh_agc {
    double floor_rel;
 };
 
+/* SH-FENSTER-01 (docs/sh_fenster_01_contract.md): the windows of the current
+ * stage from the table of record 208.  The data weights of all windows of a
+ * shot are one block: window w (0-based) starts at w*nrec_local*ns. */
+struct visco_sh_exact_window_set {
+   int count;               /* number of windows of the stage */
+   const double *factor;    /* [count], weight of the window in J, >= 0 */
+   double *trace;           /* output, [count*nrec_local][3]: observed energy
+                             * in the window (0/1), correlation, |b|^2 */
+};
+
 /* Inactive C8c objective-only bridge for one prepared production shot. */
 struct visco_sh_exact_objective_shot_request {
    struct waveSH *wave;
@@ -444,6 +454,9 @@ struct visco_sh_exact_objective_shot_request {
    int ncc_scope;
    double ncc_floor;
    struct visco_sh_agc agc;
+   /* SH-FENSTER-01: NULL, or the windows of the stage; data_weight then holds
+    * the block of all windows. */
+   const struct visco_sh_exact_window_set *windows;
 };
 
 struct visco_sh_exact_objective_shot_result {
@@ -475,6 +488,7 @@ struct visco_sh_exact_shot_request {
    int ncc_scope;               /* SH-S4, as in the objective shot request */
    double ncc_floor;
    struct visco_sh_agc agc;
+   const struct visco_sh_exact_window_set *windows;   /* SH-FENSTER-01, likewise */
 };
 
 struct visco_sh_exact_shot_result {
@@ -1526,6 +1540,53 @@ int visco_sh_exact_data_weights(double *weight, int nrec_local, int ns,
         float dh, float dt, int timewin, float gamma, float twin_minus,
         float twin_plus, const float *picks, int offset_mute, float offsetc,
         int mask_last_sample);
+/* Parts of visco_sh_exact_data_weights, shared with SH-FENSTER-01: the
+ * binary32 offset of a global receiver and the window weights of one trace. */
+float visco_sh_exact_trace_offset(int **recpos, int global, float source_x,
+        float source_y, float dh);
+int visco_sh_exact_offset_muted(float offset, int offset_mute, float offsetc);
+void visco_sh_exact_window_weights(double *w, int ns, float dt, float gamma,
+        double t_lo, double t_hi);
+
+/* SH-FENSTER-01: windows from the table of record 208
+ * (src/SH/visco_sh_exact_windows.c).  The wrappers use the three weak hooks;
+ * stub harnesses without this file have no table. */
+const struct visco_sh_exact_window_set *visco_sh_exact_windows_impl(void)
+        __attribute__((weak));
+int visco_sh_exact_windows_shot_weights_impl(const struct acq *acquisition,
+        int ishot, int nrec_local, int nrec_global, int ns, double **weight)
+        __attribute__((weak));
+int visco_sh_exact_windows_record_impl(const struct acq *acquisition,
+        int ishot, int nrec_local, int nrec_global, int ns, float **observed)
+        __attribute__((weak));
+static inline const struct visco_sh_exact_window_set *visco_sh_exact_windows(void) {
+   return visco_sh_exact_windows_impl ? visco_sh_exact_windows_impl() : NULL;
+}
+static inline int visco_sh_exact_windows_shot_weights(const struct acq *acquisition,
+        int ishot, int nrec_local, int nrec_global, int ns, double **weight) {
+   return visco_sh_exact_windows_shot_weights_impl ?
+          visco_sh_exact_windows_shot_weights_impl(acquisition, ishot, nrec_local,
+                  nrec_global, ns, weight) : -1;
+}
+/* Per-trace values of the evaluated shot for the reports; collective on the
+ * shot group.  0 without a table. */
+static inline int visco_sh_exact_windows_record(const struct acq *acquisition,
+        int ishot, int nrec_local, int nrec_global, int ns, float **observed) {
+   if (visco_sh_exact_windows() == NULL) return 0;
+   return visco_sh_exact_windows_record_impl ?
+          visco_sh_exact_windows_record_impl(acquisition, ishot, nrec_local,
+                  nrec_global, ns, observed) : -1;
+}
+/* Driver interface.  A nonzero status comes with its reason as text. */
+int visco_sh_exact_windows_load(const char *file, int stagemax, char *reason, size_t size);
+int visco_sh_exact_windows_in_stage(int stage);
+int visco_sh_exact_windows_stage_config(int stage, char *reason, size_t size);
+int visco_sh_exact_windows_prepare(int stage, int nshots, int nrec_global,
+        const struct acq *acquisition, char *reason, size_t size);
+int visco_sh_exact_windows_create_reports(void);
+int visco_sh_exact_windows_stage_begin(int stage);
+int visco_sh_exact_windows_report(int stage, int iteration, double objective);
+void visco_sh_exact_windows_free(void);
 
 /* SH-S3 source time function estimation; contract docs/sh_s3_stf_contract.md.
  * Estimator (src/SH/visco_sh_exact_stf.c): local, no MPI.  0-based arrays:
