@@ -322,6 +322,8 @@ DENISE += alloc_fwiSH.c \
 	  visco_sh_exact_trial_state.c \
 	  visco_sh_exact_material_preparation.c \
 	  step_length_est_sh_visc_exact.c \
+	  visco_sh_exact_bounds.c \
+	  step_length_est_sh_visc_exact_bounds.c \
 	  matcopy_elastic_SH.c \
 	  matcopy_SH.c \
 	  matcopy_SH_adjoint.c \

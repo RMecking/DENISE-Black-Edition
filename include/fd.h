@@ -572,6 +572,12 @@ struct visco_sh_exact_trial_objective_request {
    float dt;
    const float *frequencies_hz, *peta;
    struct visco_sh_exact_multi_shot_request objective;
+   /* SH-SCHRANKEN-01: optional projection of the trial parameters, applied
+    * after the trial state is built and before the material; local, 0 on
+    * success. NULL: the trial state is used as built (unchanged). */
+   int (*project_trial)(void *context,
+           const struct visco_sh_exact_trial_state_request *trial);
+   void *project_context;
 };
 
 struct visco_sh_exact_trial_objective_result {
@@ -1712,6 +1718,10 @@ struct visco_sh_exact_lbfgs_request {
     * layout (j-1)*nx + (i-1), collective. NULL: H0 = D (unchanged). */
    int (*metric_apply)(void *context, double *field);
    void *metric_context;
+   /* SH-SCHRANKEN-01: cells taken out of the primary class for this
+    * direction (exactly 0.0f or 1.0f); pairs, gamma and the update mask stay
+    * complete. NULL: none (unchanged). */
+   float **blocked;
 };
 
 struct visco_sh_exact_lbfgs_report {

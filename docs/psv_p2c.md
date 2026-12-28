@@ -31,8 +31,9 @@ search ends only the stage and the run goes on with the next stage.
   factor that is not finite or < 1, or an `EPS_SCALE` that is not finite or
   ≤ 0. The factor is checked only with `OPT_ALPHA_ADAPT` = 1, so decks with
   the switch off are unaffected.
-- The exact visco-SH FWI rejects record 137 ≠ 0 (as it rejects record 136);
-  it keeps its own use of 130/131.
+- The exact visco-SH FWI accepts record 137 = 1 only together with
+  `OPT_BOUNDS` = 1 (`docs/sh_schranken_01_contract.md`; before SH-SCHRANKEN-01
+  it rejected both); it keeps its own use of 130/131.
 - `STEPMAX` keeps its meaning: at most `STEPMAX` halvings from the initial
   step of the iteration (`STEPMAX` + 1 trials; 8 trials for `STEPMAX` ≤ 0).
 - **P-2c active** means `OPT_ALPHA_ADAPT` = 1 or `OPT_LS_FAIL_NEXT_STAGE` = 1.

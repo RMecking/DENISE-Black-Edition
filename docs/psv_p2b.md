@@ -52,8 +52,10 @@ end the run.
 
   The tested combinations of P-2 apply unchanged, with 74 in place of
   `OPT_TAPER_SRC`.
-- **Rejections on other paths.** The exact visco-SH FWI rejects
-  `OPT_BOUNDS` ≠ 0 (and, as before, 74 and `OPT_STEP_SCALING` = 3). The
+- **Rejections on other paths.** The exact visco-SH FWI rejects 74 and
+  `OPT_STEP_SCALING` = 3. It accepts `OPT_BOUNDS` = 1 for Vs alone, under the
+  conditions of `docs/sh_schranken_01_contract.md` (until SH-SCHRANKEN-01 it
+  rejected `OPT_BOUNDS` ≠ 0). The
   legacy per-shot taper (74 outside the exact visco-PSV path) rejects
   `SRTSHAPE` = 3; its message names the two paths where sin² exists.
 - **Same records, different taper rules (SH and PSV).** The exact visco-SH

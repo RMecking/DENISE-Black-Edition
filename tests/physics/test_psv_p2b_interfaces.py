@@ -1,6 +1,8 @@
 """PSV-P-2b: switches that other paths must reject (docs/psv_p2b.md 1).
 
-- The exact visco-SH FWI rejects record 136 OPT_BOUNDS != 0.
+- The exact visco-SH FWI accepts record 136 OPT_BOUNDS = 1 only under the
+  conditions of docs/sh_schranken_01_contract.md 2; this deck has
+  OPT_STEP_SCALING 0 and is still rejected.
 - The legacy per-shot source taper (record 74 outside the exact visco-PSV
   path) rejects SRTSHAPE = 3 with a message that names where sin^2 exists.
 """
@@ -20,8 +22,8 @@ from tests.utilities.runner import result_summary, run_denise
 
 pytestmark = pytest.mark.integration
 
-SH_MESSAGE = ("Exact viscoelastic SH FWI: OPT_BOUNDS (record 136) must be 0; the projected "
-              "line search exists only on the exact visco-PSV FWI path.")
+SH_MESSAGE = ("Exact viscoelastic SH FWI: OPT_BOUNDS = 1 requires OPT_STEP_SCALING 1 or 2 "
+              "(update mask).")
 TAPER_MESSAGE = ("SWS_TAPER_CIRCULAR_PER_SHOT: SRTSHAPE must be 1 or 2 on the legacy per-shot "
                  "taper; SRTSHAPE = 3 (sin^2) exists only on the exact visco-PSV FWI path "
                  "(record 74) and the exact visco-SH FWI path (record 73).")

@@ -11,6 +11,8 @@
 #include "exact_sh_data_ops.h"
 #include "exact_sh_misfit.h"
 #include "fwi_misfit_history.h"
+#include "visco_psv_exact_linesearch.h"
+#include "visco_sh_exact_bounds.h"
 
 static void exact_sh_require_collective_success(int local_status,
         char *message){
@@ -119,6 +121,47 @@ static int exact_sh_write_objective(const double *shots, int nshots,
     }
     failed|=(fclose(fp)!=0);
     return failed ? -1 : 0;
+}
+
+/* SH-SCHRANKEN-01 (docs/sh_schranken_01_contract.md 6): named end of a stage
+   without an accepted step.  With record 137 = 0 the run ends here. */
+static void exact_sh_bounds_stage_end(int stage, int iteration, int state,
+        int subcase, int trials, int forwards){
+    extern int MYID, OPT_LS_FAIL_NEXT_STAGE;
+    char message[2*STRING_SIZE2];
+    if(MYID==0){
+        printf("Exact SH stage end: stage %d iteration %d state %s subcase %s trials %d forwards %d\n",
+               stage,iteration,visco_psv_exact_stage_state_name(state),
+               visco_psv_exact_stop_name(subcase),trials,forwards);
+        fflush(stdout);
+    }
+    snprintf(message,sizeof(message),
+             "Exact viscoelastic SH FWI: stage %d ended in iteration %d as %s (%s): there is no acceptable step "
+             "under the Vs bounds (OPT_BOUNDS = 1). OPT_LS_FAIL_NEXT_STAGE (record 137) = 1 ends only the stage.",
+             stage,iteration,visco_psv_exact_stage_state_name(state),
+             visco_psv_exact_stop_name(subcase));
+    exact_sh_require_collective_success(
+            !visco_psv_exact_stage_continues(state,OPT_LS_FAIL_NEXT_STAGE),message);
+}
+
+/* One line per stage; LINESEARCH_FAILED in any stage makes the run fail. */
+static void exact_sh_bounds_stage_summary(const int *states,
+        const int *subcases, int stages){
+    extern int MYID;
+    char message[2*STRING_SIZE2];
+    int k, failed=0;
+    for(k=0;k<stages;k++){
+        if(visco_psv_exact_stage_is_failure(states[k])) failed++;
+        if(MYID==0)
+            printf("Exact SH stage summary: stage %d state %s subcase %s\n",k+1,
+                   visco_psv_exact_stage_state_name(states[k]),
+                   visco_psv_exact_stop_name(subcases[k]));
+    }
+    if(MYID==0) fflush(stdout);
+    snprintf(message,sizeof(message),
+             "Exact viscoelastic SH FWI: %d of %d stages ended in LINESEARCH_FAILED (OPT_LS_FAIL_NEXT_STAGE = 1); "
+             "the last accepted model of each of these stages is written, but the run is not successful.",failed,stages);
+    exact_sh_require_collective_success(failed,message);
 }
 
 static void exact_sh_free_material(struct matSH *material, int nd,
@@ -276,6 +319,13 @@ struct visco_sh_exact_trial_objective_request exact_trial_objective;
 struct visco_sh_exact_line_search_request exact_line_search;
 struct visco_sh_exact_line_search_result exact_line_search_result;
 struct matSH exact_trial_material;
+/* SH-SCHRANKEN-01: projected Vs bounds, OPT_BOUNDS 1. */
+struct visco_sh_exact_bounds exact_bounds;
+struct visco_sh_exact_bounds_counts exact_bounds_counts;
+struct visco_sh_exact_bounds_search_request exact_bounds_search;
+struct visco_sh_exact_bounds_search_result exact_bounds_result;
+int *exact_stage_states=NULL, *exact_stage_subcases=NULL;
+long exact_bounds_at[2];
 
 /* parameters for FWI-workflow */
 int stagemax=0, nstage, min_stagemax, max_stagemax;
@@ -450,15 +500,25 @@ exact_sh_require_collective_success(
 exact_sh_require_collective_success(
         OPT_LBFGS==1 && OPT_STEP_SCALING!=1,
         "Exact viscoelastic SH FWI: OPT_LBFGS requires OPT_STEP_SCALING = 1.");
-/* PSV-P-2b: record 136 OPT_BOUNDS exists only on the exact visco-PSV path. */
+/* SH-SCHRANKEN-01: records 136 and 137 (docs/sh_schranken_01_contract.md 2).
+   Without a step (ITERMAX 0) the bounds have no effect. */
+exact_sh_require_config_int("OPT_BOUNDS",OPT_BOUNDS,0,1,0);
+exact_sh_require_config_int("OPT_LS_FAIL_NEXT_STAGE",OPT_LS_FAIL_NEXT_STAGE,0,1,0);
 exact_sh_require_collective_success(
-        OPT_BOUNDS!=0,
-        "Exact viscoelastic SH FWI: OPT_BOUNDS (record 136) must be 0; the projected line search exists only on the exact visco-PSV FWI path.");
-/* PSV-P-2c: record 137 OPT_LS_FAIL_NEXT_STAGE exists only on the exact
-   visco-PSV path. */
-exact_sh_require_collective_success(
-        OPT_LS_FAIL_NEXT_STAGE!=0,
-        "Exact viscoelastic SH FWI: OPT_LS_FAIL_NEXT_STAGE (record 137) must be 0; named stage ends with continuation exist only on the exact visco-PSV FWI path.");
+        OPT_LS_FAIL_NEXT_STAGE==1 && OPT_BOUNDS!=1,
+        "Exact viscoelastic SH FWI: OPT_LS_FAIL_NEXT_STAGE (record 137) = 1 requires OPT_BOUNDS (record 136) = 1.");
+if(OPT_BOUNDS==1 && ITERMAX>0){
+    exact_sh_require_collective_success(
+            INVMAT1!=1,
+            "Exact viscoelastic SH FWI: OPT_BOUNDS = 1 requires INVMAT1 = 1 (the bounds are bounds of Vs).");
+    exact_sh_require_collective_success(
+            OPT_STEP_SCALING==0,
+            "Exact viscoelastic SH FWI: OPT_BOUNDS = 1 requires OPT_STEP_SCALING 1 or 2 (update mask).");
+    exact_sh_require_collective_success(
+            !isfinite(VSLOWERLIM) || !isfinite(VSUPPERLIM) ||
+            !(VSLOWERLIM>0.0f) || !(VSLOWERLIM<VSUPPERLIM),
+            "Exact viscoelastic SH FWI: OPT_BOUNDS = 1 requires finite bounds with 0 < VSLOWERLIM < VSUPPERLIM.");
+}
 exact_sh_require_collective_success(
         OPT_LBFGS==1 && INVMAT1!=1,
         "Exact viscoelastic SH FWI: OPT_LBFGS requires INVMAT1 = 1.");
@@ -560,6 +620,18 @@ for(nstage=1;nstage<=stagemax;nstage++){
                  FC_END,OPT_STEP_SCALING,violated!=NULL ? violated : "accepted");
         exact_sh_require_collective_success(violated!=NULL,reason);
         if(SPATFILTER!=0) exact_spatfilter_any=1;
+    }
+    if(OPT_BOUNDS==1 && ITERMAX>0){
+        /* SH-SCHRANKEN-01: projection exists for Vs only. */
+        char reason[2*STRING_SIZE2];
+        snprintf(reason,sizeof(reason),
+                 "Exact viscoelastic SH FWI: OPT_BOUNDS = 1 requires density and Q to be inactive, but stage %d "
+                 "has OPT_WEIGHT_RHO %g with INV_RHO_ITER %d and OPT_WEIGHT_Q %g with INV_QS_ITER %d "
+                 "(inactive: weight 0 or iteration > ITERMAX %d).",nstage,OPT_WEIGHT_RHO,
+                 INV_RHO_ITER,OPT_WEIGHT_Q,INV_QS_ITER,ITERMAX);
+        exact_sh_require_collective_success(
+                (OPT_WEIGHT_RHO!=0.0f && INV_RHO_ITER<=ITERMAX) ||
+                (OPT_WEIGHT_Q!=0.0f && INV_QS_ITER<=ITERMAX),reason);
     }
     exact_sh_require_config_int("ROWI",ROWI,0,0,nstage);
     exact_sh_require_config_int("NORMALIZE",NORMALIZE,0,0,nstage);
@@ -983,6 +1055,20 @@ if(exact_spatfilter_any && exact_work_primary==NULL){
     exact_work_rho = matrix(1,NY,1,NX);
     exact_work_q = matrix(1,NY,1,NX);
 }
+memset(&exact_bounds,0,sizeof(exact_bounds));
+if(OPT_BOUNDS==1 && ITERMAX>0){
+    /* SH-SCHRANKEN-01: free cells = update mask (all masks and tapers done)
+       without the air nodes of SH_TOPO_FS. */
+    exact_sh_require_collective_success(
+            visco_sh_exact_bounds_init(&exact_bounds,NX,NY,VSLOWERLIM,VSUPPERLIM,
+                    exact_update_mask,SH_TOPO_FS==1 ? sh_topo_fs_is_air : NULL),
+            "Exact SH bounds: initialisation failed.");
+    exact_stage_states=(int *)calloc((size_t)stagemax,sizeof(int));
+    exact_stage_subcases=(int *)calloc((size_t)stagemax,sizeof(int));
+    exact_sh_require_collective_success(
+            exact_stage_states==NULL || exact_stage_subcases==NULL,
+            "Exact SH bounds: memory allocation failed.");
+}
 if(exact_mask_active){
     double exact_free_local=0.0, exact_free_global=0.0;
     for(exact_j=1;exact_j<=NY;exact_j++){
@@ -1027,6 +1113,25 @@ for(exact_j=1;exact_j<=NY;exact_j++){
 }
 for(exact_l=1;exact_l<=L;exact_l++){
     exact_peta[exact_l]=matSH.peta[exact_l];
+}
+if(OPT_BOUNDS==1 && ITERMAX>0){
+    /* SH-SCHRANKEN-01: every free cell starts inside the bounds. */
+    struct visco_sh_exact_bounds_outside exact_outside;
+    char exact_outside_message[2*STRING_SIZE2];
+    exact_sh_require_collective_success(
+            visco_sh_exact_bounds_check_start(&exact_bounds,exact_base_primary,
+                    POS[1],POS[2],NXG,&exact_outside),
+            "Exact SH bounds: check of the start model failed.");
+    snprintf(exact_outside_message,sizeof(exact_outside_message),
+             "Exact viscoelastic SH FWI: OPT_BOUNDS = 1, but %ld free cells of the start model lie outside "
+             "VSLOWERLIM %g .. VSUPPERLIM %g (first: i %d j %d Vs %g). Change the bounds or the start model, or "
+             "fix the cells (air, water) with the mask file (SWS_TAPER_FILE = 1).",exact_outside.count,
+             VSLOWERLIM,VSUPPERLIM,exact_outside.i,exact_outside.j,exact_outside.value);
+    exact_sh_require_collective_success(exact_outside.count!=0,exact_outside_message);
+    if(MYID==0){
+        printf("Exact SH bounds: OPT_BOUNDS 1 VSLOWERLIM %e VSUPPERLIM %e OPT_LS_FAIL_NEXT_STAGE %d\n",
+               VSLOWERLIM,VSUPPERLIM,OPT_LS_FAIL_NEXT_STAGE);
+    }
 }
 init_q_tau_mapping(&exact_q_mapping,Q_PARAMETERIZATION_PHYSICAL,L,FL,
                    Q_APPROX_FMIN,Q_APPROX_FMAX,Q_APPROX_DF);
@@ -1251,6 +1356,8 @@ if(ITERMAX==0){
     free(exact_only_values);
     continue;   /* next stage */
 }
+if(exact_stage_states!=NULL)   /* NULL for OPT_BOUNDS 0 and for a negative ITERMAX */
+    exact_stage_states[nstage-1]=VISCO_PSV_EXACT_STAGE_MAX_ITERATIONS;
 /* --------------------------------------
  * Begin of Full Waveform iteration loop
  * -------------------------------------- */
@@ -1555,6 +1662,25 @@ exact_optimizer_boundary.grad_raw_q=exact_grad_q;
 exact_optimizer_boundary.optimizer_step_primary=exact_step_primary;
 exact_optimizer_boundary.optimizer_step_rho=exact_step_rho;
 exact_optimizer_boundary.optimizer_step_q=exact_step_q;
+if(OPT_BOUNDS==1){
+    /* SH-SCHRANKEN-01: cells at a bound that want to leave are taken out of
+       this direction; the raw gradient itself stays complete. */
+    exact_sh_require_collective_success(
+            visco_sh_exact_bounds_block(&exact_bounds,exact_base_primary,
+                    exact_grad_primary,&exact_bounds_counts),
+            "Exact SH bounds: blocked cells failed.");
+    if(exact_bounds_counts.movable==0){
+        exact_stage_states[nstage-1]=VISCO_PSV_EXACT_STAGE_STATIONARY;
+        exact_stage_subcases[nstage-1]=VISCO_PSV_EXACT_STOP_ALL_BLOCKED;
+        if(MYID==0) fclose(FPL2);
+        exact_sh_bounds_stage_end(nstage,iter,exact_stage_states[nstage-1],
+                exact_stage_subcases[nstage-1],0,0);
+        model_freq_out_SH_visc(exact_base_rho,exact_base_primary,exact_base_q,nstage,FC);
+        break;
+    }
+    if(exact_bounds_counts.blocked>0)
+        exact_optimizer_boundary.grad_raw_primary=exact_bounds.grad_masked;
+}
 if(OPT_STEP_SCALING==0){
 exact_status=visco_sh_exact_build_steepest_subtractive_step(
         &exact_optimizer_boundary);
@@ -1614,6 +1740,14 @@ exact_status=visco_sh_exact_build_steepest_subtractive_step(
 }
 exact_sh_require_collective_success(exact_status,
         "Exact SH optimizer-boundary construction failed.");
+if(OPT_BOUNDS==1 && exact_bounds_counts.blocked>0){
+    /* SH-SCHRANKEN-01: again after preconditioner and smoothing, then the
+       norm over the cells that are not blocked. */
+    exact_sh_require_collective_success(
+            visco_sh_exact_bounds_finish_step(&exact_bounds,exact_step_primary,
+                    exact_update_mask,OPT_STEP_SCALING),
+            "Exact SH bounds: direction without blocked cells failed.");
+}
 if(OPT_LBFGS==1){
     /* SH-LBFGS-01: replace the fallback direction in exact_step_* when the
        memory holds usable pairs (contract section 3.3). */
@@ -1639,6 +1773,7 @@ if(OPT_LBFGS==1){
         exact_lbfgs_request.metric_apply=visco_sh_exact_spatfilter_apply;
         exact_lbfgs_request.metric_context=&exact_spatfilter;
     }
+    if(OPT_BOUNDS==1) exact_lbfgs_request.blocked=exact_bounds.blocked;
     exact_sh_require_collective_success(
             visco_sh_exact_lbfgs_step(&exact_lbfgs,&exact_lbfgs_request,
                     &exact_lbfgs_report),
@@ -1669,6 +1804,8 @@ if(OPT_DIAG_OUT==1){
         if(exact_taper!=NULL)
             exact_sh_write_diag_field(exact_taper,"taper",nstage,iter);
     }
+    if(OPT_BOUNDS==1)
+        exact_sh_write_diag_field(exact_bounds.blocked,"blocked",nstage,iter);
     if(OPT_PRECOND_REC_TERM==1 && !exact_rterm_written){
         /* SH-PRECOND-TOPO-01 A: the receiver-sum term, once. */
         exact_sh_write_diag_field(exact_receiver_term,"rterm",nstage,iter);
@@ -1721,6 +1858,10 @@ exact_trial_objective.objective.material=&exact_trial_material;
 exact_trial_objective.objective.grad_primary=NULL;
 exact_trial_objective.objective.grad_rho=NULL;
 exact_trial_objective.objective.grad_q=NULL;
+if(OPT_BOUNDS==1){
+    exact_trial_objective.project_trial=visco_sh_exact_bounds_project_trial;
+    exact_trial_objective.project_context=&exact_bounds;
+}
 
 memset(&exact_line_search,0,sizeof(exact_line_search));
 exact_line_search.trial_objective=exact_trial_objective;
@@ -1733,10 +1874,36 @@ if((OPT_ALPHA_ADAPT==1)&&(MYID==0)){
 exact_line_search.initial_alpha=exact_initial_alpha;
 exact_line_search.scale_factor=SCALEFAC;
 exact_line_search.max_retries=STEPMAX;
+if(OPT_BOUNDS==1){
+    /* SH-SCHRANKEN-01: projected line search. */
+    memset(&exact_bounds_search,0,sizeof(exact_bounds_search));
+    exact_bounds_search.line_search=exact_line_search;
+    exact_bounds_search.bounds=&exact_bounds;
+    exact_bounds_search.gradient=exact_grad_primary;
+    exact_status=step_length_est_sh_visc_exact_bounds(
+            &exact_bounds_search,&exact_bounds_result);
+    exact_sh_require_collective_success(exact_status,
+            "Exact SH projected line search failed.");
+    if(exact_bounds_result.state!=VISCO_PSV_EXACT_STAGE_RUNNING){
+        exact_stage_states[nstage-1]=exact_bounds_result.state;
+        exact_stage_subcases[nstage-1]=exact_bounds_result.subcase;
+        if(MYID==0) fclose(FPL2);
+        exact_sh_bounds_stage_end(nstage,iter,exact_bounds_result.state,
+                exact_bounds_result.subcase,exact_bounds_result.trials,
+                exact_bounds_result.forwards);
+        model_freq_out_SH_visc(exact_base_rho,exact_base_primary,exact_base_q,nstage,FC);
+        break;
+    }
+    exact_line_search_result.selected_alpha=exact_bounds_result.alpha;
+    exact_line_search_result.selected_objective=exact_bounds_result.objective;
+    exact_line_search_result.candidate_count=exact_bounds_result.forwards;
+    exact_line_search_result.bracketed=exact_bounds_result.bracketed;
+} else {
 exact_status=step_length_est_sh_visc_exact(
         &exact_line_search,&exact_line_search_result);
 exact_sh_require_collective_success(exact_status,
         "Exact physical-Q SH line search failed.");
+}
 
 /* Rebuild the selected accepted state through B2, then reconcile all ranks
    before committing any authoritative Base cell. */
@@ -1744,6 +1911,35 @@ exact_trial_state.alpha=exact_line_search_result.selected_alpha;
 exact_status=visco_sh_exact_build_trial_parameter_state(&exact_trial_state);
 exact_sh_require_collective_success(exact_status,
         "Exact SH accepted Trial construction failed.");
+if(OPT_BOUNDS==1){
+    /* SH-SCHRANKEN-01: the same projection gives exactly the tested model. */
+    exact_sh_require_collective_success(
+            visco_sh_exact_bounds_project_trial(&exact_bounds,&exact_trial_state),
+            "Exact SH bounds: projection of the accepted Trial failed.");
+    exact_sh_require_collective_success(
+            visco_sh_exact_bounds_count_at(&exact_bounds,exact_trial_primary,exact_bounds_at),
+            "Exact SH bounds: cell count failed.");
+    if(MYID==0){
+        printf("Exact SH bounds: stage %d iteration %d alpha %.9e clamped %ld blocked %ld "
+               "at_lower %ld at_upper %ld free %ld changed %ld trials %d forwards %d parabola %d "
+               "g.s %.12e J0 %.12e J %.12e state %s\n",nstage,iter,exact_bounds_result.alpha,
+               exact_bounds_result.step.clamped,exact_bounds_counts.blocked,
+               exact_bounds_at[0],exact_bounds_at[1],exact_bounds_counts.free_cells,
+               exact_bounds_result.step.changed,exact_bounds_result.trials,
+               exact_bounds_result.forwards,exact_bounds_result.parabola_selected,
+               exact_bounds_result.step.gts,L2sum,exact_bounds_result.objective,
+               visco_psv_exact_stage_state_name(exact_bounds_result.state));
+    }
+} else if(OPT_DIAG_OUT==1 && INVMAT1==1){
+    /* SH-SCHRANKEN-01: cells the old rule put back to their old value. */
+    exact_sh_require_collective_success(
+            visco_sh_exact_bounds_count_resets(&exact_trial_state,exact_bounds_at),
+            "Exact SH bounds: cell count failed.");
+    if(MYID==0){
+        printf("Exact SH bounds: stage %d iteration %d OPT_BOUNDS 0 reset_lower %ld reset_upper %ld\n",
+               nstage,iter,exact_bounds_at[0],exact_bounds_at[1]);
+    }
+}
 if(exact_mask_active){
     /* SH-MASK diagnostics of the accepted update (fixed cells must be 0). */
     exact_mask_base[0]=exact_base_primary;
@@ -1889,6 +2085,7 @@ float diff=0.0, pro=PRO;
 			}
 	
 		}
+		if(OPT_BOUNDS==1) exact_stage_states[nstage-1]=VISCO_PSV_EXACT_STAGE_CONVERGED;
 		break;
 	}
 }
@@ -1906,6 +2103,12 @@ iter_true++;
 /* ====================================== */
 
 } /* End of FWI-workflow loop */
+
+if(exact_stage_states!=NULL)
+    exact_sh_bounds_stage_summary(exact_stage_states,exact_stage_subcases,stagemax);
+free(exact_stage_states);
+free(exact_stage_subcases);
+visco_sh_exact_bounds_free(&exact_bounds);
 
 /* deallocate memory for SH forward problem */
 dealloc_SH(&waveSH,&waveSH_PML);

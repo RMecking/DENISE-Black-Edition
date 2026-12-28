@@ -431,6 +431,7 @@ def test_unqualified_settings_are_rejected_before_the_first_iteration(
 
 
 def test_exact_sh_rejects_record_137(tmp_path: Path, denise_binary: Path, mpiexec: str) -> None:
+    """Without OPT_BOUNDS = 1 (docs/sh_schranken_01_contract.md 2)."""
     case = _prepare_driver_case(tmp_path, denise_binary, mpiexec)
     _write_workflow(case["workflow"])
     output = "model/must_not_be_accepted"
@@ -438,8 +439,8 @@ def test_exact_sh_rejects_record_137(tmp_path: Path, denise_binary: Path, mpiexe
     parameter.write_text(parameter.read_text(encoding="ascii") + "(OPT_LS_FAIL_NEXT_STAGE) = 1\n",
                          encoding="ascii", newline="\n")
     run = _run_denise(denise_binary, mpiexec, case["root"], parameter, case["workflow"])
-    assert ("Exact viscoelastic SH FWI: OPT_LS_FAIL_NEXT_STAGE (record 137) must be 0"
-            in run.stdout), run.stdout[-3000:]
+    assert ("Exact viscoelastic SH FWI: OPT_LS_FAIL_NEXT_STAGE (record 137) = 1 requires "
+            "OPT_BOUNDS (record 136) = 1." in run.stdout), run.stdout[-3000:]
     _assert_configuration_abort(run, case, output)
     assert "TDFWI ITERATION" not in run.stdout
 
