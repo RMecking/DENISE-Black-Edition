@@ -399,26 +399,29 @@ down before the first program output. The computation on this path is unchanged.
 
 Valley of the gradient contract, receivers on the surface; shot 1 an explosion 2 m
 deep, shot 2 an inclined force on the surface, each with its own frequency,
-amplitude and time shift. B14 takes the built-in Ricker signal with the time shifts
-of the source file; B15 reads the same signals from one file per shot
-(QUELLART 3), with no shift in the source file. Reference is the independent run in
-Python and its adjoint.
+amplitude and time shift; the shifts are 15.65 and 52.35 time steps. B14 takes the
+built-in Ricker signal with the time shifts of the source file; B15 reads the same
+signals from one file per shot (QUELLART 3), with no shift in the source file.
+Reference is the independent run in Python and its adjoint.
 
 | Check | Limit | B14 | B15 |
 | --- | --- | ---: | ---: |
-| traces of a forward run with both shots, largest relative L2 | 1e-6 | 5.6e-8 | 3.0e-7 |
-| J | 1e-6 | 7.2e-8 | 7.0e-8 |
-| gradient for Vp, Vs and density, largest relative L2 | 1e-6 | 5.3e-7 | 6.1e-7 |
+| traces of a forward run with both shots, largest relative L2 | 1e-6 | 5.2e-8 | 1.8e-7 |
+| J | 1e-6 | 7.2e-8 | 7.3e-8 |
+| gradient for Vp, Vs and density, largest relative L2 | 1e-6 | 5.2e-7 | 5.3e-7 |
 | share of each shot in J | at least 0.1 | 0.35 | 0.35 |
 | two iterations: J decreases, and J of the second equals J of a trial model of the first | 1e-6 | met | met |
 
 The first version of B15 missed the limit (2.2e-6). The test had computed the signal
 of the files with DT in double precision, the program and the reference use single
-precision; the test was corrected, the limit was not changed.
+precision; the test was corrected, the limit was not changed. An independent review
+then found that both shifts were whole numbers of time steps, so that rounding them
+went unnoticed. The shifts were changed and the table measured again.
 
 Mistakes put in on purpose, all reported: signal of shot 1 for all shots (in the
 inversion, only in the trial models, only in the forward run); time shift left out,
-with the wrong sign, or taken from shot 1; frequency taken from shot 1.
+with the wrong sign, rounded to whole time steps, or taken from shot 1; frequency
+taken from shot 1.
 
 Not covered: a time shift with the other built-in signals (QUELLART 2, 4, 6, 7) in an
 inversion.
@@ -426,12 +429,16 @@ inversion.
 **Source file.** `src/sources.c` now stops the program on every path if a source
 announced in the first line is missing or its line is empty, or if the first line is
 not a number of at least 1. Before, the source above was used again without a
-message.
+message. It also stops if fewer than eight numbers can be read in the line of a
+source, for example because of a decimal comma. Before, six or seven numbers gave a
+run without a source and traces of zeros; only this path (`PSV_TOPO_C1 = 1`) stopped.
 
 **Signal file (QUELLART 3).** The program now stops on every path if the file of a
 shot holds fewer values than the run has time steps, or anything other than
 numbers. Before, it read beyond the values or went on with zeros, mostly without a
 message and with wrong traces. A last line without a line end now counts.
 
-Source and signal files that were valid give the same traces bit for bit
-(`tests/physics/test_source_file.py`).
+Valid source and signal files gave the same traces bit for bit as the program before
+these changes (comparison runs on 2026-12-27 and 2026-12-28).
+`tests/physics/test_source_file.py` checks that different ways of writing the same
+file give the same traces.

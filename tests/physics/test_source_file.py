@@ -2,7 +2,8 @@
 
 A source that is announced in the first line but missing or empty must stop the
 program; before, the source above it was used again without a message.  So must a
-signal file with fewer values than time steps; before, the program read beyond them.
+line with fewer than eight numbers; before, six or seven gave a run without a source
+and traces of zeros.  So must a signal file with fewer values than time steps; before, the program read beyond them.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ CASES = {"psv": (homogeneous_psv, homogeneous_psv.HomogeneousPSVConfig(nx=60, ny
                                                                  source_y_m=300.0, receiver_x_m=(350.0,), receiver_y_m=300.0))}
 ONE, TWO = "300 0 300 0 10 1 0 1", "250 0 300 0 10 2 0 1"
 MISSING = "{} sources announced, but the line of source {} is missing or empty"
+COLUMNS = "only {} of 8 numbers could be read in the line of source {}"
 NUMBER = "the first line must be the number of sources, at least 1"
 BROKEN = {"one_line_too_few": (f"3\n{ONE}\n{TWO}\n", MISSING.format(3, 3)),
           "no_source_at_all": ("2\n", MISSING.format(2, 1)),
@@ -32,7 +34,11 @@ BROKEN = {"one_line_too_few": (f"3\n{ONE}\n{TWO}\n", MISSING.format(3, 3)),
           "negative_number": (f"-1\n{ONE}\n", NUMBER),
           "no_number": (f"sources\n{ONE}\n", NUMBER),
           "empty_file": ("", NUMBER),
-          "column_missing": (f"2\n{ONE}\n250 0 300 0 10\n", "Missing parameter in SOURCE_FILE")}
+          "no_amplitude": (f"2\n{ONE}\n250 0 300 0 10\n", COLUMNS.format(5, 2)),
+          "no_azimuth": (f"2\n250 0 300 0 10 2\n{ONE}\n", COLUMNS.format(6, 1)),
+          "no_source_type": (f"2\n{ONE}\n250 0 300 0 10 2 0\n", COLUMNS.format(7, 2)),
+          "decimal_comma": (f"2\n{ONE}\n250 0 300 0 10 2,0 0 1\n", COLUMNS.format(6, 2)),
+          "fortran_exponent": (f"2\n{ONE}\n250 0 300 0 10 2.0D+00 0 1\n", COLUMNS.format(6, 2))}
 VALID = {"more_lines_than_announced": f"2\n{ONE}\n{TWO}\n{ONE}\n", "empty_lines_at_the_end": f"2\n{ONE}\n{TWO}\n\n  \n",
          "no_newline_at_the_end": f"2\n{ONE}\n{TWO}", "windows_line_ends": f"2\r\n{ONE}\r\n{TWO}\r\n",
          "comment_after_the_number": f"2 sources\n{ONE} first\n{TWO} second\n"}
@@ -50,7 +56,7 @@ def _traces(root: Path) -> dict[str, bytes]:
 
 
 @pytest.mark.parametrize("path, ranks, name", [("psv", 1, name) for name in BROKEN] + [
-    ("sh", 1, "one_line_too_few"), ("sh", 1, "empty_line_between"), ("psv", 2, "one_line_too_few")])
+    ("sh", 1, "one_line_too_few"), ("sh", 1, "empty_line_between"), ("sh", 1, "no_source_type"), ("psv", 2, "one_line_too_few")])
 def test_broken_source_file_stops_the_program(denise_binary: Path, mpiexec: str, tmp_path: Path, path: str, ranks: int,
                                               name: str) -> None:
     text, message = BROKEN[name]

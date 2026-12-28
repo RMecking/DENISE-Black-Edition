@@ -52,20 +52,11 @@ float **sources(int *nsrc){
 					snprintf(message,sizeof(message)," SOURCE_FILE %s: %d sources announced, but the line of source %d is missing or empty. ",SOURCE_FILE,*nsrc,l);
 					err(message);
 				}
-				switch(nvarin){
-					case 0: xsrc=0.0;
-					case 1: zsrc=0.0;
-					case 2: ysrc=0.0;
-					case 3: if (MYID==0) fprintf(FP," No time shift defined for source %i in %s!\n",l, SOURCE_FILE);
-						err("Missing parameter in SOURCE_FILE!");
-					case 4: if (MYID==0) fprintf(FP," No frequency defined for source %i in %s!\n",l, SOURCE_FILE);
-						err("Missing parameter in SOURCE_FILE!");
-					case 5: if (MYID==0) fprintf(FP," No amplitude defined for source %i in %s!\n",l, SOURCE_FILE);
-						err("Missing parameter in SOURCE_FILE!");
-					case 6: srcpos[7][l]=0.0;
-					/*case 7: srcpos[8][l]=QUELLTYP;*/
+				if (nvarin<8){ /* without a source type there would be no source at all */
+					snprintf(message,sizeof(message)," SOURCE_FILE %s: only %d of 8 numbers could be read in the line of source %d (use a decimal point). ",SOURCE_FILE,nvarin,l);
+					err(message);
 				}
-				if ((srcpos[8][l]!=4) && (nvarin>6)) {
+				if (srcpos[8][l]!=4) {
 				current_source=(int)srcpos[8][l];
 				/*if (MYID==0) fprintf(FP," SOURCE_TYPE of source #%i is specified as %i, SOURCE_AZIMUTH is ignored.\n", l, current_source);*/
 				}

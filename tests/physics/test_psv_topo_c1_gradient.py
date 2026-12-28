@@ -451,9 +451,10 @@ B14_LIMIT, B14_SHARE = 1.0e-6, 0.1
 @pytest.fixture(scope="module")
 def two_signals(repository_root: Path) -> tuple[gc.Case, list, np.ndarray, float, np.ndarray]:
     """Explosion below and inclined force on the surface with own frequency, amplitude and time shift; the traces
-    of the true model, J and the gradient of the start model are those of the independent run in Python."""
+    of the true model, J and the gradient of the start model are those of the independent run in Python.
+    The time shifts are no whole numbers of time steps, so rounding them would be noticed."""
     c = gc.Case("V", surface=True)
-    c.sources = [(*gc.point("V", 27.0, 2.0), 60.0, 1, 0.0, 2.0e-3, 0.003), (*gc.point("V", 43.0, 0.0), 70.0, 4, 35.0, 1.7, 0.0104)]
+    c.sources = [(*gc.point("V", 27.0, 2.0), 60.0, 1, 0.0, 2.0e-3, 0.00313), (*gc.point("V", 43.0, 0.0), 70.0, 4, 35.0, 1.7, 0.01047)]
 
     def reference(model: np.ndarray) -> gc.AdjointReference:
         return gc.AdjointReference(case.sbp_table(repository_root), nx=gc.NX, ny=gc.NY, dh=gc.DH, dt=gc.DT, vp=model[0],
