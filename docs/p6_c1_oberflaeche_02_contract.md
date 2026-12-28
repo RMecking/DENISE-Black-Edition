@@ -430,8 +430,9 @@ inversion.
 announced in the first line is missing or its line is empty, or if the first line is
 not a number of at least 1. Before, the source above was used again without a
 message. It also stops if fewer than eight numbers can be read in the line of a
-source, for example because of a decimal comma. Before, six or seven numbers gave a
-run without a source and traces of zeros; only this path (`PSV_TOPO_C1 = 1`) stopped.
+source, for example because of a decimal comma. Before, six or seven numbers
+gave a run without a source and traces of zeros, except on the few paths that check
+the source type themselves, such as this one.
 
 **Signal file (QUELLART 3).** The program now stops on every path if the file of a
 shot holds fewer values than the run has time steps, or anything other than
