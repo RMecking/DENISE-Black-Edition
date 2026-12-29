@@ -1,6 +1,6 @@
 # P6-C1-DATENWEG-01: frequency stages, data selection and choice of the component over topography
 
-Status: candidate. Independent review of the ladder case (section 8, commit `78618a79`)
+Status: integrated on 2026-12-29 (PR #209). Independent review of the ladder case (section 8, commit `78618a79`)
 on 2026-12-29: passed with conditions on the text; the text was corrected afterwards.
 Independent review of commit `86ff0120` (stage 2) on 2026-12-28:
 passed with conditions, no fault found in the program that must be fixed before a lock;
