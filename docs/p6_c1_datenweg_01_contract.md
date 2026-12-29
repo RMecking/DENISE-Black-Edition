@@ -1,6 +1,7 @@
 # P6-C1-DATENWEG-01: frequency stages, data selection and choice of the component over topography
 
-Status: candidate; the ladder case (section 8) has been computed and not been reviewed.
+Status: candidate. Independent review of the ladder case (section 8, commit `78618a79`)
+on 2026-12-29: passed with conditions on the text; the text was corrected afterwards.
 Independent review of commit `86ff0120` (stage 2) on 2026-12-28:
 passed with conditions, no fault found in the program that must be fixed before a lock;
 afterwards only texts were changed. Base
@@ -308,7 +309,7 @@ are:
 | receivers | the same 41 on the surface for all shots, x from -40 to 40 m every 2 m |
 | component | vertical alone (`QUELLTYPB` 2); no file of the horizontal component is given |
 | offset mute | `OFFSET_MUTE` 2, `OFFSETC` 5 m in every stage; removes 41 traces, those closer than 6 m horizontally |
-| `TRKILL` | per shot s = 1..9 the receivers 1 + (7 s mod 41) and 1 + ((7 s + 20) mod 41); their data are replaced by uniform noise of ten times the largest value of the shot. 312 of 369 traces are left |
+| `TRKILL` | per shot s = 1..9 the receivers 1 + (7 s mod 41) and 1 + ((7 s + 20) mod 41); their data are replaced by uniform noise of ten times the largest value of the shot outside the offset mute ("outside the offset mute" added after the review; computed like this from the start). 312 of 369 traces are left |
 | observed data | same program, true model, half DH and half DT, every second sample |
 | arm S (stages) | low pass 10 Hz, low pass 18 Hz (both `ORDER` 4), no filter; at most 40 iterations each |
 | arm E (one stage) | no filter, at most 120 iterations, same start |
@@ -341,13 +342,15 @@ shown if M(S) <= 0.5 and M(S) <= 0.7 M(E).
 Reported without a limit: error of Vp, position of the inclusion, J without a filter,
 change of Vs between neighbouring cells.
 
-**Rules.** No setting, measure or limit is changed after the first output. Program:
+**Rules.** No setting, measure or limit is changed after the first output (only the time
+limit was, see the end of this paragraph). Program:
 commit `cbd04e40112d9b758de77b70903603027e45f857`, CPU, one process per arm. At most 16
 core hours in all and 7.5 hours per arm; an arm that is not finished by then is stopped,
 its last model is evaluated, and F1 is missed. (Raised to 26 core hours and 12 hours per
-arm by the Owner after two iterations of each arm, before any result: two arms side by
-side run slower than estimated.) Nothing follows for field data: same
-program for the data, correct source signal, no attenuation.
+arm by the Owner after the start of the arms, when only J and the run times of the first
+two iterations were known: two arms side by side run slower than estimated.) Nothing
+follows for field data: same program for the data, correct source signal, no
+attenuation.
 
 **Results (written after the outputs, 2026-12-29).**
 
@@ -373,7 +376,11 @@ has 270 m/s.
 | largest change of Vs between neighbouring cells | none | 26 m/s | 33 m/s |
 
 F1 to F3 are met. By the limits fixed before, outcome 1 applies: **the stages help in
-this case.** Both arms took 8.4 and 9.0 hours.
+this case.** The arms took 8.4 and 9.0 hours.
+
+The longer time limit mattered: after the first limit of 7.5 hours each arm had done 87
+iterations and was not finished, so F1 would have been missed in both. M would have been
+0.037 and 0.080, the same outcome for the benefit.
 
 Looked at afterwards, no measure: after equal numbers of iterations M of arm S was
 smaller throughout (10: 0.05 against 0.24; 40: 0.037 against 0.098; 98: 0.039 against
@@ -383,9 +390,14 @@ smaller throughout (10: 0.05 against 0.24; 40: 0.037 against 0.098; 98: 0.039 ag
 
 - That an inversion without stages fails: arm E finds the inclusion too, with twice the
   mean square error.
-- A benefit of the second and third stage for the model. M was 0.037 after the 10 Hz
-  stage, 0.034 at the lowest in between and 0.039 at the end; only J fell clearly. The
-  gain comes from the first stage.
+- A benefit of the second and third stage for Vs. M was 0.037 after the 10 Hz stage,
+  0.034 at the lowest in between and 0.039 at the end; the gain comes from the first
+  stage. M for Vp fell further, from 0.095 to 0.083 and 0.081.
+- How finished inversions compare. J without a filter ended at 168 times (S) and 115
+  times (E) J of the true model, and the last step still lowered it by 9 % and 3 %: the
+  rule for the end looks at J before that step. The comparison holds for this rule.
+- That the first stage is available in the field. The 10 Hz low pass leaves 2 % of the
+  energy of the traces used; that is enough here because they carry no noise.
 - That a smaller J means a better model: arm E has the smaller J and the larger error.
 - Stages changed after stagnation: the first two ended at the largest number of
   iterations.
