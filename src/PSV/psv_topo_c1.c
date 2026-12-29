@@ -55,7 +55,7 @@ static double place(const struct psv_topo_c1 *g, const char *what, int k, double
 }
 
 /* receiver positions once more, in double precision and not rounded */
-static double *read_receivers(int ishot, int ntr) {
+double *psv_topo_c1_receivers(int ishot, int ntr) {
 	extern char REC_FILE[STRING_SIZE];
 	extern int READREC;
 	extern float REFREC[4];
@@ -86,16 +86,17 @@ static double *read_receivers(int ishot, int ntr) {
 }
 
 /* time function of one source: explosion, the DENISE rate (s[n+1] - s[n-1])/DT of
- * psource.c; force, (s[n] + s[n-1])/2 in the middle of the velocity step n */
+ * psource.c; force, (s[n] + s[n-1])/2 in the middle of the velocity step n.  An
+ * inversion stage with TIME_FILT filters the signal, which is then used as it is */
 static void source_rate(double *rate, const float *spos, const float *signal, int force) {
-	extern int NT, QUELLART, N_ORDER;
+	extern int NT, QUELLART, N_ORDER, MODE, TIME_FILT;
 	extern float DT;
 	double dt = (double)DT, fc = (double)spos[5], ts = 1.0 / fc, tau;
 	double *s = (double *)calloc((size_t)NT + 2, sizeof(double));
 	int n;
 	if (!s) err(" PSV_TOPO_C1: allocation of the source signal failed. ");
 	for (n = 1; n <= NT; n++) {
-		if (QUELLART == 1 && N_ORDER == 0) {
+		if (QUELLART == 1 && N_ORDER == 0 && !(MODE == 1 && TIME_FILT)) {
 			tau = PI * (n * dt - 1.5 * ts - (double)spos[4]) / (1.5 * ts);
 			s[n] = (double)spos[6] * (1.0 - 4.0 * tau * tau) * exp(-2.0 * tau * tau);
 		} else s[n] = (double)signal[n];
@@ -232,7 +233,7 @@ void psv_topo_c1_shot_open(struct psv_c1_shot *s, const struct psv_topo_c1 *g, c
 		for (n = 1; n <= 8; n++) spos[n] = acq->srcpos[n][l];
 		open_source(s, g, k - 1, l, spos, acq->signals[k], out);
 	}
-	xy = read_receivers(ishot, ntr);
+	xy = psv_topo_c1_receivers(ishot, ntr);
 	if (out) fprintf(out, "# receiver k x y eta normal_depth\n");
 	for (k = 0; k < ntr; k++) {
 		eta = place(g, "receiver", k + 1, xy[2 * k], xy[2 * k + 1], 0.0, &depth);

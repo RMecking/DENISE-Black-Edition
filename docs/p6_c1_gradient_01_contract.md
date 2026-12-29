@@ -26,7 +26,8 @@ normalization, surface sources or receivers, domain decomposition, shot
 groups, CUDA, field data. The package does not close P-6. Since
 P6-C1-OBERFLAECHE-01 receivers may lie on the surface, in the gradient as well:
 `p6_c1_oberflaeche_01_contract.md`; so may force sources:
-`p6_c1_oberflaeche_02_contract.md`.
+`p6_c1_oberflaeche_02_contract.md`. Since P6-C1-DATENWEG-01 the data can be filtered
+and selected: `p6_c1_datenweg_01_contract.md`.
 
 No new input records. Record 202 keeps its number and range; 203-206 apply
 unchanged.
@@ -130,7 +131,7 @@ time step, none is ignored:
 
 | Group | Required |
 | --- | --- |
-| data and objective | TIME_FILT 0, INV_STF 0, TIMEWIN 0, OFFSET_MUTE 0, TRKILL 0, DATA_WEIGHT 0, NORMALIZE 0, N_ORDER 0, LNORM 2, GRAD_FORM 2, QUELLTYPB 1, TIMELAPSE 0, GRAVITY 0, ROWI 0 |
+| data and objective | INV_STF 0, DATA_WEIGHT 0, NORMALIZE 0, N_ORDER 0, LNORM 2, GRAD_FORM 2, TIMELAPSE 0, GRAVITY 0, ROWI 0; TIME_FILT, TIMEWIN, OFFSET_MUTE, TRKILL and QUELLTYPB within the ranges of `p6_c1_datenweg_01_contract.md` (before that package 0, QUELLTYPB 1) |
 | optimization | GRAD_METHOD 1, EPRECOND 0, MODEL_FILTER 0, GRAD_FILTER 0, SPATFILTER 0, OPT_PRECOND 0, INV_RHO_ITER and INV_QS_ITER above ITERMAX |
 | computation | L 0, DTINV 1, NDT 1, NCOLORS 1 (one process), RUN_MULTIPLE_SHOTS 1 with more than one source, CPU backend |
 | output | WRITE_STF 0, RTM_SHOT 0 (neither the source signal nor an image per shot is written), IDX 1 and IDY 1 (they would thin out the result models) |
@@ -314,7 +315,8 @@ subject of the forward contract. Known behaviour:
 - A start model outside the bounds aborts only after the first gradient run
   ("no strictly descending valid Trial"), as on the existing path.
 - The rule for the level surface uses the lowest source frequency of all shots
-  with MODE = 1, that of the single shot with MODE = 0. An inversion can
+  with MODE = 1, that of the single shot with MODE = 0. Since P6-C1-DATENWEG-01
+  `FC_END` of every filtered stage counts as well with MODE = 1. An inversion can
   therefore reject a terrain that a forward run accepts.
 - A gradient run takes about 3.2 times as long as a forward run (small model,
   one core).

@@ -64,10 +64,10 @@ void psv_topo_c1_check_config(void) {
 		err(" P6-C1 record 207 PSV_TOPO_DEPTH=1 gives depths below the surface: REFRECY=0 is required. ");
 	if (MODE != 1) return;
 	/* P6-C1-GRADIENT-01, section 5; workflow parameters: psv_topo_c1_fwi_check_stage */
-	if (TRKILL != 0 || DATA_WEIGHT != 0)
-		err(" P6-C1 gradient: trace selection and data weights are not available: TRKILL=0 and DATA_WEIGHT=0 are required. ");
-	if (GRAD_FORM != 2 || QUELLTYPB != 1)
-		err(" P6-C1 gradient: the objective is the sum of squared residuals of vx and vy: GRAD_FORM=2 and QUELLTYPB=1 are required. ");
+	if ((TRKILL != 0 && TRKILL != 1) || DATA_WEIGHT != 0)
+		err(" P6-C1 gradient: traces can be removed (TRKILL 0 or 1), but data weights are not available: DATA_WEIGHT=0 is required. ");
+	if (GRAD_FORM != 2 || QUELLTYPB < 1 || QUELLTYPB > 3)
+		err(" P6-C1 gradient: the objective is the sum of squared residuals of the velocities: GRAD_FORM=2 and QUELLTYPB=1 (vx and vy), 2 (vy) or 3 (vx) are required. ");
 	if (TIMELAPSE != 0 || GRAVITY != 0)
 		err(" P6-C1 gradient: TIMELAPSE=0 and GRAVITY=0 are required. ");
 	if (GRAD_METHOD != 1 || MODEL_FILTER != 0 || GRAD_FILTER != 0)
@@ -299,7 +299,7 @@ static void geometry(struct psv_topo_c1 *g, double lambda_s) {
 	for (i = 0; i < n; i++) {
 		double x = i * g->dh;
 		if ((x <= zone || x >= xe - zone) && fmax(fabs(g->ds_i[i]), fabs(g->ds_h[i])) > SLOPE_FLAT) {
-			snprintf(text, TEXT, " P6-C1: the surface must be level (slope <= %.0e) in the side sponge and one S wavelength (%.6g m) before it; slope %.4g at x = %.6g m. ",
+			snprintf(text, TEXT, " P6-C1: the surface must be level (slope <= %.0e) in the side sponge and one S wavelength at the lowest frequency of the sources and filters (%.6g m) before it; slope %.4g at x = %.6g m. ",
 			         SLOPE_FLAT, lambda_s, fabs(g->ds_h[i]) > fabs(g->ds_i[i]) ? g->ds_h[i] : g->ds_i[i], x + g->dh);
 			err(text);
 		}

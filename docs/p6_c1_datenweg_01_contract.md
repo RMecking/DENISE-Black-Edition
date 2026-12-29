@@ -1,0 +1,409 @@
+# P6-C1-DATENWEG-01: frequency stages, data selection and choice of the component over topography
+
+Status: candidate. Independent review of the ladder case (section 8, commit `78618a79`)
+on 2026-12-29: passed with conditions on the text; the text was corrected afterwards.
+Independent review of commit `86ff0120` (stage 2) on 2026-12-28:
+passed with conditions, no fault found in the program that must be fixed before a lock;
+afterwards only texts were changed. Base
+`3c02f0d64d75d6cde206ec5ce82e694a98081034`.
+Sections 1-5 were written before the first line of program code. Section 5 was
+changed once after that, still before any program output: `FC_END` of two members
+from 45 and 40 Hz to 50 Hz, because the rule for the level surface rejects this
+terrain below about 47 Hz; the comparison of the raw gradients in P2b, `READREC` 2
+in P5 and the level surface in P9 were added. No limit was changed. Later additions
+are marked as such.
+Owner decisions of 2026-12-28: scope, component choice through `QUELLTYPB`, the
+differences of section 3, the lowest filter frequency in the rule for the level
+surface, the checks and limits of section 5.
+
+The operator, its table, time step rule, sponge, sources, receivers and the
+adjoint are those of `p6_c1_vorwaerts_01_contract.md` ("forward contract"),
+`p6_c1_gradient_01_contract.md` ("gradient contract") and
+`p6_c1_oberflaeche_01_contract.md` / `p6_c1_oberflaeche_02_contract.md`. They do
+not change. The existing path over a level surface is `psv_p3b_data_selection.md`
+("flat path").
+
+## 1. Scope
+
+With `PSV_TOPO_C1 = 1` and `MODE = 1` the program now also accepts
+
+- a frequency filter per stage (`TIME_FILT` 1, `ORDER`, `FC_START`, `FC_END`), so
+  that an inversion can go from low to high frequencies;
+- a time window around the first arrival per stage (`TIMEWIN` 1, `GAMMA`, `TWIN-`,
+  `TWIN+`, pick files);
+- an offset mute per stage (`OFFSET_MUTE` 1 or 2, `OFFSETC`);
+- removed traces (`TRKILL` 1, one file for all stages);
+- one component alone (`QUELLTYPB` 2: vertical, 3: horizontal; 1: both).
+
+No new input record. The forward run (`MODE = 0`) and the flat path do not change.
+With none of these settings active every output is bitwise that of the base.
+
+Two functions of `src/PSV/visco_psv_exact_data_selection.c`, the one that reads the pick
+files and the one with the formula of the time window, are now used by both paths. For
+this they were renamed and declared in `include/fd.h`; no line that computes was
+changed. A later change there affects both paths.
+
+Not in this package: source estimation (`INV_STF`), amplitude weights (records
+171-174), `NORMALIZE`, `TIMEWIN` 2-5, pressure (`QUELLTYPB` 4-7), other misfits,
+smoothing and preconditioning of the gradient (`SPATFILTER`, `EPRECOND`,
+`OPT_PRECOND`), attenuation, several processes, CUDA, field data.
+
+## 2. Objective and adjoint source
+
+    J = 1/2 sum e m chi w^2 (s - B d)^2,      q = e m chi w^2 (s - B d)
+
+over shots, components, receivers and samples n = 1..NT; `s` the FP64 samples of
+the run, `d` the FP32 samples of the SU files. `q` takes the place of the residual
+in the reverse run of the gradient contract; nothing else changes there, so the
+gradient stays that of the discrete `J`.
+
+| Factor | Meaning |
+| --- | --- |
+| B | filter of the stage, `apply_tdfilt`: causal Butterworth low pass at `FC_END`, for `FC_START` > 0 followed by a high pass at `FC_START`, both of order `ORDER`, from rest. It acts on the source signal and on `d`. Neither depends on the model, so no transpose of B is needed |
+| chi | 0 for n = 1; with `TIME_FILT` 1 also 0 for n = NT, because the filter leaves the last sample of a trace unfiltered. Else 1 |
+| w | 1 for `p - TWIN- <= t <= p + TWIN+`, `t = n DT`, `p` the pick; outside `exp(-GAMMA a^2)`, `a` the distance in time to the window |
+| m | 0 for a muted or removed trace, else 1 |
+| e | 0 for the component that is not chosen, else 1 |
+
+The unfiltered last sample of the source signal reaches only sample NT of the
+traces, which chi removes.
+
+Gradient runs and trial steps of the line search use the same `J`.
+
+Files as on the flat path: `PICKS_FILE<shot>.dat` with one time in s per receiver;
+`TRKILL_FILE` with one line per shot and one number per receiver, 1 removes the
+trace (both components), 0 keeps it. Picks, mutes and removed traces belong to the
+receiver, not to the component. `TRKILL_FILE` and the pick files hold for all
+stages; filter, window lengths and offset mute are chosen per stage, the component
+for the whole run.
+
+## 3. Differences from the flat path
+
+| Point | Flat path | Here |
+| --- | --- | --- |
+| adjoint source | rounded to FP32 | FP64 |
+| source signal | FP32 | with `TIME_FILT` 1 the filtered FP32 signal; without a filter the FP64 Ricker as before |
+| distance for the mute | receivers rounded to nodes | exact receiver position, source position as stored (FP32). **Straight distance between source and receiver, height difference included.** Over relief this is not the horizontal distance and may differ from an offset taken from field geometry |
+| distance equal to `OFFSETC` | FP32 comparison | within 1e-3 DH counts as equal, and equal is muted in both modes: 1 removes `>= OFFSETC`, 2 removes `<= OFFSETC` |
+| muted or removed trace | multiplied by 0 | skipped; it may hold unusable values (NaN) but must exist with its header |
+| checks | per stage, at its start | settings of all stages, pick files, `TRKILL_FILE` and the number of traces left are checked before stage 1 |
+| `TRKILL_FILE` | line breaks and surplus values are ignored | every line must hold as many values as the shot has receivers, and there is one line per shot |
+| one receiver file per shot (`READREC` 2) | rejected with mute and `TRKILL` | allowed |
+| file of the component that is not chosen | - | not read, may be missing |
+| level surface before the sponge | - | the rule of the forward contract (one S wavelength) uses the lowest of the source frequencies and of `FC_END` of all filtered stages |
+
+The program prints one line per stage with the settings and the number of receivers
+left, if a setting of this package is active. Section 7 adds a hint
+about the sponge. There is no other additional output.
+
+## 4. Rejections
+
+Each aborts with a message before the first time step: `TIME_FILT` other than 0
+and 1; with a filter `ORDER` below 1 or not `0 <= FC_START < FC_END < 0.5/DT`;
+`TIMEWIN` other than 0 and 1; with a window negative or non-finite `GAMMA`, `TWIN-`,
+`TWIN+`; `OFFSET_MUTE` other than 0, 1, 2; with a mute `OFFSETC` not above 0;
+`TRKILL` other than 0 and 1; `QUELLTYPB` other than 1, 2, 3; `DATA_WEIGHT` other than
+0; a missing, short or unreadable pick file or `TRKILL_FILE`; a stage without any
+trace. All other requirements of section 5 of the gradient contract stay.
+
+## 5. Checks and limits (fixed before program outputs)
+
+**Cases.** Model, target model, grid and valley V of the gradient contract, section
+6 (161 x 81 nodes, DH 0.5 m, DT 2e-4 s, 600 steps), with the six receivers on the
+surface of the receiver contract. Shot 1: explosion, foot 27 m, normal depth 2 m,
+amplitude 2e-3. Shot 2: vertical force on the surface at 43 m, 1.7 N/m. Both
+Ricker 60 Hz.
+
+| Member | Settings |
+| --- | --- |
+| filter | `TIME_FILT` 1, `ORDER` 4, 15 to 50 Hz |
+| window | `TIMEWIN` 1, `GAMMA` 4000 1/s2, `TWIN-` 4 ms, `TWIN+` 25 ms, picks 15 ms + distance / 520 m/s |
+| far | `OFFSET_MUTE` 1, `OFFSETC` 13.2 m |
+| near | `OFFSET_MUTE` 2, `OFFSETC` 3.6 m |
+| kill | receiver 3 of shot 1 and receiver 2 of shot 2 removed |
+| vy, vx | `QUELLTYPB` 2, 3 |
+| all_y | filter, window, near, kill, vy |
+| all_x | low pass 50 Hz of order 3, window, far, kill, vx |
+
+3.6 m lies between the horizontal (3.40 m) and the straight distance (3.89 m) of one
+receiver, so a mute by the horizontal distance is noticed. (Corrected after the
+outputs: the first version claimed the same of 13.2 m; there no receiver lies in
+between, so only the near mute notices it.) Below about 47 Hz
+the rule for the level surface would reject this terrain; a stage with `FC_END`
+30 Hz is therefore the test of that rule (P9).
+
+| No. | Check | Limit |
+| --- | --- | --- |
+| P1 | nothing of this package active, against the base: whole existing test selection; all output files of forward runs and inversions over topography | bitwise |
+| P2a | J against an own evaluation from the unrounded traces, every member. The filtered data are taken from `apply_tdfilt`, called separately; the filter itself is checked by P2b and P8 | relative 1e-10 |
+| P2b | whole program over files: J against an own evaluation from the written traces of an unfiltered forward run, with an own filter and own weights; `E = 1/2 sum (W B d)^2`. All_y and all_x also: the raw gradient of the program against that of the test harness, per class | `2e-6 sqrt(J E)`; 1e-6 |
+| P3 | dot product of the whole chain model to data with `q` of section 2, every member; gradient of all_y and all_x against the independent Python adjoint | relative 1e-10; 1e-9 |
+| P4 | gradient against central differences of J: every member, Vp, Vs, density over all cells, alone and together | order 1.9 to 2.1; measure of section 8 of the gradient contract |
+| P5 | two shots against the sum of the single shots, all_y; from the files with `READREC` 2 and fewer receivers in shot 2 | J bitwise; unrounded gradient bitwise; from the files relative 2e-7 |
+| P6 | removed trace, muted trace, component that is not chosen: contribution to J and q; content of the removed trace replaced, also by NaN | exactly 0; J and gradient bitwise unchanged |
+| P7 | two stages with different settings; an error in stage 2 stops before stage 1; stage 2 against a run of its own from the model written after stage 1 | as described; bitwise |
+| P8 | same trace through `apply_tdfilt` and through the path; against an own filter in Python, relative to the largest value of the filtered trace, without the last sample | bitwise; 1e-6 |
+| P9 | every rejection of section 4 and the rule for the level surface | abort with message, no time step |
+| P10 | mistakes put in on purpose, list below | each is reported by the check named |
+| P11 | J of the trial function at the unchanged model against J of the gradient run, every member | bitwise |
+| P12 | sponge at a low frequency: shot at x = -40 m of the ladder case below, low pass 10 Hz of order 4, against the same model with 80 m more to both sides and to the bottom; L2 over all traces, and over the vertical traces more than 5 m from the source | 5 % each |
+
+P2b uses that filter and wave propagation may be exchanged: a trace filtered
+afterwards equals the trace of the filtered source signal, except for the last
+sample. The limit is the effect of a relative trace error of 1e-6.
+
+P3: the adjoint in Python takes the filtered source signal and the filtered data as
+the program forms them (FP32), else 1e-9 could not be reached; weights and `q` are
+its own.
+
+**P12 is no reason to stop.** The gradient is exact for the discrete operator with
+any sponge. The sponge was laid out for a source of 20 Hz; at 10 Hz it is about one
+Rayleigh wavelength wide. If P12 is missed, this contract states that the sponge
+has to be laid out for the lowest stage.
+
+Grid of P12: 431 x 171 nodes, DH 0.4 m, DT 2e-4 s, 3000 steps, terrain, true model,
+strip and sponge of section 10 of the gradient contract, vertical force on the
+surface, Ricker 20 Hz, 41 receivers on the surface from -40 to 40 m.
+
+**P10, mistakes and the check that has to report them**
+
+| Mistake | Reported by |
+| --- | --- |
+| filter on the data only, not on the source signal | P2b (P3 and P4 cannot: the gradient still belongs to J) |
+| last sample counted; window shifted by one sample; `TWIN-` and `TWIN+` exchanged | P2a |
+| window missing in q, or entering q only once | P3 and P4 |
+| removed trace stays in the gradient; mute 1 and 2 exchanged | P4 or P6 |
+| wrong component | P2a or P6 |
+| selection missing in the trial steps | P11 |
+| stage 2 uses the settings of stage 1 | P7 |
+| mute by the horizontal distance | P2a |
+
+No new physical reference case: the forward operator does not change. Limits are
+not changed after outputs. A missed limit other than P12 stops the package.
+
+## 6. Results of stage 2 (written after the outputs)
+
+| No. | Result |
+| --- | --- |
+| P1 | whole selection of the hosted CI without CUDA: 4199 tests, none failed (3625 passed, 572 skipped because they need CUDA or old programs, 2 expected failures); 56 of them are new, 5 old rejections of settings that are now allowed were removed. 11 runs over topography (6 forward, 5 inversions; 235 files) and the 49 tests of the data selection over a level surface (2403 files), old against new program: all numerical results bitwise equal; run times, the path of the program and messages of the MPI launcher after wanted aborts differ. Six existing object files changed, all of the P/SV path |
+| P2a | at most 6e-16 |
+| P2b | at most 0.29 of the limit; raw gradient at most 3.5e-8 |
+| P3 | whole chain at most 7e-15; J and gradient against the independent adjoint at most 5e-14 |
+| P4 | 36 directions (nine members, seed 1): orders 1.991 to 2.000; error at most 0.009 of the admissible error |
+| P5 | bitwise; from the files 3.7e-8 |
+| P6 | exactly zero; bitwise unchanged with NaN and with values 1000 times as large |
+| P7 | J of both stages and the final models bitwise equal to runs of their own |
+| P8 | bitwise; at most 1.0e-7 |
+| P9 | 24 rejections, all in the second stage or for the whole run, none after a time step |
+| P10 | all reported, see below |
+| P11 | bitwise |
+| P12 | **missed**: 6.7 % over all traces, 8.6 % over the vertical traces; unfiltered 2.0 % and 2.5 % |
+
+**P12: the sponge has to be laid out for the lowest frequency stage.** Measured
+afterwards, no criterion: the same shot with a wider sponge outside of the same inner
+model, damping rate inversely proportional to the width.
+
+| Width of the sponge | unfiltered | low pass 15 Hz | low pass 10 Hz |
+| --- | --- | --- | --- |
+| 28 m | 2.0 / 2.5 % | 4.3 / 5.5 % | 6.7 / 8.6 % |
+| 42 m | 0.8 / 1.0 % | 2.0 / 2.4 % | 3.9 / 4.6 % |
+| 56 m | 0.4 / 0.5 % | 1.1 / 1.2 % | 2.5 / 2.8 % |
+
+First value: all traces, second: vertical traces more than 5 m from the source. The
+gradient is exact with any width; the error matters for observed data that were not
+computed with the same sponge.
+
+**Single regions (beyond P4).** The extended test also takes the 22 directions of the
+gradient contract for all_y and all_x, seeds 1 and 2. In all 88 the chain agrees to
+1.2e-14 and the error is at most 0.07 of the admissible error of section 8 there. The
+order criterion fails in 14 of them: twelve in the sponge and two below the strip,
+seen in Vs. There the derivative is below 1e-5 J; at the step widths concerned the
+error of the quotient is as small as the rounding term `10 eps J / h` (in one case
+1.1 times the term), so the quotient of two such errors is no order. Owner
+decision on both extended tests: section 7.
+
+**P10.** Sixteen mistakes in copies of the program were all reported: the twelve of section 5,
+two of them in two versions, and besides them the rule for the level surface without the filter
+frequency and the receiver count of shot 1 used for shot 2. The wrong component was
+reported by P2b, not by P2a or P6: the file is chosen in the inversion driver, which
+those two do not pass. Two mistakes had to be built a second time because the first
+version stopped the run for another reason than intended.
+
+## 7. Additions after the outputs of section 6
+
+Owner decision of 2026-12-28, taken after the outputs of section 6 were known and
+written down before the runs of this section. Sections 2 to 4 (objective, adjoint
+source, rejections) and all limits stay as they are.
+
+**Rule for the sponge.** The sponge (record 205) should be at least two Rayleigh
+wavelengths wide at the lowest frequency of the inversion, that is the lowest of the
+source frequencies and of `FC_END` of all filtered stages. The 28 m of the earlier
+ladder cases follow this rule at 20 Hz; at 10 Hz it asks for about 55 m.
+
+**P12b (added after the result of P12).** P12 stays missed. The same shot, reference
+model and measures as P12, but with the sponge the rule asks for: 56 m, rate 349.2
+1/s (half of 698.4, as the width is doubled), model 28 m larger to both sides and to
+the bottom (571 x 241 nodes), so that the inner model is the same. Limit as for P12:
+5 % each. The measurement in section 6 has already shown 2.5 % and 2.8 %; P12b keeps
+this as a test and is no independent confirmation.
+
+**Order criterion of P4 in single regions (changed after the result).** The extended
+test demanded the order 1.9 to 2.1 in all 22 directions of the gradient contract.
+From now on it demands it in the directions over all cells, as P4 of section 5 does.
+In all 22 directions it still demands the dot product of P3 (1e-10) and the measure
+of section 8 of the gradient contract. Reason: 14 of 88 directions failed (all_y,
+seeds 1 and 2: sponge with Vp, Vs and density; all_x, seeds 1 and 2: the same and
+below the strip with Vs). Their derivative is below 1e-5 J, and at the step widths
+concerned the error is of the size of the rounding term `10 eps J / h`, once 1.1
+times as large. It is the mechanism of section 8 of the gradient contract; there only
+the measure of the best agreement was corrected, the order criterion with its fixed
+floor 1e-9 stayed. Adding the rounding term to that floor was considered and not
+done: with one direction at 1.1 times the term, any factor would now be fitted to
+measured values. The independent review is asked to measure these sizes itself.
+
+**Hint at the start.** An inversion with at least one filtered stage prints one line
+before stage 1 if the sponge is narrower than the rule asks for. It does not stop.
+The Rayleigh velocity is `Vs (0.862 + 1.14 nu) / (1 + nu)`, `nu` Poisson's ratio, of
+the start model in the first cell at or below the surface; the largest value of all
+columns counts. Forward runs and inversions without a filter print nothing new.
+
+**P13.** The line appears with a filtered stage and a narrow sponge, with the width and
+frequency computed independently (to the printed digits); it does not appear with a
+wide sponge, nor without a filter; J and the raw gradient are bitwise those of the
+program without the line.
+
+**Results of this section.**
+
+| No. | Result |
+| --- | --- |
+| P12b | 2.5 % over all traces, 2.8 % over the vertical traces (P12 with 28 m stays missed) |
+| extended P3 and P4 | 88 directions: dot product and measure of section 8 as in section 6; order in the 16 directions over all cells 1.997 to 2.003 |
+| P13 | met; ten inversions with and without the line, 259 files: all bitwise equal, the line is the only new text |
+| P1 | repeated with the hint: the 11 runs over topography bitwise as the base |
+
+The new test file (62 tests, 5 of them extended) and the existing tests of the
+topography path and of the source files (172 tests, not extended) pass with this
+state. The whole selection was repeated on 2026-12-28 with the hint and with
+`modernization` `f771e351` merged in: 4261 tests, 3687 passed, 572 skipped, 2 expected
+failures, none failed.
+
+## 8. Ladder case: wrong start model, frequency stages against one stage
+
+Written before any output of this case. The width of the sponge, the grid and the
+budget were changed after the result of P12 and before this case was computed; reading 5
+below was added at the same time. Owner decision: sponge 56 m.
+
+**Question.** Does the inversion with frequency stages, offset mute, removed traces and
+the vertical component alone run as it should, and do the stages help if the start
+model is 10 % too slow everywhere?
+
+**Case.** Terrain, true model, positions and settings of the inversion are those of
+section 8 of the surface-force contract (`p6_c1_oberflaeche_02_contract.md`). Different
+are:
+
+| | |
+| --- | --- |
+| grid | 571 x 241 nodes, DH 0.4 m, DT 2.0e-4 s, 3000 steps; strip 24 m, sponge 56 m with rate 349.2 1/s |
+| start model | Vp 468, Vs 270 m/s, no inclusion; density correct (1800 kg/m3) |
+| true model | as there: Vp 520, Vs 300 m/s, inclusion with +10 % Vp and +20 % Vs |
+| receivers | the same 41 on the surface for all shots, x from -40 to 40 m every 2 m |
+| component | vertical alone (`QUELLTYPB` 2); no file of the horizontal component is given |
+| offset mute | `OFFSET_MUTE` 2, `OFFSETC` 5 m in every stage; removes 41 traces, those closer than 6 m horizontally |
+| `TRKILL` | per shot s = 1..9 the receivers 1 + (7 s mod 41) and 1 + ((7 s + 20) mod 41); their data are replaced by uniform noise of ten times the largest value of the shot outside the offset mute ("outside the offset mute" added after the review; computed like this from the start). 312 of 369 traces are left |
+| observed data | same program, true model, half DH and half DT, every second sample |
+| arm S (stages) | low pass 10 Hz, low pass 18 Hz (both `ORDER` 4), no filter; at most 40 iterations each |
+| arm E (one stage) | no filter, at most 120 iterations, same start |
+| end of a stage, both arms | `PRO` 0.01 with `MIN_ITER` 5: J has fallen by at most 1 % over two iterations, from iteration 6 on |
+
+**Check before the inversion.** J of the true model is at most 5 % of J of the start
+model in each of the three stages, else stop and report.
+
+**Function (required).**
+
+| No. | Condition |
+| --- | --- |
+| F1 | both arms end regularly; every stage ends by stagnation or at the largest number of iterations. A failed step search counts as missed |
+| F2 | in every stage J at the end is smaller than at the start |
+| F3 | J of the start and of the end model of every stage agrees with an evaluation of its own from written traces of forward runs, with an own filter and own weights: `2e-6 sqrt(J E)` (P2b) |
+
+**Benefit of the stages (reported, the package does not depend on it).** M is the mean
+square error of Vs of the last model divided by that of the start model, for
+abs(x) <= 30 m and 1 to 15 m below the surface (5285 cells). The benefit counts as
+shown if M(S) <= 0.5 and M(S) <= 0.7 M(E).
+
+| No. | Outcome | Reading |
+| --- | --- | --- |
+| 1 | both limits met | the stages help in this case |
+| 2 | M(S) and M(E) <= 0.5, but M(S) > 0.7 M(E) | function shown, stages were not needed here |
+| 3 | M(S) and M(E) > 0.5 | start model too far away or settings unsuitable; no statement on the stages |
+| 4 | M(E) <= 0.5 < M(S) | one stage is better; reported as such |
+| 5 | M(S) <= 0.5 < M(E), but M(S) > 0.7 M(E) | the lead is too small: benefit not shown |
+
+Reported without a limit: error of Vp, position of the inclusion, J without a filter,
+change of Vs between neighbouring cells.
+
+**Rules.** No setting, measure or limit is changed after the first output (only the time
+limit was, see the end of this paragraph). Program:
+commit `cbd04e40112d9b758de77b70903603027e45f857`, CPU, one process per arm. At most 16
+core hours in all and 7.5 hours per arm; an arm that is not finished by then is stopped,
+its last model is evaluated, and F1 is missed. (Raised to 26 core hours and 12 hours per
+arm by the Owner after the start of the arms, when only J and the run times of the first
+two iterations were known: two arms side by side run slower than estimated.) Nothing
+follows for field data: same program for the data, correct source signal, no
+attenuation.
+
+**Results (written after the outputs, 2026-12-29).**
+
+Check before the inversion: J of the true model is 8e-6 %, 2e-5 % and 1e-4 % of J of the
+start model at 10 Hz, 18 Hz and without a filter. For 10 Hz the program rejects a
+gradient run of the *true* model: its largest Vs, 360 m/s, asks for 36 m of level
+surface before the sponge, and the slope there is 1.2e-3 instead of 1e-3. This value
+therefore comes from a forward run with the evaluation of F3; for the five other values
+both ways agree within 0.08 of the limit. The arms are not affected, their start model
+has 270 m/s.
+
+| | Limit | Arm S (three stages) | Arm E (one stage) |
+| --- | --- | ---: | ---: |
+| F1, end | regular | met: 40 (largest number), 40 (largest number), 18 iterations (stagnation) | met: 110 iterations (stagnation) |
+| F2, J end / start per stage | < 1 | met: 0.00061, 0.235, 0.338 | met: 0.00012 |
+| F3, largest share of the limit | 1 | met: 0.08 | met: below 0.001 |
+| M for Vs | 0.5 for S | **0.039** | 0.077 |
+| M(S) / M(E) | 0.7 | **0.51** | |
+| RMS error of Vs in the same area (start 35.4 m/s) | none | 7.0 m/s | 9.9 m/s |
+| M for Vp | none | 0.081 | 0.152 |
+| centre of the inclusion (true 0; 13 m) | none | 0.0; 12.9 m | 0.0; 12.3 m |
+| J without a filter at the end | none | 6.6e-8 | 4.5e-8 |
+| largest change of Vs between neighbouring cells | none | 26 m/s | 33 m/s |
+
+F1 to F3 are met. By the limits fixed before, outcome 1 applies: **the stages help in
+this case.** The arms took 8.4 and 9.0 hours.
+
+The longer time limit mattered: after the first limit of 7.5 hours each arm had done 87
+iterations and was not finished, so F1 would have been missed in both. M would have been
+0.037 and 0.080, the same outcome for the benefit.
+
+Looked at afterwards, no measure: after equal numbers of iterations M of arm S was
+smaller throughout (10: 0.05 against 0.24; 40: 0.037 against 0.098; 98: 0.039 against
+0.078).
+
+**What the case does not show.**
+
+- That an inversion without stages fails: arm E finds the inclusion too, with twice the
+  mean square error.
+- A benefit of the second and third stage for Vs. M was 0.037 after the 10 Hz stage,
+  0.034 at the lowest in between and 0.039 at the end; the gain comes from the first
+  stage. M for Vp fell further, from 0.095 to 0.083 and 0.081.
+- How finished inversions compare. J without a filter ended at 168 times (S) and 115
+  times (E) J of the true model, and the last step still lowered it by 9 % and 3 %: the
+  rule for the end looks at J before that step. The comparison holds for this rule.
+- That the first stage is available in the field. The 10 Hz low pass leaves 2 % of the
+  energy of the traces used; that is enough here because they carry no noise.
+- That a smaller J means a better model: arm E has the smaller J and the larger error.
+- Stages changed after stagnation: the first two ended at the largest number of
+  iterations.
+- Correct values near the surface: the depth taper holds the uppermost metre near the
+  start model, on average 20 to 22 m/s too slow; from 1 to 3 m Vs is too fast by 9 to
+  14 m/s, in both arms. Below 25 m the error grows, more so in arm E.
+- A smooth model: neighbouring cells differ strongly; no smoothing was used.
+- The effect of the wider sponge: no arm with 28 m was computed.
+- Field data, a wrong source signal, noise on the traces that are used, attenuation.

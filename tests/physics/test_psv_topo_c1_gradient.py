@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -33,16 +31,7 @@ RAW = {"DENISE_PSV_EXACT_VISCO_GRADIENT": "1", "DENISE_PSV_EXACT_DISTRIBUTED_GRA
 
 @pytest.fixture(scope="module")
 def harness(repository_root: Path, tmp_path_factory) -> Path:
-    compiler = shutil.which("mpicc")
-    assert compiler, "mpicc is required for the P6-C1 harness"
-    output = tmp_path_factory.mktemp("psv_topo_c1_gradient") / "harness"
-    sources = ["tests/utilities/psv_topo_c1_gradient_harness.c", "src/PSV/psv_topo_c1_sbp.c", "src/PSV/psv_topo_c1_setup.c",
-               "src/PSV/psv_topo_c1_step.c", "src/PSV/psv_topo_c1.c", "src/PSV/psv_topo_c1_adjoint.c", "src/util.c"]
-    run = subprocess.run([compiler, "-std=gnu99", "-O2", "-fcommon", "-I", str(repository_root / "include"),
-                          *(str(repository_root / s) for s in sources), "-o", str(output), "-lm"],
-                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    assert run.returncode == 0, run.stdout
-    return output
+    return gc.build_harness(repository_root, tmp_path_factory.mktemp("psv_topo_c1_gradient") / "harness")
 
 
 @pytest.fixture(scope="module")
@@ -157,10 +146,7 @@ def _late(**column) -> tuple:
 
 
 REJECTIONS = {
-    "time_filt": (_late(TIME_FILT=1, FC_END=40.0, ORDER=4), "TIME_FILT=0 and INV_STF=0"),
-    "inv_stf": (_late(INV_STF=1), "TIME_FILT=0 and INV_STF=0"),
-    "timewin": (_late(TIMEWIN=1), "TIMEWIN=0 and OFFSET_MUTE=0"),
-    "offset_mute": (_late(OFFSET_MUTE=1), "TIMEWIN=0 and OFFSET_MUTE=0"),
+    "inv_stf": (_late(INV_STF=1), "INV_STF=0 is required"),
     "normalize": (_late(NORMALIZE=1), "NORMALIZE=0 and N_ORDER=0"),
     "n_order": (_late(N_ORDER=1), "NORMALIZE=0 and N_ORDER=0"),
     "lnorm": (_late(LNORM=5), "LNORM=2 and ROWI=0"),
@@ -169,10 +155,8 @@ REJECTIONS = {
     "spatfilter": (_late(SPATFILTER=1), "EPRECOND=0 and SPATFILTER=0"),
     "rho": (_late(INV_RHO_ITER=1), "only Vp and Vs are inverted"),
     "qs": (_late(INV_QS_ITER=1), "only Vp and Vs are inverted"),
-    "trkill": (dict(TRKILL=1), "TRKILL=0 and DATA_WEIGHT=0"),
     "data_weight": (dict(DATA_WEIGHT=1), "DATA_WEIGHT"),
     "grad_form": (dict(GRAD_FORM=1), "GRAD_FORM=2 and QUELLTYPB=1"),
-    "quelltypb": (dict(QUELLTYPB=2), "GRAD_FORM=2 and QUELLTYPB=1"),
     "timelapse": (dict(TIMELAPSE=1), "TIMELAPSE=0 and GRAVITY=0"),
     "gravity": (dict(GRAVITY=1), "TIMELAPSE=0 and GRAVITY=0"),
     "grad_method": (dict(GRAD_METHOD=2), "GRAD_METHOD=1"),

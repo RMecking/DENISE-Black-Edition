@@ -716,12 +716,14 @@ float psv_topo_c1_source_y(double x, double y);
 void psv_topo_c1(struct matPSV *matPSV, struct seisPSV *seisPSV, struct acq *acq, int ishot, int nsrc, int ntr);
 /* P6-C1-GRADIENT-01: the same operator in the exact FWI loop (psv_topo_c1_fwi.c). */
 int psv_topo_c1_fwi_active(void);
-void psv_topo_c1_fwi_check_stage(void);
+void psv_topo_c1_fwi_check_stage(int stage, struct acq *acq, int nsrc, int ntr);
 void psv_topo_c1_fwi_begin(struct matPSV *matPSV, struct acq *acq, int nsrc);
 int psv_topo_c1_fixed_cell(int j, int i);
 int psv_topo_c1_trial_valid(struct matPSV *matPSV);
 double psv_topo_c1_fwi_objective(struct matPSV *matPSV, struct acq *acq, int iter, int nsrc, int ntr);
 double psv_topo_c1_fwi_gradient(struct matPSV *matPSV, struct fwiPSV *fwiPSV, struct acq *acq, int iter, int nsrc, int ntr);
+/* P6-C1-DATENWEG-01: filter, window, mutes and component of a stage (psv_topo_c1_select.c). */
+void psv_topo_c1_select_report(int stage);
 float visco_psv_exact_surface_weight(int r);
 float visco_psv_exact_surface_sum(const float *hc);
 float visco_psv_exact_surface_ey(float ex, float q_old, float f, float g,
@@ -734,6 +736,8 @@ void visco_psv_exact_surface_stress(float **syy, float **sxy);
 void visco_psv_exact_surface_check_sources(float **srcpos_loc, int nsrc_loc);
 void visco_psv_exact_surface_grid_check(float **vs);
 int visco_psv_exact_data_selection_active(void);
+void visco_psv_exact_read_picks(int ishot, int ntr_glob, double *picks);
+double visco_psv_exact_sample_weight(int k, int ns, double p);
 void visco_psv_exact_selected_residual(struct seisPSV *seis,
         struct seisPSVfwi *fwi, int **recpos, int **recpos_loc, int ntr_glob,
         int ntr, int nsrc_glob, float **srcpos, int ishot, int ns, int iter,
