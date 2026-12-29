@@ -31,6 +31,12 @@ struct visco_psv_exact_lbfgs_request {
    /* PSV-OPT-WERKZEUGE-01 W4: 0 = one output scaling kappa for both classes
     * (P-2); 1 = kappa_c per class, max|step_c| / model_max_c = 1 each */
    int per_class_kappa;
+   /* P6-C1-GLAETTUNG-01: optional symmetric operator S_c of the initial metric
+    * H0 = D^(1/2) S D^(1/2), D = precond; applied in place to the field of one
+    * class in the layout (j-1)*nx + (i-1), collective, 0 on success.
+    * NULL: H0 = D (unchanged). */
+   int (*metric_apply)(void *context, int class_index, double *field);
+   void *metric_context;
 };
 
 struct visco_psv_exact_lbfgs_report {
