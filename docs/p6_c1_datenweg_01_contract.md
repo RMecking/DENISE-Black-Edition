@@ -1,6 +1,7 @@
 # P6-C1-DATENWEG-01: frequency stages, data selection and choice of the component over topography
 
-Status: stage 2, candidate. Independent review of commit `86ff0120` on 2026-12-28:
+Status: candidate; the ladder case (section 8) has been computed and not been reviewed.
+Independent review of commit `86ff0120` (stage 2) on 2026-12-28:
 passed with conditions, no fault found in the program that must be fixed before a lock;
 afterwards only texts were changed. Base
 `3c02f0d64d75d6cde206ec5ce82e694a98081034`.
@@ -281,5 +282,116 @@ program without the line.
 
 The new test file (62 tests, 5 of them extended) and the existing tests of the
 topography path and of the source files (172 tests, not extended) pass with this
-state. The whole selection of section 6 ran before the hint was added and has to be
-repeated on the final tree before a content lock.
+state. The whole selection was repeated on 2026-12-28 with the hint and with
+`modernization` `f771e351` merged in: 4261 tests, 3687 passed, 572 skipped, 2 expected
+failures, none failed.
+
+## 8. Ladder case: wrong start model, frequency stages against one stage
+
+Written before any output of this case. The width of the sponge, the grid and the
+budget were changed after the result of P12 and before this case was computed; reading 5
+below was added at the same time. Owner decision: sponge 56 m.
+
+**Question.** Does the inversion with frequency stages, offset mute, removed traces and
+the vertical component alone run as it should, and do the stages help if the start
+model is 10 % too slow everywhere?
+
+**Case.** Terrain, true model, positions and settings of the inversion are those of
+section 8 of the surface-force contract (`p6_c1_oberflaeche_02_contract.md`). Different
+are:
+
+| | |
+| --- | --- |
+| grid | 571 x 241 nodes, DH 0.4 m, DT 2.0e-4 s, 3000 steps; strip 24 m, sponge 56 m with rate 349.2 1/s |
+| start model | Vp 468, Vs 270 m/s, no inclusion; density correct (1800 kg/m3) |
+| true model | as there: Vp 520, Vs 300 m/s, inclusion with +10 % Vp and +20 % Vs |
+| receivers | the same 41 on the surface for all shots, x from -40 to 40 m every 2 m |
+| component | vertical alone (`QUELLTYPB` 2); no file of the horizontal component is given |
+| offset mute | `OFFSET_MUTE` 2, `OFFSETC` 5 m in every stage; removes 41 traces, those closer than 6 m horizontally |
+| `TRKILL` | per shot s = 1..9 the receivers 1 + (7 s mod 41) and 1 + ((7 s + 20) mod 41); their data are replaced by uniform noise of ten times the largest value of the shot. 312 of 369 traces are left |
+| observed data | same program, true model, half DH and half DT, every second sample |
+| arm S (stages) | low pass 10 Hz, low pass 18 Hz (both `ORDER` 4), no filter; at most 40 iterations each |
+| arm E (one stage) | no filter, at most 120 iterations, same start |
+| end of a stage, both arms | `PRO` 0.01 with `MIN_ITER` 5: J has fallen by at most 1 % over two iterations, from iteration 6 on |
+
+**Check before the inversion.** J of the true model is at most 5 % of J of the start
+model in each of the three stages, else stop and report.
+
+**Function (required).**
+
+| No. | Condition |
+| --- | --- |
+| F1 | both arms end regularly; every stage ends by stagnation or at the largest number of iterations. A failed step search counts as missed |
+| F2 | in every stage J at the end is smaller than at the start |
+| F3 | J of the start and of the end model of every stage agrees with an evaluation of its own from written traces of forward runs, with an own filter and own weights: `2e-6 sqrt(J E)` (P2b) |
+
+**Benefit of the stages (reported, the package does not depend on it).** M is the mean
+square error of Vs of the last model divided by that of the start model, for
+abs(x) <= 30 m and 1 to 15 m below the surface (5285 cells). The benefit counts as
+shown if M(S) <= 0.5 and M(S) <= 0.7 M(E).
+
+| No. | Outcome | Reading |
+| --- | --- | --- |
+| 1 | both limits met | the stages help in this case |
+| 2 | M(S) and M(E) <= 0.5, but M(S) > 0.7 M(E) | function shown, stages were not needed here |
+| 3 | M(S) and M(E) > 0.5 | start model too far away or settings unsuitable; no statement on the stages |
+| 4 | M(E) <= 0.5 < M(S) | one stage is better; reported as such |
+| 5 | M(S) <= 0.5 < M(E), but M(S) > 0.7 M(E) | the lead is too small: benefit not shown |
+
+Reported without a limit: error of Vp, position of the inclusion, J without a filter,
+change of Vs between neighbouring cells.
+
+**Rules.** No setting, measure or limit is changed after the first output. Program:
+commit `cbd04e40112d9b758de77b70903603027e45f857`, CPU, one process per arm. At most 16
+core hours in all and 7.5 hours per arm; an arm that is not finished by then is stopped,
+its last model is evaluated, and F1 is missed. (Raised to 26 core hours and 12 hours per
+arm by the Owner after two iterations of each arm, before any result: two arms side by
+side run slower than estimated.) Nothing follows for field data: same
+program for the data, correct source signal, no attenuation.
+
+**Results (written after the outputs, 2026-12-29).**
+
+Check before the inversion: J of the true model is 8e-6 %, 2e-5 % and 1e-4 % of J of the
+start model at 10 Hz, 18 Hz and without a filter. For 10 Hz the program rejects a
+gradient run of the *true* model: its largest Vs, 360 m/s, asks for 36 m of level
+surface before the sponge, and the slope there is 1.2e-3 instead of 1e-3. This value
+therefore comes from a forward run with the evaluation of F3; for the five other values
+both ways agree within 0.08 of the limit. The arms are not affected, their start model
+has 270 m/s.
+
+| | Limit | Arm S (three stages) | Arm E (one stage) |
+| --- | --- | ---: | ---: |
+| F1, end | regular | met: 40 (largest number), 40 (largest number), 18 iterations (stagnation) | met: 110 iterations (stagnation) |
+| F2, J end / start per stage | < 1 | met: 0.00061, 0.235, 0.338 | met: 0.00012 |
+| F3, largest share of the limit | 1 | met: 0.08 | met: below 0.001 |
+| M for Vs | 0.5 for S | **0.039** | 0.077 |
+| M(S) / M(E) | 0.7 | **0.51** | |
+| RMS error of Vs in the same area (start 35.4 m/s) | none | 7.0 m/s | 9.9 m/s |
+| M for Vp | none | 0.081 | 0.152 |
+| centre of the inclusion (true 0; 13 m) | none | 0.0; 12.9 m | 0.0; 12.3 m |
+| J without a filter at the end | none | 6.6e-8 | 4.5e-8 |
+| largest change of Vs between neighbouring cells | none | 26 m/s | 33 m/s |
+
+F1 to F3 are met. By the limits fixed before, outcome 1 applies: **the stages help in
+this case.** Both arms took 8.4 and 9.0 hours.
+
+Looked at afterwards, no measure: after equal numbers of iterations M of arm S was
+smaller throughout (10: 0.05 against 0.24; 40: 0.037 against 0.098; 98: 0.039 against
+0.078).
+
+**What the case does not show.**
+
+- That an inversion without stages fails: arm E finds the inclusion too, with twice the
+  mean square error.
+- A benefit of the second and third stage for the model. M was 0.037 after the 10 Hz
+  stage, 0.034 at the lowest in between and 0.039 at the end; only J fell clearly. The
+  gain comes from the first stage.
+- That a smaller J means a better model: arm E has the smaller J and the larger error.
+- Stages changed after stagnation: the first two ended at the largest number of
+  iterations.
+- Correct values near the surface: the depth taper holds the uppermost metre near the
+  start model, on average 20 to 22 m/s too slow; from 1 to 3 m Vs is too fast by 9 to
+  14 m/s, in both arms. Below 25 m the error grows, more so in arm E.
+- A smooth model: neighbouring cells differ strongly; no smoothing was used.
+- The effect of the wider sponge: no arm with 28 m was computed.
+- Field data, a wrong source signal, noise on the traces that are used, attenuation.
