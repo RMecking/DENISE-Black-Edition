@@ -33,6 +33,13 @@ class Reference:
     def __init__(self, memory, mask):
         self.memory, self.mask = memory, mask.astype(bool)
         self.ready = False
+        self.smooth = None       # P6-C1-GLAETTUNG-01: S on a field [class, ., .]
+
+    def _h0(self, vector, metric):
+        """Initial metric without gamma: D, or D^(1/2) S D^(1/2)."""
+        if self.smooth is None:
+            return metric * vector
+        return np.sqrt(metric) * self.smooth(np.sqrt(metric) * vector)
 
     def begin(self, base, local=False):
         count = self.mask.sum()
@@ -45,7 +52,7 @@ class Reference:
 
     def _apply(self, vector, count, gamma, metric):
         if count == 0:
-            return gamma * metric * vector
+            return gamma * self._h0(vector, metric)
         s, y, rho = self.pairs[count - 1]
         inner = vector - rho * y * (s * vector).sum()
         outer = self._apply(inner, count - 1, gamma, metric)
@@ -80,10 +87,11 @@ class Reference:
             free_set = np.broadcast_to(free, base.shape).astype(bool)
             gx = sigma * gradient * free
             s, y, _ = self.pairs[-1]
-            gamma = (s * y).sum() / (metric * y * y).sum()
+            gamma = (s * y).sum() / (y * self._h0(y, metric)).sum()
             d = self._apply(gx, len(self.pairs), gamma, metric) * free
-            gd, gdg = (gx * d).sum(), (metric * gx * gx).sum()
-            ddd = (d[free_set] ** 2 / metric[free_set]).sum()
+            norm = metric if self.smooth is None else np.ones_like(metric)
+            gd, gdg = (gx * d).sum(), (norm * gx * gx).sum()
+            ddd = (d[free_set] ** 2 / norm[free_set]).sum()
             raw_descent = (raw * sigma * d * free).sum()
             report.update(pairs_used=len(self.pairs), gamma=gamma,
                           descent=gd / np.sqrt(gdg * ddd), raw_descent=raw_descent,
@@ -128,7 +136,8 @@ def launch(harness: Path, directory: Path, mask, calls, *, memory=3, ranks=1):
             | (4 if call.get("precond") is not None else 0) \
             | (8 if call.get("zero_memory") else 0) | (16 if call.get("local") else 0) \
             | (32 if call.get("blocked") is not None else 0) \
-            | (64 if call.get("raw_pairs") else 0)
+            | (64 if call.get("raw_pairs") else 0) \
+            | (128 if call.get("dense") is not None else 0)
         payload += struct.pack("=i2d", flags, *call["model_max"])
         for name in ("base", "gradient", "raw", "step_in"):
             payload += np.asarray(call[name], dtype="=f4").tobytes()
@@ -136,6 +145,8 @@ def launch(harness: Path, directory: Path, mask, calls, *, memory=3, ranks=1):
             payload += np.asarray(call["precond"], dtype="=f4").tobytes()
         if call.get("blocked") is not None:
             payload += np.asarray(call["blocked"], dtype="=f4").tobytes()
+        if call.get("dense") is not None:
+            payload += np.asarray(call["dense"], dtype="=f8").tobytes()
     case = directory / "case.bin"
     case.write_bytes(payload)
     launcher = shutil.which("mpiexec") or shutil.which("mpirun")
@@ -200,6 +211,9 @@ def make_call(rng, base, gradient, *, raw=None, precond=None, **flags):
 def check(results, calls, mask, memory):
     reference = Reference(memory, mask)
     actions = []
+    if calls[0].get("dense") is not None:
+        dense = calls[0]["dense"]
+        reference.smooth = lambda v: np.array([(dense[c] @ v[c].ravel()).reshape(NY, NX) for c in range(2)])
     for got, call in zip(results, calls):
         if call.get("begin"):
             assert got["begin_status"] == 0
@@ -453,3 +467,27 @@ def test_blocked_entries_are_decomposition_independent(harness, tmp_path, ranks)
         for c in range(2):
             scale = np.abs(x["step"][c]).max()
             assert np.abs(x["step"][c] - y["step"][c]).max() <= STEP_TOLERANCE * scale
+
+
+# ---------------------------------------------------------------- P6-C1-GLAETTUNG-01
+@pytest.mark.parametrize("bounded", [False, True])
+@pytest.mark.parametrize("local", [False, True])
+def test_dense_symmetric_operator_in_the_initial_metric(harness, tmp_path, bounded, local):
+    """P6 (docs/p6_c1_glaettung_01_contract.md): H0 = D^(1/2) S D^(1/2) with a
+    different dense S for each class, also with blocked cells and raw pairs."""
+    mask, calls = bounded_sequence() if bounded else sequence(True)
+    rng = np.random.default_rng(3)
+    dense = []
+    for _ in range(2):
+        factor = np.abs(rng.normal(size=(NY * NX, NY * NX))) * mask.ravel()[None, :] * mask.ravel()[:, None]
+        factor /= np.maximum(factor.sum(axis=1), 1e-300)[:, None]
+        dense.append(factor.T @ factor + 0.05 * np.diag(mask.ravel()))
+    precond = f32(rng.uniform(0.2, 2.0, size=(NY, NX)))
+    calls = [dict(call, dense=np.array(dense), precond=precond, local=local and k == 0) for k, call in enumerate(calls)]
+    results = launch(harness, tmp_path / "case", mask, calls, memory=3)
+    actions = check(results, calls, mask, 3)
+    assert sum(a[0] == LBFGS for a in actions) >= 4
+    assert not bounded or any(r["blocked_entries"] > 0 for r in results)
+    # the operator changes the direction
+    plain = launch(harness, tmp_path / "plain", mask, [{k: v for k, v in c.items() if k != "dense"} for c in calls], memory=3)
+    assert not np.array_equal(plain[-1]["step"], results[-1]["step"])

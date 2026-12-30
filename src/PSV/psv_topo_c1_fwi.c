@@ -22,16 +22,33 @@ int psv_topo_c1_fwi_active(void) {
  * deck parameters: psv_topo_c1_check_config */
 void psv_topo_c1_fwi_check_stage(int stage, struct acq *acq, int nsrc, int ntr) {
 	extern int TIME_FILT, INV_STF, NORMALIZE, N_ORDER, LNORM, ROWI;
-	extern int EPRECOND, SPATFILTER, INV_RHO_ITER, INV_QS_ITER, ITERMAX;
-	extern float FC_END;
+	extern int EPRECOND, SPATFILTER, INV_RHO_ITER, INV_QS_ITER, ITERMAX, OPT_STEP_SCALING;
+	extern float FC_END, WD_DAMP, WD_DAMP1;
+	const char *violated = NULL;
 	if (INV_STF != 0)
 		err(" P6-C1 gradient: source estimation is not available: INV_STF=0 is required in every stage. ");
 	if (NORMALIZE != 0 || N_ORDER != 0)
 		err(" P6-C1 gradient: the data are used as they are: NORMALIZE=0 and N_ORDER=0 are required in every stage. ");
 	if (LNORM != 2 || ROWI != 0)
 		err(" P6-C1 gradient: the objective is the sum of squared residuals: LNORM=2 and ROWI=0 are required in every stage. ");
-	if (EPRECOND != 0 || SPATFILTER != 0)
-		err(" P6-C1 gradient: EPRECOND=0 and SPATFILTER=0 are required in every stage. ");
+	if (EPRECOND != 0)
+		err(" P6-C1 gradient: EPRECOND=0 is required in every stage. ");
+	/* P6-C1-GLAETTUNG-01, section 2 */
+	if (SPATFILTER != 0 && SPATFILTER != 3 && SPATFILTER != 4)
+		violated = "SPATFILTER must be 0, 3 or 4";
+	else if (SPATFILTER != 0 && (!isfinite(WD_DAMP) || !(WD_DAMP > 0.0f)))
+		violated = "WD_DAMP must be finite and > 0";
+	else if (SPATFILTER == 4 && (!isfinite(WD_DAMP1) || !(WD_DAMP1 > 0.0f)))
+		violated = "WD_DAMP1 must be finite and > 0 with SPATFILTER 4";
+	else if (SPATFILTER != 0 && (!isfinite(FC_END) || !(FC_END > 0.0f)))
+		violated = "FC_END must be finite and > 0; without a filter it only sets the width";
+	else if (SPATFILTER != 0 && OPT_STEP_SCALING == 0)
+		violated = "OPT_STEP_SCALING must not be 0";
+	if (violated) {
+		char text[STRING_SIZE2];
+		snprintf(text, sizeof(text), " P6-C1 smoothing: stage %d, SPATFILTER %d: %s. ", stage, SPATFILTER, violated);
+		err(text);
+	}
 	if (INV_RHO_ITER <= ITERMAX || INV_QS_ITER <= ITERMAX)
 		err(" P6-C1 gradient: only Vp and Vs are inverted: INV_RHO_ITER and INV_QS_ITER must be larger than ITERMAX in every stage. ");
 	psv_topo_c1_select_check(stage, acq, nsrc, ntr);

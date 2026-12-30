@@ -133,11 +133,24 @@ static int dot_fd(MPI_Comm comm,const float *a,const double *b,double *result){
     return global_sum(comm,local,result);
 }
 
+/* P6-C1-GLAETTUNG-01: out = D^(1/2) S D^(1/2) in, class by class, D the metric
+ * (0 outside the mask); in and out may not overlap.  Returns 0 or -48. */
+static int apply_smoothed_metric(const struct visco_psv_exact_lbfgs_request *request,
+                                 const double *in,double *out){
+    size_t e; int c,bad=0;
+    for(e=0;e<lb.entries;e++) out[e]=sqrt(lb.metric[e])*in[e];
+    for(c=0;c<CLASSES;c++)
+        if(request->metric_apply(request->metric_context,c,out+(size_t)c*lb.cells)) bad=1;
+    if(collective_failure(request->comm,bad)) return -48;
+    for(e=0;e<lb.entries;e++) out[e]*=sqrt(lb.metric[e]);
+    return 0;
+}
+
 /* Replace the fallback direction in request->step by the L-BFGS direction
  * when a qualified one exists.  Returns 0, or -41 invalid arguments or state,
- * -44 invalid field values, -49 MPI failure.  After -41 or -44 the step
- * arrays and the state are unchanged; -49 leaves the state undefined and the
- * caller must abort. */
+ * -44 invalid field values, -48 metric_apply failed, -49 MPI failure.  After
+ * -41 or -44 the step arrays and the state are unchanged; -48 and -49 leave the
+ * state undefined and the caller must abort. */
 int visco_psv_exact_lbfgs_step(
         const struct visco_psv_exact_lbfgs_request *request,
         struct visco_psv_exact_lbfgs_report *report){
@@ -247,11 +260,27 @@ int visco_psv_exact_lbfgs_step(
             for(e=0;e<lb.entries;e++)
                 lb.q[e]-=alpha[k]*(double)lb.y[(size_t)k*lb.entries+e];
         }
+        if(request->metric_apply){
+            /* y . D^(1/2) S D^(1/2) y; blocked entries stay in, as below */
+            double *y_field=malloc(lb.entries*sizeof(double));
+            int status;
+            if(collective_failure(comm,!y_field)){ free(y_field); return -48; }
+            for(e=0;e<lb.entries;e++) y_field[e]=(double)y_last[e];
+            status=apply_smoothed_metric(request,y_field,lb.r);
+            free(y_field);
+            if(status) return status;
+            for(e=0;e<lb.entries;e++) local_d+=(double)y_last[e]*lb.r[e];
+        } else
         for(e=0;e<lb.entries;e++)
             local_d+=lb.metric[e]*(double)y_last[e]*(double)y_last[e];
         if(global_sum(comm,local_d,&denominator)) return -49;
         if(dot_ff(comm,s_last,y_last,&s_y_last)) return -49;
         out.gamma=s_y_last/denominator;
+        if(request->metric_apply){
+            int status=apply_smoothed_metric(request,lb.q,lb.r);
+            if(status) return status;
+            for(e=0;e<lb.entries;e++) lb.r[e]*=out.gamma;
+        } else
         for(e=0;e<lb.entries;e++) lb.r[e]=out.gamma*lb.metric[e]*lb.q[e];
         for(k=0;k<lb.pairs;k++){
             double product,beta;
@@ -276,8 +305,9 @@ int visco_psv_exact_lbfgs_step(
             e=entry(c,j,i);
             gx=lb.scale[e]*(double)request->gradient[c][j][i];
             local[0]+=gx*lb.r[e];
-            local[1]+=lb.metric[e]*gx*gx;
-            local[2]+=lb.r[e]*lb.r[e]/lb.metric[e];
+            /* with S the inverse of H0 is not available: Euclidean test */
+            local[1]+=(request->metric_apply?1.0:lb.metric[e])*gx*gx;
+            local[2]+=lb.r[e]*lb.r[e]/(request->metric_apply?1.0:lb.metric[e]);
             local_d+=(double)request->raw[c][j][i]*lb.scale[e]*lb.r[e];
         }
         if(MPI_Allreduce(local,global,3,MPI_DOUBLE,MPI_SUM,comm)!=MPI_SUCCESS)

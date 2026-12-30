@@ -46,7 +46,8 @@ changed. A later change there affects both paths.
 Not in this package: source estimation (`INV_STF`), amplitude weights (records
 171-174), `NORMALIZE`, `TIMEWIN` 2-5, pressure (`QUELLTYPB` 4-7), other misfits,
 smoothing and preconditioning of the gradient (`SPATFILTER`, `EPRECOND`,
-`OPT_PRECOND`), attenuation, several processes, CUDA, field data.
+`OPT_PRECOND`), attenuation, several processes, CUDA, field data. (`SPATFILTER` 3 and 4
+came later: `p6_c1_glaettung_01_contract.md`.)
 
 ## 2. Objective and adjoint source
 

@@ -99,6 +99,26 @@ without a limit set beforehand:
 
 First value: all traces; second: vertical traces more than 5 m from the source.
 
+### P/SV over topography: smoothing of the search direction
+
+Each workflow stage may smooth the search direction with a Gaussian (columns
+`SPATFILTER`, `WD_DAMP`, `WD_DAMP1`). The objective and the gradient do not change; see
+`docs/p6_c1_glaettung_01_contract.md`.
+
+- `SPATFILTER` 0: off. 3: one width for the whole model. 4: width per cell,
+  horizontally with `WD_DAMP`, vertically with `WD_DAMP1`, at least 1.5 cells.
+- Width in metres: `WD_DAMP` x velocity / upper frequency / 4, for Vp with Vp and for Vs
+  with Vs. Example: Vs 300 m/s, 20 Hz, `WD_DAMP` 0.5 give 1.9 m.
+- The upper frequency is the column `FC_high` (`FC_END`). A stage without a filter
+  (`TIME_FILT` 0) needs it too; there it only sets the width.
+- `OPT_STEP_SCALING` must not be 0. The log names the widths of each stage.
+- Computed for one synthetic case with `SPATFILTER` 3, `WD_DAMP` 0.5 and 0.25: the roughness
+  of the Vs error fell by 46 and 40 %, the mean square error of Vp by about half, that of Vs by
+  about a quarter. Two of five limits set beforehand were narrowly missed, so the benefit
+  counts as not shown, and below 15 m Vs became worse. See section 8 of the contract.
+- `SPATFILTER` 4 has not been used in an inversion of that size; for it there are only the
+  small checks of the contract.
+
 ## Inputs and outputs
 
 The main input file is parsed positionally by `read_par.c`: the order of its
