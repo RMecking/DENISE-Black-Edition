@@ -294,7 +294,7 @@ static int read_files(struct window_row *row, int stage, int window, int shot, i
 static int prepare_shot(int stage, int shot, int count, int **recpos, float **srcpos,
                         FILE *kill[EXACT_SH_WINDOWS_MAX], char *reason, size_t size) {
     extern int INV_STF;
-    extern float DH, DT, OFFSETC_STF;
+    extern float DH, DT;
     struct window_stage *st = &table.stages[stage];
     int active[EXACT_SH_WINDOWS_MAX] = {0};
     int v, u, i, estimation = 0;
@@ -317,7 +317,7 @@ static int prepare_shot(int stage, int shot, int count, int **recpos, float **sr
             active[v]++;
             row->traces++;
             if (hi[v] > (double)last_sample() * (double)DT) row->cut++;
-            if ((v == 0) && ((OFFSETC_STF == 0.0f) || (offset < OFFSETC_STF))) estimation++;
+            if ((v == 0) && visco_sh_exact_stf_offset_used(offset)) estimation++;
             for (u = 0; u < v; ++u)
                 if ((state[u] == TRACE_ACTIVE) && (row->weight > 0.0f) &&
                         (st->row[u].weight > 0.0f) &&
@@ -334,6 +334,11 @@ static int prepare_shot(int stage, int shot, int count, int **recpos, float **sr
         return fail(reason, size, "stage %d: shot %d has no trace in window 1 for the source "
                     "estimation of INV_STF 3 (offset range, kill file, OFFSET_MUTE, "
                     "OFFSETC_STF, record length).", stage, shot);
+    if ((INV_STF == 3) && visco_sh_exact_stf_selection_on() &&
+            (estimation < VISCO_SH_EXACT_STF_MIN_TRACES))
+        return fail(reason, size, "stage %d: shot %d has %d traces in window 1 for the source "
+                    "estimation; STF_TRACE_NORM and STF_OFFSET_MIN (records 209-210) need at "
+                    "least %d.", stage, shot, estimation, VISCO_SH_EXACT_STF_MIN_TRACES);
     return 0;
 }
 
