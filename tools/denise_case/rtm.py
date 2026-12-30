@@ -40,7 +40,7 @@ def _identity(path: Path, root: Path) -> dict:
 
 def _baseline_files(root: Path) -> list[Path]:
     files = [root / "case.yaml", root / "provenance.yaml"]
-    for directory in ("input", "generated/true_forward", "qc/models", "qc/geometry", "qc/data", "qc/report"):
+    for directory in ("input", "generated/true_forward", "qc/models", "qc/geometry", "qc/data", "qc/report", "qc/runs/true_forward"):
         files.extend(p for p in (root / directory).rglob("*") if p.is_file())
     if (root / "qc/validation.json").is_file():
         files.append(root / "qc/validation.json")

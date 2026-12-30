@@ -13,6 +13,7 @@ from .coordinates import coordinate_contract
 from .generate import _json_bytes, _write_exact
 from .geometry import read_sources, read_receivers
 from .model_io import read_grid, sha256_file
+from .qc import confirmed_data_qc
 from .report import _embedded_png, _pre
 from .rtm import raw_inventory, read_raw_image, require_lane
 
@@ -102,10 +103,12 @@ def rtm_report(config: CaseConfig) -> Path:
     stage = 'full_rtm' if complete else 'preflight'
     qc = read(f'qc/rtm/{stage}/rtm_qc.json')
     observations = read(f'qc/rtm/{stage}/observations.json')
-    forward_qc = read('qc/data/data_qc.json')
+    forward_qc, unconfirmed = confirmed_data_qc(config, 'true_forward')
+    if forward_qc is None and unconfirmed is None:
+        raise FileNotFoundError("data QC of run 'true_forward' is missing: run qc-data first")
     figures = ''.join(_embedded_png(config.root/f['path'],f['title']) for f in qc['figures'])
-    for component, component_qc in forward_qc['components'].items():
-        for shot, details in component_qc['shots'].items():
+    for component, component_qc in (forward_qc or {'components':{}})['components'].items():
+        for shot, details in component_qc.get('shots', {}).items():
             figures += _embedded_png(config.root/details['gather_figure'],f'FD4 true-data {component}, shot {shot}; display-only P99 clipping')
             figures += _embedded_png(config.root/details['trace_overlay_figure'],f'FD4 true-data {component}, shot {shot}, selected receiver traces')
     sections = [('Manifest / frozen identities',config.data),('FD4 dispersion/CFL and warnings',validation),
@@ -118,7 +121,7 @@ def rtm_report(config: CaseConfig) -> Path:
     body += '<p>Separate matched Taylor-FD4 benchmark, not an FD8 RTM or a claim of FD8 numerical equivalence. A0/A1-FD8 is preserved byte-for-byte. Physical source/filter and acquisition are preserved; discretization matches the frozen M9e4 Taylor-FD4 contract.</p>'
     if not complete:
         body += '<p class="warning">BLOCKED: the unchanged smooth2 water layer has Vs=0 / mu=0 in 11,000 cells. Frozen M9e4 requires strictly positive mu; preflight rejected the model before GPU migration. No shear floor, core patch or full RTM was applied.</p>'
-    body += ''.join("<p class='warning'>"+html.escape(w)+"</p>" for w in validation['warnings'])
+    body += ''.join("<p class='warning'>"+html.escape(w)+"</p>" for w in validation['warnings'] + ([unconfirmed] if unconfirmed else []))
     body += figures + ''.join('<h2>'+html.escape(title)+'</h2>'+_pre(value) for title,value in sections)
     body += '</body></html>\n'
     target = config.root / 'qc/report/index.html'

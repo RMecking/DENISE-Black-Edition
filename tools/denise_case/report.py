@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import CaseConfig
+from .qc import confirmed_data_qc, run_qc_root
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -31,11 +32,12 @@ def build_report(config: CaseConfig, run_name: str = "true_forward") -> Path:
     qc = config.root / "qc"
     run = config.root / "generated" / run_name
     inventory = _read_json(config.root / "input" / "inventory.json")
-    validation = _read_json(run / "validation.json") or _read_json(qc / "validation.json")
+    validation = _read_json(run / "validation.json")
+    shared_validation = None if validation else _read_json(qc / "validation.json")
     execution = _read_json(run / "run_metadata.json")
     model = _read_json(qc / "models" / "model_qc.json")
     geometry = _read_json(qc / "geometry" / "geometry_qc.json")
-    data = _read_json(qc / "data" / "data_qc.json")
+    data, unconfirmed = confirmed_data_qc(config, run_name)
     figures: list[str] = []
     if model:
         for component, details in model.get("figures", {}).items():
@@ -51,7 +53,13 @@ def build_report(config: CaseConfig, run_name: str = "true_forward") -> Path:
         if wavelet.get("status") == "read from DENISE output":
             figures.append(_embedded_png(config.root / wavelet["figure"], "Recovered source wavelet"))
             figures.append(_embedded_png(config.root / wavelet["spectrum_figure"], "Recovered source spectrum"))
-    warnings = []
+    warnings = [unconfirmed] if unconfirmed else []
+    if shared_validation:
+        warnings.append(f"Run '{run_name}' has no validation of its own. The validation shown is the shared one of the case (qc/validation.json); it is not tied to this run.")
+        validation = shared_validation
+    for component, details in (data or {}).get("components", {}).items():
+        if details.get("completeness", {}).get("complete") is False:
+            warnings.append(f"Observed {component} data of run '{run_name}' are incomplete: {json.dumps(details['completeness'].get('receiver_faults', {}), sort_keys=True)}")
     if validation:
         warnings.extend(validation.get("warnings", []))
         warnings.extend(validation.get("errors", []))
@@ -67,6 +75,7 @@ figure{margin:1.5rem 0} figcaption{font-weight:600;margin-top:.4rem} code{backgr
 """
     body = f"""<!doctype html><html><head><meta charset='utf-8'><title>Marmousi-II A1 QC report</title><style>{css}</style></head><body>
 <h1>Marmousi-II A0/A1 application report</h1>
+<p>Run: <code>{html.escape(run_name)}</code></p>
 <p>This report distinguishes the immutable historical benchmark from the generated current-DENISE forward case.</p>
 <h2>Case identity and provenance</h2>{_pre({'case': config.data.get('case'), 'provenance': config.data.get('provenance'), 'manifest_sha256': config.sha256})}
 <h2>Grid, physics, boundaries and wavelet</h2>{_pre({key: config.data.get(key) for key in ('grid','time','physics','boundary','wavelet')})}
@@ -77,7 +86,7 @@ figure{margin:1.5rem 0} figcaption{font-weight:600;margin-top:.4rem} code{backgr
 <h2>Model and geometry QC</h2>{''.join(figures) or '<p>No QC figures generated.</p>'}
 <h2>Machine-readable QC summaries</h2>{_pre({'model_qc': model, 'geometry_qc': geometry, 'data_qc': data})}
 </body></html>"""
-    target = qc / "report" / "index.html"
+    target = run_qc_root(config, run_name) / "report" / "index.html"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(body, encoding="utf-8")
     return target

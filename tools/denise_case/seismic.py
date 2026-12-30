@@ -106,7 +106,8 @@ def read_su(
                 receiver_xy_m=receiver_xy,
                 shot_identity_source=shot_identity_source,
                 receiver_identity_source=receiver_identity_source,
-                header={"fldr": fldr, "tracf": _i32(header, 12, endian), "ns": ns, "dt_us": dt_us},
+                header={"fldr": fldr, "tracf": _i32(header, 12, endian), "ns": ns, "dt_us": dt_us,
+                        "delrt_ms": _i16(header, 108, endian)},
             )
         )
         offset = payload_end
