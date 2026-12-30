@@ -1,6 +1,9 @@
 # P6-C1-GLAETTUNG-01: smoothing of the search direction over topography
 
-Status: candidate, not reviewed. Base `0dbe51893894e17bbeaae2f32965d275ede93fb8`.
+Status: candidate with a limited claim (end of section 8). Independent review of commit
+`2445ec41` on 2026-12-30: passed with two conditions on the text, no fault found that must
+be fixed before a lock; afterwards only texts were changed. Base
+`0dbe51893894e17bbeaae2f32965d275ede93fb8`.
 Sections 1-6 were written before the first line of program code. Later additions
 are marked as such.
 Owner decisions of 2026-12-29 (E1-E7): smoothing acts on the search direction only;
@@ -224,14 +227,19 @@ Looked at afterwards, no measure:
 
 - 58 % of the square error of Vs in G and H still comes from 1 to 3 m below the surface.
   The uppermost metre stays about 19 m/s too slow and the layer below too fast by about
-  10 m/s. The depth taper of the gradient holds the uppermost metre; whether it is the
-  cause was not examined.
+  10 m/s. The depth taper of the gradient holds the uppermost metre, and S passes a uniform
+  field there with a gain of only about 0.7 to 0.9 (section 3; added after the review).
+  Whether either is the cause was not examined; the case does not separate them.
 - The third stage of G ended at the largest number of iterations; J still fell by 1.6 %
   over the last two. M(Vs) was between 0.028 and 0.029 from iteration 98 on.
 - The width matters little here: G is smoother, H fits the data better, the errors are alike.
+- The outcome does not hang on the last iteration (added after the review): G and H meet all
+  five limits together in none of their 120 iterations. The roughness of G was 1.78 m/s after
+  the first stage, below the limit, and rose afterwards.
 
 **What the case does not show.**
 
+- Anything about `SPATFILTER` 4: G and H both use `SPATFILTER` 3.
 - That smoothing helps by the measures fixed before. G alone decides, and it misses two of
   five limits.
 - That smoothing improves the model everywhere: below 15 m the error of Vs is larger with
@@ -239,3 +247,15 @@ Looked at afterwards, no measure:
 - A better fit: G ends with a larger J than arm S, after more iterations.
 - Sharp boundaries: the inclusion is smooth, which favours smoothing.
 - Field data, a wrong source signal, noise on the traces used, attenuation.
+
+**Claim** (added after the review). N1 and N2 miss their limits. The package therefore claims
+only: `SPATFILTER` 3 and 4 are selectable per stage with `PSV_TOPO_C1 = 1`, are implemented as
+in sections 2 to 4 and pass P1 to P8; with `SPATFILTER` 0 every output is that of the base. In
+the ladder case `SPATFILTER` 3 runs through all stages (F1 to F3) and meets N3 to N5; its
+benefit is not shown. `SPATFILTER` 4 has no ladder result; for it only the checks of section 5
+apply.
+
+Known and left as it is: a width that is far too large, from a very small `FC_END`, is
+rejected only at the start of the stage concerned, with a message that does not name the
+reason; and the general input log says "Gradients are smoothed" also on this path, where only
+the search direction is.
