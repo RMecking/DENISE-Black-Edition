@@ -24,6 +24,8 @@ extern int OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, SWS_TAPER_GRAD_TOPO;
 extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
 extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;
 extern int OPT_LS_PARABOLA;   /* PSV-OPT-WERKZEUGE-01 record 199 */
+extern int SPATFILTER;        /* P6-C1-GLAETTUNG-01, workflow columns */
+extern float WD_DAMP, WD_DAMP1, FC_END;
 extern float VPLOWERLIM, VPUPPERLIM, VSLOWERLIM, VSUPPERLIM;
 extern char JACOBIAN[STRING_SIZE];
 extern MPI_Comm SHOT_COMM;
@@ -41,6 +43,13 @@ static const char *p2_name[P2_FIELDS]={"vp","vs","rho","qp","qs"};
  * W1 the depth weight below the top of the solid (records 141-145). */
 #define P2_SCALED (OPT_STEP_SCALING==3 || OPT_STEP_SCALING==4)
 #define P2_W1 (SWS_TAPER_GRAD_TOPO==1)
+
+/* P6-C1-GLAETTUNG-01 (docs/p6_c1_glaettung_01_contract.md): S = K^T K of
+ * SH-SPATFILTER-01 in the metric, one operator per class (vp, vs), only on the
+ * topography path. */
+#define P2_SMOOTH (SPATFILTER!=0 && psv_topo_c1_fwi_active())
+static struct visco_sh_exact_spatfilter p2_smooth[2];
+static int p2_smooth_stage=-1;
 
 int visco_psv_exact_direction_enabled(void){
     return OPT_STEP_SCALING==2 || OPT_STEP_SCALING==3 || OPT_STEP_SCALING==4;
@@ -390,8 +399,59 @@ static int *p2_residence=NULL;
 static int p2_residence_stage=-1;
 static int p2_restarts=0;
 
-/* L-BFGS of contract 3.4 on the fallback direction already in direction[]. */
 static float **p2_mask_field=NULL;
+
+static void p2_build_mask_field(void){
+    int i,j;
+    if(p2_mask_field) return;
+    p2_mask_field=matrix(1,NY,1,NX);
+    for(j=1;j<=NY;j++) for(i=1;i<=NX;i++) p2_mask_field[j][i]=p2_mask(j,i);
+}
+
+/* Widths of the stage from its start model, each class with its own velocity. */
+static void p2_smooth_begin_stage(float ***base,int stage){
+    int c;
+    p2_build_mask_field();
+    for(c=0;c<2;c++){
+        float **velocity=base[c?P2_VS:P2_VP];
+        struct visco_sh_exact_spatfilter *f=&p2_smooth[c];
+        if(visco_sh_exact_spatfilter_begin_stage(f,SPATFILTER,WD_DAMP,WD_DAMP1,FC_END,DH,
+                1,velocity,velocity,p2_mask_field,NX,NY,POS[1],POS[2],NXG,NYG)!=0)
+            err(" P6-C1 smoothing: the stage start failed. ");
+        if(MYID_SHOT==0)
+            printf("P6-C1 smoothing: stage %d SPATFILTER %d %s: reference frequency %g Hz, mean velocity %.9e m/s, sigma_x %.9e to %.9e cells, sigma_z %.9e to %.9e cells\n",
+                   stage,SPATFILTER,p2_name[c?P2_VS:P2_VP],(double)FC_END,f->cbar,
+                   f->sx_min,f->sx_max,f->sz_min,f->sz_max);
+    }
+    p2_smooth_stage=stage;
+}
+
+static int p2_smooth_apply(void *context,int c,double *field){
+    return visco_sh_exact_spatfilter_apply((struct visco_sh_exact_spatfilter *)context+c,field);
+}
+
+/* out = Z D^(1/2) S D^(1/2) Z (scale q) / scale, D the depth weight W1 or 1,
+ * scale the variable of the direction, Z without the blocked cells; the
+ * factor scale^2 follows in the caller. */
+static void p2_smooth_field(int c,float **q,float **scale,float **blocked,float **out){
+    double *t=malloc((size_t)NX*NY*sizeof(double));
+    int i,j;
+    if(!t) err(" P6-C1 smoothing: allocation failed. ");
+    for(j=1;j<=NY;j++) for(i=1;i<=NX;i++){
+        int cell_free=p2_mask_field[j][i]!=0.0f && !(blocked && blocked[j][i]!=0.0f);
+        t[(size_t)(j-1)*NX+(i-1)]=cell_free?sqrt(P2_W1?(double)p2_topo[j][i]:1.0)*
+            (scale?(double)scale[j][i]:1.0)*(double)q[j][i]:0.0;
+    }
+    if(p2_smooth_apply(p2_smooth,c,t)!=0) err(" P6-C1 smoothing: the operator failed. ");
+    for(j=1;j<=NY;j++) for(i=1;i<=NX;i++){
+        int cell_free=p2_mask_field[j][i]!=0.0f && !(blocked && blocked[j][i]!=0.0f);
+        out[j][i]=cell_free?(float)(sqrt(P2_W1?(double)p2_topo[j][i]:1.0)*
+            t[(size_t)(j-1)*NX+(i-1)]/(scale?(double)scale[j][i]:1.0)):0.0f;
+    }
+    free(t);
+}
+
+/* L-BFGS of contract 3.4 on the fallback direction already in direction[]. */
 static int p2_lbfgs_stage=-1;
 
 static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
@@ -403,10 +463,7 @@ static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
     struct visco_psv_exact_lbfgs_report result;
     float **stage_base[VISCO_PSV_EXACT_LBFGS_CLASSES];
     int i,j,c,status;
-    if(!p2_mask_field){
-        p2_mask_field=matrix(1,NY,1,NX);
-        for(j=1;j<=NY;j++) for(i=1;i<=NX;i++) p2_mask_field[j][i]=p2_mask(j,i);
-    }
+    p2_build_mask_field();
     stage_base[0]=base[P2_VP]; stage_base[1]=base[P2_VS];
     if(request->iter==1 || request->stage!=p2_lbfgs_stage){
         status=visco_psv_exact_lbfgs_begin_stage_scaled(SHOT_COMM,NX,NY,
@@ -428,6 +485,7 @@ static void p2_lbfgs(float ***gradient,float ***base,float ***direction,
         step.precond=p2_metric;
     }
     step.per_class_kappa=(OPT_STEP_SCALING==4);   /* W4 */
+    if(P2_SMOOTH){ step.metric_apply=p2_smooth_apply; step.metric_context=p2_smooth; }
     for(c=0;c<VISCO_PSV_EXACT_LBFGS_CLASSES;c++){
         int k=(c==0)?P2_VP:P2_VS;
         step.base[c]=base[k];
@@ -637,7 +695,8 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
         p2_build_precond(request->acquisition,request->nsrc,request->ntr_glob);
     }
     if(P2_W1) p2_build_topo();
-    if(OPT_PRECOND==2 || OPT_BOUNDS==1 || P2_W1) work=matrix(1,NY,1,NX);
+    if(P2_SMOOTH && (iter==1 || stage!=p2_smooth_stage)) p2_smooth_begin_stage(base,stage);
+    if(OPT_PRECOND==2 || OPT_BOUNDS==1 || P2_W1 || P2_SMOOTH) work=matrix(1,NY,1,NX);
     for(k=0;k<P2_FIELDS;k++){
         float **q=(P2_TAPER)?p2_tapered[k]:gradient[k];
         if(active[k] && OPT_PRECOND==2){
@@ -645,13 +704,20 @@ void visco_psv_exact_direction_build(float ***gradient,float ***base,
                 work[j][i]=(float)((double)p2_precond[j][i]*(double)q[j][i]);
             q=work;
         }
+        if(active[k] && P2_SMOOTH){
+            /* P6-C1-GLAETTUNG-01: depth weight, S and bounds together */
+            int c=(k==P2_VS)?1:0;
+            p2_smooth_field(c,q,P2_SCALED?p2_stage_model[c]:NULL,
+                            OPT_BOUNDS==1?p2_blocked[c]:NULL,work);
+            q=work;
+        } else
         if(active[k] && P2_W1){
             /* PSV-OPT-WERKZEUGE-01 W1: diagonal depth weight of the metric */
             for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)
                 work[j][i]=(float)((double)p2_topo[j][i]*(double)q[j][i]);
             q=work;
         }
-        if(active[k] && OPT_BOUNDS==1){
+        if(active[k] && OPT_BOUNDS==1 && !P2_SMOOTH){
             /* P-2b.3: blocked cells are removed from the direction (D2) */
             float **blocked=p2_blocked[k==P2_VS?1:0];
             for(j=1;j<=NY;j++) for(i=1;i<=NX;i++)

@@ -7,10 +7,11 @@
  *   per call: int flags (1: begin_stage first, 2: no step, 4: precond given,
  *                        8: begin_stage with memory 0,
  *                        16: begin_stage with local scaling, P-2b,
- *                        32: blocked fields given, 64: raw pairs, P-2b.3)
+ *                        32: blocked fields given, 64: raw pairs, P-2b.3,
+ *                        128: dense S given, one rank, P6-C1-GLAETTUNG-01)
  *             double model_max[2]
  *             float base[2], gradient[2], raw[2], step_in[2] (, precond)
- *             (, blocked[2])
+ *             (, blocked[2]) (, double S[2][nyg*nxg][nyg*nxg])
  * Output file <prefix>.<rank>:
  *   per call: int begin_status (or 999), int step_status (or 999),
  *             int action, pair, pairs_used; double curvature, gamma, descent,
@@ -50,10 +51,24 @@ static void read_slab(FILE *in,float **local,int nxg,int nyg,int nx,int offset){
     free(row);
 }
 
+/* field = S_c field with a dense S_c, the metric_apply of the request */
+struct dense { size_t n; double *s,*work; };
+static int apply_dense(void *context,int c,double *field){
+    struct dense *d=context; size_t a,b;
+    for(a=0;a<d->n;a++){
+        const double *row=d->s+((size_t)c*d->n+a)*d->n;
+        d->work[a]=0.0;
+        for(b=0;b<d->n;b++) d->work[a]+=row[b]*field[b];
+    }
+    memcpy(field,d->work,d->n*sizeof(double));
+    return 0;
+}
+
 int main(int argc,char **argv){
     int rank,size,header[5],nxg,nyg,memory,ncalls,nx,offset,call,c,i,j;
     float **mask,**base[2],**gradient[2],**raw[2],**step[2],**precond,**blocked[2];
     char name[4096];
+    struct dense dense={0,NULL,NULL};
     FILE *in,*out;
     MPI_Init(&argc,&argv);
     MPI_Comm_rank(MPI_COMM_WORLD,&rank);
@@ -86,6 +101,15 @@ int main(int argc,char **argv){
         for(c=0;c<2;c++) read_slab(in,step[c],nxg,nyg,nx,offset);
         if(flags&4) read_slab(in,precond,nxg,nyg,nx,offset);
         if(flags&32) for(c=0;c<2;c++) read_slab(in,blocked[c],nxg,nyg,nx,offset);
+        if(flags&128){
+            if(size!=1) fail("dense S needs one rank");
+            dense.n=(size_t)nxg*(size_t)nyg;
+            if(!dense.s) dense.s=malloc(2*dense.n*dense.n*sizeof(double));
+            if(!dense.work) dense.work=malloc(dense.n*sizeof(double));
+            if(!dense.s || !dense.work) fail("allocation failed");
+            if(fread(dense.s,sizeof(double),2*dense.n*dense.n,in)!=2*dense.n*dense.n)
+                fail("short case file");
+        }
         if(flags&1)
             begin_status=(flags&16)
                 ? visco_psv_exact_lbfgs_begin_stage_scaled(MPI_COMM_WORLD,nx,nyg,
@@ -104,6 +128,7 @@ int main(int argc,char **argv){
                 request.blocked[c]=(flags&32)?blocked[c]:NULL;
             }
             request.raw_pairs=(flags&64)?1:0;
+            if(flags&128){ request.metric_apply=apply_dense; request.metric_context=&dense; }
             step_status=visco_psv_exact_lbfgs_step(&request,&report);
         }
         ints[0]=report.action; ints[1]=report.pair; ints[2]=report.pairs_used;
