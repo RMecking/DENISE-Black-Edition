@@ -112,6 +112,10 @@ Each workflow stage may smooth the search direction with a Gaussian (columns
 - The upper frequency is the column `FC_high` (`FC_END`). A stage without a filter
   (`TIME_FILT` 0) needs it too; there it only sets the width.
 - `OPT_STEP_SCALING` must not be 0. The log names the widths of each stage.
+- Computed for one synthetic case, `WD_DAMP` 0.5 and 0.25: the roughness of the Vs error
+  fell by 46 and 40 %, the mean square error of Vp by about half, that of Vs by about a
+  quarter. Two of five limits set beforehand were narrowly missed, and below 15 m Vs became
+  worse. See section 8 of the contract.
 
 ## Inputs and outputs
 

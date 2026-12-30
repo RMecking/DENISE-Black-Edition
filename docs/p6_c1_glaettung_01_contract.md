@@ -180,3 +180,62 @@ values were known; all without a limit.
   compensate for other errors of the same models. Which ones was not examined.
 - Whether an inversion with a smoothed search direction finds a model that is smooth and
   fits is open; that is the question of the ladder case.
+
+## 8. Result of the ladder case
+
+Written after the outputs, 2026-12-30. Case, arms, measures and limits are those of
+section 6; none was changed. Program: commit `aeb9b4363ac80d7859e77a95b8008ca1aa671458`,
+built on a second computer, bitwise the program that was tested. One process per arm, both
+side by side, 6.9 hours.
+
+Before the arms: arm S without smoothing, first two iterations with the new program on that
+computer: J, steps and models bitwise those of the earlier run. The input files of G and H
+differ from those of arm S in the workflow file alone.
+
+| | Limit | S, no smoothing | **G, `WD_DAMP` 0.5** | H, `WD_DAMP` 0.25 |
+| --- | --- | ---: | ---: | ---: |
+| F1, end | regular | met | met: 40, 40, 40 iterations | met: 40, 40, 40 iterations |
+| F2, J end / start per stage | < 1 | met | met: 0.00081, 0.262, 0.378 | met: 0.00067, 0.266, 0.331 |
+| F3, largest share of the limit | 1 | 0.08 | met: 0.08 | met: 0.08 |
+| N1, roughness of the Vs error, m/s | 1.89 | 3.79 | **2.04, missed** | 2.26 |
+| N2, M(Vs) | 0.0276 | 0.0394 | **0.0288, missed** | 0.0299 |
+| N3, M(Vp) | 0.089 | 0.0807 | 0.0396, met | 0.0432 |
+| N4, mean Vs above 300 in the centre, m/s (true 53.8) | >= 43 | 51.4 | 57.3, met | 54.4 |
+| N5, centre, distance from the true one, m | 1 | 0.1 | 0.04, met | 0.07 |
+| RMS error of Vs in the area, m/s | none | 7.0 | 6.0 | 6.1 |
+| J without a filter at the end | none | 6.6e-8 | 8.9e-8 | 5.3e-8 |
+| iterations | none | 98 | 120 | 120 |
+
+**The function is shown (F1 to F3); the benefit is not shown by the limits fixed
+before**, because N1 and N2 are missed. The roughness fell by 46 % (50 % were asked for) and
+M(Vs) by 27 % (30 %). M(Vp) fell by half.
+
+Looked at afterwards, no measure:
+
+| | S | G | H |
+| --- | ---: | ---: | ---: |
+| after 98 iterations: roughness / M(Vs) / M(Vp) | 3.79 / 0.039 / 0.081 | 1.99 / 0.029 / 0.034 | 2.09 / 0.027 / 0.040 |
+| largest change of Vs between neighbouring cells, m/s | 26 | 12 | 13 |
+| RMS error of Vs, 0 to 1 m below the surface, m/s | 22.9 | 20.2 | 19.9 |
+| 1 to 3 m | 15.0 | 12.1 | 12.4 |
+| 3 to 15 m: roughness / M(Vs) | 2.56 / 0.0154 | 1.17 / 0.0137 | 1.35 / 0.0141 |
+| 15 to 25 m | 3.6 | 5.3 | 4.4 |
+| 25 to 35 m | 10.3 | 13.3 | 11.9 |
+
+- 58 % of the square error of Vs in G and H still comes from 1 to 3 m below the surface.
+  The uppermost metre stays about 19 m/s too slow and the layer below too fast by about
+  10 m/s. The depth taper of the gradient holds the uppermost metre; whether it is the
+  cause was not examined.
+- The third stage of G ended at the largest number of iterations; J still fell by 1.6 %
+  over the last two. M(Vs) was between 0.028 and 0.029 from iteration 98 on.
+- The width matters little here: G is smoother, H fits the data better, the errors are alike.
+
+**What the case does not show.**
+
+- That smoothing helps by the measures fixed before. G alone decides, and it misses two of
+  five limits.
+- That smoothing improves the model everywhere: below 15 m the error of Vs is larger with
+  smoothing, more so with the larger width.
+- A better fit: G ends with a larger J than arm S, after more iterations.
+- Sharp boundaries: the inclusion is smooth, which favours smoothing.
+- Field data, a wrong source signal, noise on the traces used, attenuation.
