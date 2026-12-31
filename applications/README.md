@@ -71,6 +71,13 @@ python -m tools.denise_case --manifest applications/marmousi2/case.yaml qc-data
 python -m tools.denise_case --manifest applications/marmousi2/case.yaml report
 ```
 
+`qc-data` and `report` take `--run-name` and write to `qc/runs/<run-name>/`. The
+record of `qc-data` holds the checksums of the trace files, the case file, the
+source and receiver lists and the figures; `report` shows it only while they still
+agree. Results in the older shared folder `qc/data` are named as unconfirmed and
+not shown: repeat `qc-data`. In a case that serves as a frozen FD8 baseline a new
+`qc-data` adds files, and `verify-baseline` then reports the change.
+
 `init` makes a template with explicit REPLACE placeholders, not a ready benchmark.
 The manifest resolves `provenance.benchmark_checkout` relative to the case root.
 `forward --dry-run` still materializes files/metadata; it is not an audit of an
