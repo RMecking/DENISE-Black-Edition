@@ -2,7 +2,9 @@
 
 Status: integrated on 2026-12-30 (PR #211) with a limited claim (end of section 8). Independent review of commit
 `2445ec41` on 2026-12-30: passed with two conditions on the text, no fault found that must
-be fixed before a lock; afterwards only texts were changed. Base
+be fixed before a lock; afterwards only texts were changed. Section 9 was added later
+(2026-12-31) and reviewed independently (commit `c8f85945`, same day): all values confirmed,
+passed with corrections of the text, made afterwards. Base
 `0dbe51893894e17bbeaae2f32965d275ede93fb8`.
 Sections 1-6 were written before the first line of program code. Later additions
 are marked as such.
@@ -230,7 +232,8 @@ Looked at afterwards, no measure:
   The uppermost metre stays about 19 m/s too slow and the layer below too fast by about
   10 m/s. The depth taper of the gradient holds the uppermost metre, and S passes a uniform
   field there with a gain of only about 0.7 to 0.9 (section 3; added after the review).
-  Whether either is the cause was not examined; the case does not separate them.
+  Whether either is the cause was not examined; the case does not separate them. (Examined
+  later for the depth taper: section 9.)
 - The third stage of G ended at the largest number of iterations; J still fell by 1.6 %
   over the last two. M(Vs) was between 0.028 and 0.029 from iteration 98 on.
 - The width matters little here: G is smoother, H fits the data better, the errors are alike.
@@ -260,3 +263,116 @@ Known and left as it is: a width that is far too large, from a very small `FC_EN
 rejected only at the start of the stage concerned, with a message that does not name the
 reason; and the general input log says "Gradients are smoothed" also on this path, where only
 the search direction is.
+
+## 9. Addendum: a weaker depth weight at the surface (P6-C1-FLACHFEHLER-01)
+
+Written after the outputs, 2026-12-31. No program code changes, and the claim of section 8
+stays as it is. Program: commit `07a868777d7be991cdb9da386d7411e35ec2a23e`; case, start
+model, data and stages are those of section 6.
+
+**Question.** In S, G and H the uppermost metre stays 19 to 22 m/s too slow and the layer
+from 1 to 3 m is 9 to 11 m/s too fast. The depth weight of record 142, D in section 4, is
+`f + (1 - f) sin^2(pi z / (2 L))` for z < L, with z from the first free cell of the column,
+and 1 deeper; the arms used L = 3 m and f = 0.01. Does this weight cause the error?
+
+**Found before the new arms**, without an inversion:
+
+- Vs stays near the start model in the rows of cells where the weight is small and becomes
+  too fast in the rows below, in all three arms, near the shots and between them, on the
+  level parts and on the slope. The mean from 0 to 3 m is right within about 1 m/s: the
+  distribution with depth is wrong.
+- The data see the error of the uppermost metre: put alone into the true model, that of S or
+  G gives 8 to 29 times J of the end model at 18 Hz and without a filter, but only 1.3 to
+  2.1 times at 10 Hz.
+- Correcting Vs from 0 to 3 m in the end models of S and G and leaving the rest makes J 1.6
+  to 46 times larger; with Vp corrected there as well it is still 2.9 to 18 times larger.
+  The deeper part of the model is tuned to the error above.
+
+**Arms.** Two new arms, released by the Owner on 2026-12-30 (T) and 2026-12-31 (U). T is S
+and U is G with one line of the parameter file changed: `RECTAPER_FLOOR` f 0.1 in place of
+0.01; L stays 3 m. The weight of the first rows of cells is then 0.10, 0.14,
+0.25, 0.41, 0.60 in place of 0.01, 0.05, 0.17, 0.35, 0.56. The value was chosen from the
+gradients of arm S: of the values compared (0.05, 0.1, 0.2, 0.3, 0.5 and 1) it is the
+largest with which the largest change in the first step of every stage, which sets the step
+length, lies deeper than 3 m and not in the peaks near the surface. No inversion was run
+with another value.
+
+| | no smoothing | `SPATFILTER` 3, `WD_DAMP` 0.5 |
+| --- | --- | --- |
+| f = 0.01 | S | G |
+| f = 0.1 | **T** | **U** |
+
+**Limits, fixed before each arm.** If T meets all five, the weight as a cause is supported.
+For U the same limits hold; if it meets them and M(Vs) is not larger than that of T, the
+proposal for further cases is f = 0.1 with smoothing, else f = 0.1 without. Errors of Vs in
+m/s, abs(x) <= 30 m, depth below the surface; H is given for comparison.
+
+| No. | Measure at the end | Limit | S | G | H | **T** | **U** |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| F1-F3 | as in section 6 | | met | met | met | met | met |
+| L1 | size of the mean error, 0 to 1 m | 14.6 | 21.9 | 19.2 | 18.7 | **11.7** | **12.3** |
+| L2 | size of the mean error, 1 to 3 m | 7.5 | 11.2 | 9.5 | 10.3 | **5.2** | **5.9** |
+| L3 | RMS deviation from the mean of the row (abs(x) <= 30 m, cells near the shots included), within 1 m of a shot, upper 8 rows | 11.4 | 7.6 | 3.9 | 5.6 | **5.8** | **2.9** |
+| L4 | RMS error, 15 to 25 m | 4.5 | 3.6 | 5.3 | 4.4 | **3.3** | **4.0** |
+| L5 | RMS error, 3 to 15 m | 5.6 | 4.5 | 4.2 | 4.3 | **3.4** | **2.9** |
+| | M(Vs) | for U: that of T | 0.0394 | 0.0288 | 0.0299 | **0.0166** | **0.0126** |
+
+T and U meet all five limits, and M(Vs) of U is smaller than that of T. The arms ran for 5.9
+and 5.7 hours with 40, 40, 40 and 40, 34, 40 iterations. Their third stage ended at the
+largest number of iterations with J still falling, by 6 and 3 % over two iterations (measure
+of the rule for the end); that of S had ended by the rule after 18. J of the first iteration
+is bitwise that of S and G.
+Looked at afterwards: T meets L1 to L5 after every iteration of the third stage, U from the
+8th on, S, G and H after none.
+
+Reported without a limit:
+
+| | S | G | H | T | U |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| M(Vp) | 0.0807 | 0.0396 | 0.0432 | 0.0377 | 0.0259 |
+| roughness of the Vs error (N1), m/s | 3.79 | 2.04 | 2.26 | 3.04 | 1.46 |
+| mean Vs above 300 in the centre, m/s (true 53.8) | 51.4 | 57.3 | 54.4 | 50.3 | 55.8 |
+| J without a filter at the end | 6.6e-8 | 8.9e-8 | 5.3e-8 | 1.4e-8 | 3.9e-8 |
+| RMS error of Vs, 25 to 35 m, m/s | 10.3 | 13.3 | 11.9 | 10.6 | 12.3 |
+| mean error of Vp, 0 to 1 m, m/s | -40 | -39 | -37 | -19 | -27 |
+| RMS error of Vp, 15 to 25 m, m/s | 19.5 | 16.7 | 17.4 | 25.6 | 14.7 |
+| M(Vs) after stage 1 / stage 2 | 0.037 / 0.037 | 0.037 / 0.032 | 0.034 / 0.025 | 0.021 / 0.017 | 0.022 / 0.017 |
+| M(Vs) after 18 iterations of stage 3 | 0.039 | 0.029 | 0.027 | 0.016 | 0.015 |
+
+**Reading.**
+
+- The depth weight as a cause of the error near the surface is supported. A change of the
+  weight alone lowers the mean error from 0 to 1 m and from 1 to 3 m by 46 and 54 % without
+  smoothing (S to T; 42 and 53 % after 98 iterations each), and by 36 and 38 % with
+  smoothing (G to U; 36 and 37 % after 114 each).
+- Weight and smoothing complement each other. With smoothing the gain near the surface, in
+  m/s, is 30 to 40 % smaller than without, but U has the smallest M(Vs), M(Vp) and roughness
+  of the five arms.
+- T alone has a price: Vp below 15 m and the contrast in the centre become worse than in S,
+  and a pattern from cell to cell below the valley floor stays. U does not show these.
+- U against T: J is 2.8 times larger, Vs below 15 m (worse than in S as well) and Vp in the
+  uppermost metre are worse, the mean errors of Vs in the upper 3 m slightly so. M(Vp) of U
+  rises in the third stage, from 0.022 to 0.026; that of T falls, from 0.046 to 0.038.
+- The smaller J of T does not go with a smaller M(Vs), M(Vp) or roughness; why it fits
+  better was not examined.
+- At the ends of stages 1 and 2 M(Vs) of T and U is about equal, in between that of U is
+  mostly the smaller one. The lead at the end builds up in the third stage, from iteration
+  10 on.
+
+**Setting for further P/SV ladder cases over topography:** `SWS_TAPER_GRAD_TOPO` 1,
+`TOPOTAPER_LENGTH` 3 m, `RECTAPER_FLOOR` 0.1, `SPATFILTER` 3, `WD_DAMP` 0.5. A stage without
+a filter needs `FC_END` > 0 as well (section 2); here it was 20 Hz.
+
+**What the two arms do not show.**
+
+- The whole cause: of the mean errors near the surface about half stays in T (against S)
+  and 62 to 64 % in U (against G). The removed traces closer than 6 m and the missing
+  horizontal component were not examined.
+- The best value: one new f, one L and, with the new f, one width of smoothing.
+- That smoothing is good for every model. The true model is uniform with one smooth
+  inclusion, which favours it; layers and sharp boundaries were not computed.
+- A benefit of the smoothing by the limits of section 6. Those were fixed for arm G with the
+  old weight, and G misses two of them. That U would meet N1 to N5 was only looked at
+  afterwards.
+- Other cell sizes, other frequencies, field data, a wrong source signal, noise on the
+  traces used, attenuation.
