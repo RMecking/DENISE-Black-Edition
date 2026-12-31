@@ -1,7 +1,6 @@
 # P6-C1-GLAETTUNG-01: smoothing of the search direction over topography
 
-Status: integrated on 2026-12-30 (PR #211) with a limited claim (end of section 8).
-Independent review of commit
+Status: integrated on 2026-12-30 (PR #211) with a limited claim (end of section 8). Independent review of commit
 `2445ec41` on 2026-12-30: passed with two conditions on the text, no fault found that must
 be fixed before a lock; afterwards only texts were changed. Section 9 was added later
 (2026-12-31); that review does not cover it. Base
@@ -227,7 +226,8 @@ Looked at afterwards, no measure:
 | 15 to 25 m | 3.6 | 5.3 | 4.4 |
 | 25 to 35 m | 10.3 | 13.3 | 11.9 |
 
-- 58 % of the square error of Vs in G and H still comes from 1 to 3 m below the surface.
+- 58 % of the square error of Vs in G and H in the area (1 to 15 m) still comes from 1 to 3 m
+  below the surface; the uppermost metre is not part of the area (area named after the merge).
   The uppermost metre stays about 19 m/s too slow and the layer below too fast by about
   10 m/s. The depth taper of the gradient holds the uppermost metre, and S passes a uniform
   field there with a gain of only about 0.7 to 0.9 (section 3; added after the review).

@@ -11,7 +11,7 @@ from tools.denise_case.model_io import ModelIOError, sha256_file
 from tools.denise_case.seismic import SeismicIOError, SUTrace, read_su
 
 from .call import FLAG_NAMES, ROLE_NAMES, ROLES, Call, CallError
-from .measures import cells, conclusion, filter_traces, per_shot, trace_measures, window_weights, WEAK_FACTOR
+from .measures import cells, conclusion, filter_traces, neighbour_ratios, per_shot, trace_measures, window_weights, WEAK_FACTOR, WEAK_SHARE
 from .runs import Deck, Files, Run, find, load_run, model_file, read_vs, same_model, source_signals
 
 NOT_EVALUABLE = "nicht auswertbar"
@@ -314,7 +314,9 @@ def _evaluate(call: Call, runs: dict[str, Run], shots: dict[int, dict[str, Any]]
                     for run in ("A", "B"):
                         row[run] = trace_measures(d, prepared[run][receiver], w, dt, reach)
             norms = [row["norm"] for row in block if row["norm"] > 0]
-            for row in block:
+            ratios = neighbour_ratios([row["norm"] if row["status"] == "zählt" else None for row in block])
+            for row, ratio in zip(block, ratios):
+                row["neighbour_ratio"], row["weak_observed"] = ratio, None if ratio is None else ratio < WEAK_SHARE
                 if row["status"] == "zählt":
                     for run in ("A", "B"):
                         row[run]["weak_synthetic"] = row[run].pop("norm") < WEAK_FACTOR * floors[run] * float(np.mean(norms))
@@ -346,8 +348,10 @@ def _models(call: Call, runs: dict[str, Run], files: Files) -> dict[str, Any]:
             fields[side] = read_vs(run.call.folder / (run.model or ""), path.suffix[1:], nx, ny)
             if run.deck is not None:
                 low, high = run.deck.number("VSLOWERLIM"), run.deck.number("VSUPPERLIM")
+                below, above = fields[side] < low * (1 - 1e-6), fields[side] > high * (1 + 1e-6)
                 result["at_bounds"][side] = {
-                    "lower": low, "upper": high, "at_lower": int(np.sum(fields[side] <= low * (1 + 1e-6))), "at_upper": int(np.sum(fields[side] >= high * (1 - 1e-6))),
+                    "lower": low, "upper": high, "below_lower": int(np.sum(below)), "above_upper": int(np.sum(above)),
+                    "at_lower": int(np.sum((fields[side] <= low * (1 + 1e-6)) & ~below)), "at_upper": int(np.sum((fields[side] >= high * (1 - 1e-6)) & ~above)),
                 }
         for key, prefix in (("start", call.start_model), ("true", call.true_model)):
             if prefix is not None:
