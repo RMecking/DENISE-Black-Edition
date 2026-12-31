@@ -118,6 +118,11 @@ Each workflow stage may smooth the search direction with a Gaussian (columns
   counts as not shown, and below 15 m Vs became worse. See section 8 of the contract.
 - `SPATFILTER` 4 has not been used in an inversion of that size; for it there are only the
   small checks of the contract.
+- The depth weight (`SWS_TAPER_GRAD_TOPO` 1, `TOPOTAPER_LENGTH` 3 m) holds the model at the
+  surface. In the same case `RECTAPER_FLOOR` 0.1 in place of 0.01 about halved the mean
+  error of Vs in the uppermost metre and from 1 to 3 m; together with `SPATFILTER` 3,
+  `WD_DAMP` 0.5 it gave the best model of five runs. About half of that error stayed. One
+  synthetic case without noise, no rule for field data: section 9 of the contract.
 
 ## Inputs and outputs
 

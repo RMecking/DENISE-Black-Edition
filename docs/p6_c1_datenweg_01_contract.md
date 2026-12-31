@@ -404,7 +404,8 @@ smaller throughout (10: 0.05 against 0.24; 40: 0.037 against 0.098; 98: 0.039 ag
   iterations.
 - Correct values near the surface: the depth taper holds the uppermost metre near the
   start model, on average 20 to 22 m/s too slow; from 1 to 3 m Vs is too fast by 9 to
-  14 m/s, in both arms. Below 25 m the error grows, more so in arm E.
+  14 m/s, in both arms. Below 25 m the error grows, more so in arm E. (A weaker taper at the
+  surface about halves this error in arm S: section 9 of `p6_c1_glaettung_01_contract.md`.)
 - A smooth model: neighbouring cells differ strongly; no smoothing was used.
 - The effect of the wider sponge: no arm with 28 m was computed.
 - Field data, a wrong source signal, noise on the traces that are used, attenuation.
