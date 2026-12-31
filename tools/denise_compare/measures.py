@@ -8,6 +8,7 @@ import numpy as np
 POLARITY_MARGIN = 0.1
 WEAK_FACTOR = 10.0
 NEGLIGIBLE_WEIGHT = 1e-12
+NEIGHBOURS, FEWEST_NEIGHBOURS, WEAK_SHARE = 4, 3, 0.1
 VALUES = ("relative_error", "correlation", "one_minus_c", "rms_ratio", "best_correlation", "lag_ms")
 FLAGS = ("lag_at_edge", "polarity_suspect", "weak_synthetic")
 
@@ -38,9 +39,8 @@ def lagged_correlation(wd: np.ndarray, u: np.ndarray, w: np.ndarray, reach: int)
     first, last = support[0], support[-1] + 1
     weight = w[first:last]
     padded = np.concatenate([np.zeros(reach), u, np.zeros(reach)])[first : last + 2 * reach]
-    view = np.lib.stride_tricks.sliding_window_view(padded, last - first)
-    norm = np.sqrt(view**2 @ weight**2) * np.sqrt(np.sum(wd[first:last] ** 2))
-    product = view @ (weight * wd[first:last])
+    norm = np.sqrt(np.correlate(padded**2, weight**2, "valid")) * np.sqrt(np.sum(wd[first:last] ** 2))
+    product = np.correlate(padded, weight * wd[first:last], "valid")
     return np.divide(product, norm, out=np.zeros_like(product), where=norm > 0)
 
 
@@ -64,6 +64,18 @@ def trace_measures(d: np.ndarray, u: np.ndarray, w: np.ndarray, dt_s: float, rea
         "polarity_suspect": bool(float(np.max(-curve)) - float(curve[best]) > POLARITY_MARGIN),
         "norm": norm_u,
     }
+
+
+def neighbour_ratios(norms: list[float | None]) -> list[float | None]:
+    """Observed amplitude of every trace over the median of its neighbours in the receiver list; None if it does not count or has too few."""
+
+    result: list[float | None] = []
+    for index, value in enumerate(norms):
+        before = [item for item in norms[:index] if item is not None][-NEIGHBOURS:]
+        after = [item for item in norms[index + 1 :] if item is not None][:NEIGHBOURS]
+        near = before + after
+        result.append(value / float(np.median(near)) if value is not None and len(near) >= FEWEST_NEIGHBOURS else None)
+    return result
 
 
 def _median(values: list[float]) -> float | None:

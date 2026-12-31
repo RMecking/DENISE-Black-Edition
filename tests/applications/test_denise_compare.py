@@ -15,8 +15,9 @@ import pytest
 
 from tools.denise_compare.call import CallError, load_call
 from tools.denise_compare.cli import main
-from tools.denise_compare.measures import VALUES, cells, per_shot, trace_measures
-from tools.denise_compare.report import scrub
+from tools.denise_compare.figures import Axes, thin
+from tools.denise_compare.measures import NEGLIGIBLE_WEIGHT, VALUES, cells, lagged_correlation, neighbour_ratios, per_shot, trace_measures, window_weights
+from tools.denise_compare.report import _median_better, scrub
 from tools.denise_compare.runs import RECORDS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -587,7 +588,7 @@ def test_first_page_gives_the_true_reason(case: Case) -> None:
     _, result = case.compare()
     assert result["data"]["verdict"] == "B"
     page = _verdict_page(case)
-    assert "Fenster früh: A ist im Median besser" in page and "statt mindestens 0,001" in page
+    assert "Fenster früh: Im Median der Unterschiede je Schuss ist A um" in page and "statt mindestens 0,001" in page
     case.call["offset_classes_m"] = [0, 15, 30]  # only shot 4 has a receiver beyond 15 m
     case.call["decision"]["min_shots"] = 2
     case.compare()
@@ -602,6 +603,8 @@ def test_undecided_page_says_what_was_missing(case: Case) -> None:
     assert result["data"]["verdict"] == "nicht unterscheidbar"
     page = _verdict_page(case)
     assert "Die größten Unterschiede" in page and "statt mindestens 5" in page and "nicht, dass die Läufe gleich sind" in page
+    largest = max(result["cells"]["final"], key=lambda cell: abs(cell["median_difference"]))
+    assert f"Im Median der Unterschiede je Schuss ist {'B' if largest['median_difference'] < 0 else 'A'} um" in page.split("Die größten Unterschiede")[1].split("</li>")[0]
 
 
 def test_missing_share_of_shots_is_named(case: Case) -> None:
@@ -622,7 +625,7 @@ def test_nothing_against_the_better_run(case: Case, truth: bool) -> None:
         case.call["true_model"] = None
     case.compare()
     page = _verdict_page(case)
-    assert "ist A im Median besser." in page and ("Auch der Modellfehler" in page) is truth
+    assert "ist A im Median der Unterschiede je Schuss besser." in page and ("Auch der Modellfehler" in page) is truth
 
 
 def test_synthetics_that_are_all_zero_are_refused(case: Case) -> None:
@@ -1023,6 +1026,118 @@ def test_missing_model_after_a_pro_end_names_the_cause(case: Case) -> None:
     (case.work / "inv" / "F_E_stage_2_it_2.vs").unlink()
     _forward(case, "E", MFILE="inv/F_E_stage_2_it_1")
     assert any("PRO-Regel; dann schreibt das Programm" in note for note in case.compare()[1]["runs"]["A"]["notes"])
+
+
+@pytest.mark.parametrize("low, high", [(0.05, 0.09), (-0.01, 0.02), (0.17, 0.3)])
+def test_lag_search_follows_the_definition(low: float, high: float) -> None:
+    random = np.random.default_rng(7)
+    d, u, reach = random.standard_normal(200), random.standard_normal(200), 12
+    w = window_weights(np.arange(1, 201) * DT, low, high, 1.0e5)
+    w[w <= NEGLIGIBLE_WEIGHT] = 0.0
+    expected = []
+    for lag in range(-reach, reach + 1):
+        moved = np.array([u[n + lag] if 0 <= n + lag < 200 else 0.0 for n in range(200)])
+        expected.append(np.sum(w * moved * w * d) / np.sqrt(np.sum((w * moved) ** 2) * np.sum((w * d) ** 2)))
+    np.testing.assert_allclose(lagged_correlation(w * d, u, w, reach), expected, rtol=0, atol=1e-13)
+
+
+def test_neighbours_are_the_counting_traces_beside_a_trace() -> None:
+    assert neighbour_ratios([1.0, 1.0, 1.0]) == [None] * 3  # two neighbours are too few
+    ratios = neighbour_ratios([2.0, None, 4.0, 0.1, 4.0, 4.0, 4.0, 4.0, 100.0])
+    assert ratios[1] is None and ratios[3] == pytest.approx(0.1 / 4.0)
+    assert ratios[0] == pytest.approx(0.5)  # the first trace has neighbours on one side only; the four next that count
+    assert neighbour_ratios([1000.0, 40.0, 30.0, 20.0, 10.0, 51.0, 11.0, 21.0, 31.0, 41.0, 2000.0])[5] == pytest.approx(51.0 / 25.5)  # four on each side
+    assert neighbour_ratios([1.0] * 4) == [1.0] * 4  # three neighbours are enough
+
+
+def test_the_notice_begins_at_a_tenth_of_the_neighbours(case: Case, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tools.denise_compare import compare
+
+    seen = []
+    monkeypatch.setattr(compare, "neighbour_ratios", lambda norms: seen.append(neighbour_ratios(norms)) or seen[-1])
+    case.compare()
+    ratio = seen[4][2]  # shot 3, first window, receiver 3
+    for wanted, weak in ((0.099, "1"), (0.101, "0")):
+        data = _traces(SOURCES[2])
+        data[2] *= wanted / ratio
+        _su(case.root / "obs" / "line_y.su.shot3", SOURCES[2], RECEIVERS, data)
+        case.compare()
+        assert case.rows()[3, 3, "früh"]["schwache_messspur"] == weak
+
+
+@pytest.mark.parametrize("factor, weak", [(0.01, True), (0.5, False)])
+def test_weak_observed_trace_is_named_and_still_counts(case: Case, factor: float, weak: bool) -> None:
+    before = case.compare()[1]
+    data = _traces(SOURCES[2])
+    data[2] *= factor
+    _su(case.root / "obs" / "line_y.su.shot3", SOURCES[2], RECEIVERS, data)
+    after = case.compare()[1]
+    rows = case.rows()
+    assert {key for key, row in rows.items() if row["schwache_messspur"] == "1"} == ({(3, 3, "früh"), (3, 3, "spät")} if weak else set())
+    assert rows[3, 3, "früh"]["zustand"] == "zählt" and rows[3, 3, "früh"]["A_one_minus_c"]
+    assert after["data"] == before["data"] and [cell["traces"] for cell in after["cells"]["final"]] == [cell["traces"] for cell in before["cells"]["final"]]
+    assert ("Auffällig schwache Messspuren" in case.report()) is weak
+    if weak:
+        assert "<td class=n>3</td><td>früh</td><td class=n>1 von 4</td><td class=n>0,01" in case.report() and "3 (Feld 107)" in case.report()
+
+
+def test_traces_that_do_not_count_are_not_named_weak(case: Case) -> None:
+    data = _traces(SOURCES[2])
+    data[2] = 0.0
+    _su(case.root / "obs" / "line_y.su.shot3", SOURCES[2], RECEIVERS, data)
+    case.compare()
+    assert case.rows()[3, 3, "früh"]["schwache_messspur"] == "" and "Auffällig schwache" not in case.report()
+
+
+@pytest.mark.parametrize("low, expected", [(50, (2, 24)), (0, (1, 1))])
+def test_grid_points_on_a_bound_and_beyond_are_counted_apart(case: Case, low: int, expected: tuple[int, int]) -> None:
+    model = np.full((NY, NX), 300.0)
+    if low:
+        model[0] = 40.0  # air above the ground, never limited by the program
+        model[5, 3:5] = 50.0
+    else:
+        model[5, 3], model[5, 4] = 0.0, -1.0
+    model[6, 3:6], model[7, 3] = 900.0, 901.0
+    _model(case.work / "inv" / "F_E_stage_2_it_2", model)
+    _deck(case.work / "par" / "F_E.inp", MODE=1, ITERMAX=2, SOURCE_FILE="source/train.dat", INV_MODELFILE="inv/F_E", MISFIT_LOG_FILE="log/misfit_E", VSLOWERLIM=low)
+    bounds = case.compare()[1]["model"]["at_bounds"]
+    assert (bounds["A"]["at_lower"], bounds["A"]["below_lower"], bounds["A"]["at_upper"], bounds["A"]["above_upper"]) == (*expected, 3, 1)
+    assert [bounds["B"][key] for key in ("at_lower", "below_lower", "at_upper", "above_upper")] == [0, 0, 0, 0]
+    cells_ = "".join(f"<td class=n>{value}</td>" for value in (low, *expected, 900, 3, 1))
+    assert f"<td>A</td>{cells_}" in case.report()
+    assert "es verwirft die Änderung und behält den alten Wert" in case.report()
+
+
+def test_long_lines_are_thinned_without_losing_a_peak() -> None:
+    values = np.sin(np.arange(20000) / 700.0)
+    values[12345], values[777] = 5.0, -5.0
+    kept = thin(np.arange(20000) // 100, values)
+    values[[0, 1, 2, -3, -2, -1]] = [0.5, 1.0, 0.0, 0.0, 1.0, 0.5]  # both ends lie between the extremes of their columns
+    kept = thin(np.arange(20000) // 100, values)
+    assert {0, 777, 12345, 19999} <= set(kept.tolist()) and kept.size <= 2 * 200 + 2 and np.all(np.diff(kept) > 0)
+    drawn = {}
+    for count in (300, 20000):
+        axes = Axes((0, 0, 100, 50), (0.0, 1.0), (-5.0, 5.0))
+        axes.line(np.linspace(0, 1, count), values[:count], "#000000")
+        drawn[count] = [tuple(map(float, point.split(","))) for point in re.search(r"points='([^']*)'", axes.body[0])[1].split()]
+    assert len(drawn[300]) == 300 and len(drawn[20000]) <= 204  # a short line keeps every sample
+    assert (min(y for _, y in drawn[20000]), max(y for _, y in drawn[20000])) == (0.0, 50.0)
+    gap = values.copy()
+    gap[5000] = np.nan
+    for xs, ys in ((np.linspace(1, 0, 20000), values), (np.linspace(0, 1, 20000), gap)):  # not rising, or with a gap: nothing is left out
+        axes = Axes((0, 0, 100, 50), (0.0, 1.0), (-5.0, 5.0))
+        axes.line(xs, ys, "#000000")
+        assert len(re.search(r"points='([^']*)'", axes.body[0])[1].split()) == 20000
+
+
+def test_median_of_the_differences_is_not_mixed_up_with_the_two_medians() -> None:
+    sentence = _median_better({"median_difference": -0.0038, "median_A": 0.3611, "median_B": 0.3645}, "B")
+    assert sentence == "Im Median der Unterschiede je Schuss ist B um 0,0038 besser (Mediane der Läufe: A 0,3611, B 0,3645)"
+
+
+def test_the_clear_differences_name_the_median_of_the_differences(case: Case) -> None:
+    case.compare()
+    assert re.search(r"B ist klar besser: [^<]*; [^<]* ist im Median der Unterschiede je Schuss um [^<]* besser \(Mediane der Läufe: A ", _verdict_page(case))
 
 
 def test_v12_results_and_public_files_hold_no_private_paths(case: Case) -> None:
