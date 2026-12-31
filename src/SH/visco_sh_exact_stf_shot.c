@@ -10,7 +10,9 @@
  * Per stage: eps of every shot (frozen at its first evaluation) and, for
  * INV_STF = 3, the fixed signal of every shot; with shot groups (SH-K8) the
  * state of a shot lives on the root of the group that computes the shot.
- * Contract: docs/sh_s3_stf_contract.md. */
+ * Contract: docs/sh_s3_stf_contract.md.  Equal trace weights and the lower
+ * offset limit of the estimation (records 209-210, INV_STF = 3):
+ * docs/sh_quellsignal_01_contract.md. */
 
 #include <math.h>
 #include <stdio.h>
@@ -27,13 +29,13 @@
 static struct {
     int stage, mode, nshots, nw;
     double eps_rel;
-    float offsetc;      /* OFFSETC_STF of the stage (INV_STF = 3), 0 = off */
     double *eps;        /* [nshots+1], < 0: not yet set in this stage */
     double *v_fixed;    /* [(nshots+1)*nw], INV_STF = 3 */
     int *fixed_set;     /* [nshots+1] */
     double *v_last;     /* [(nshots+1)*nw], last signal per shot (output) */
     int *last_set;
     double *d_last, *e_last;   /* [nshots+1] data term D and eps term E (log) */
+    double *scale;             /* [nshots+1] amplitude factor in v (record 209), else 1 */
     double *res_last;          /* [nshots+1] true relative residual of the last solve */
     int *it_last;              /* [nshots+1] PCG iterations of the last solve (0: fixed) */
     double dterm_shot;         /* D of the last prepared shot, every rank */
@@ -44,6 +46,7 @@ static void stf_free(void) {
     free(stfs.eps); free(stfs.v_fixed); free(stfs.fixed_set);
     free(stfs.v_last); free(stfs.last_set);
     free(stfs.d_last); free(stfs.e_last); free(stfs.res_last); free(stfs.it_last);
+    free(stfs.scale);
     memset(&stfs, 0, sizeof(stfs));
 }
 
@@ -80,6 +83,33 @@ int visco_sh_exact_stf_config_valid(void) {
     return 1;
 }
 
+int visco_sh_exact_stf_selection_on(void) {
+    extern int STF_TRACE_NORM;
+    extern float STF_OFFSET_MIN;
+    return (STF_TRACE_NORM != 0) || (STF_OFFSET_MIN != 0.0f);
+}
+
+/* Offset range of the estimation of INV_STF = 3 (binary32 offset in m). */
+int visco_sh_exact_stf_offset_used(float offset) {
+    extern float OFFSETC_STF, STF_OFFSET_MIN;
+    return (offset >= STF_OFFSET_MIN) && ((OFFSETC_STF == 0.0f) || (offset < OFFSETC_STF));
+}
+
+/* Records 209-210 in the current stage: NULL or the violated condition. */
+const char *visco_sh_exact_stf_selection_violated(void) {
+    extern int STF_TRACE_NORM, INV_STF, LNORM;
+    extern float STF_OFFSET_MIN, OFFSETC_STF;
+    if ((STF_TRACE_NORM != 0) && (STF_TRACE_NORM != 1)) return "STF_TRACE_NORM must be 0 or 1";
+    if (!isfinite(STF_OFFSET_MIN) || (STF_OFFSET_MIN < 0.0f))
+        return "STF_OFFSET_MIN must be finite and >= 0";
+    if (INV_STF == 0) return NULL;
+    if (INV_STF != 3) return "they work with INV_STF 0 or 3 only";
+    if ((OFFSETC_STF > 0.0f) && !(STF_OFFSET_MIN < OFFSETC_STF))
+        return "STF_OFFSET_MIN must be smaller than OFFSETC_STF";
+    if ((STF_TRACE_NORM == 1) && (LNORM != 5)) return "STF_TRACE_NORM 1 requires LNORM 5";
+    return NULL;
+}
+
 int visco_sh_exact_stf_active(void) {
     return stfs.mode != 0;
 }
@@ -88,7 +118,7 @@ int visco_sh_exact_stf_active(void) {
  * stage's workflow row was read).  Local status. */
 int visco_sh_exact_stf_stage_begin(int stage, int nshots) {
     extern int INV_STF;
-    extern float EPS_STF, OFFSETC_STF;
+    extern float EPS_STF;
     int s;
     stf_free();
     if (INV_STF == 0) return 0;
@@ -98,7 +128,6 @@ int visco_sh_exact_stf_stage_begin(int stage, int nshots) {
     stfs.nshots = nshots;
     stfs.nw = visco_sh_exact_stf_nw();
     stfs.eps_rel = (double)EPS_STF;
-    stfs.offsetc = (INV_STF == 3) ? OFFSETC_STF : 0.0f;
     stfs.eps = (double *)malloc((size_t)(nshots + 1) * sizeof(double));
     stfs.fixed_set = (int *)calloc((size_t)(nshots + 1), sizeof(int));
     stfs.last_set = (int *)calloc((size_t)(nshots + 1), sizeof(int));
@@ -106,14 +135,15 @@ int visco_sh_exact_stf_stage_begin(int stage, int nshots) {
     stfs.v_last = (double *)calloc((size_t)(nshots + 1) * stfs.nw, sizeof(double));
     stfs.d_last = (double *)calloc((size_t)(nshots + 1), sizeof(double));
     stfs.e_last = (double *)calloc((size_t)(nshots + 1), sizeof(double));
+    stfs.scale = (double *)malloc((size_t)(nshots + 1) * sizeof(double));
     stfs.res_last = (double *)calloc((size_t)(nshots + 1), sizeof(double));
     stfs.it_last = (int *)calloc((size_t)(nshots + 1), sizeof(int));
     if (!stfs.eps || !stfs.fixed_set || !stfs.last_set || !stfs.v_fixed || !stfs.v_last ||
-            !stfs.d_last || !stfs.e_last || !stfs.res_last || !stfs.it_last) {
+            !stfs.d_last || !stfs.e_last || !stfs.res_last || !stfs.it_last || !stfs.scale) {
         stf_free();
         return -2;
     }
-    for (s = 0; s <= nshots; ++s) stfs.eps[s] = -1.0;
+    for (s = 0; s <= nshots; ++s) { stfs.eps[s] = -1.0; stfs.scale[s] = 1.0; }
     return 0;
 }
 
@@ -217,6 +247,114 @@ double visco_sh_exact_stf_shot_data_term(void) {
     return stfs.dterm_shot;
 }
 
+/* Estimation problem of INV_STF = 3 with offset limits or equal trace weights
+ * (records 209-210), built from the problem p of Phi on the group root. */
+struct stf_selection {
+    double *w;          /* weights, 0 for a trace left out */
+    float *d;           /* data of record 209, else NULL */
+    double *data_norm;  /* |W d_i| of a used trace, 0 for a trace left out */
+    int used;           /* traces with |W d_i| > 0 and |W g_i| > 0 */
+    int weakest;        /* 1-based trace with the smallest |W d_i| / |W g_i| */
+    double weakest_rel; /* its value over the median of the used traces */
+};
+
+static void selection_free(struct stf_selection *sel) {
+    free(sel->w); free(sel->d); free(sel->data_norm);
+    memset(sel, 0, sizeof(*sel));
+}
+
+static int compare_double(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+/* Median of n >= 1 values; sorts them. */
+static double median(double *x, int n) {
+    qsort(x, (size_t)n, sizeof(double), compare_double);
+    return (n % 2) ? x[n / 2] : 0.5 * (x[n / 2 - 1] + x[n / 2]);
+}
+
+/* |W x_i| over the samples of the objective (sample 1 is not one of them). */
+static double weighted_norm(const double *w, const float *x, int nt) {
+    double sum = 0.0;
+    int n;
+    for (n = 1; n < nt; ++n) {
+        double y = w[n] * (double)x[n];
+        sum += y * y;
+    }
+    return sqrt(sum);
+}
+
+/* offset[i]: binary32 offset of trace i (0-based).  Record 209: with
+ * r_i = |W g_i| / |W d_i| the weights W/|W g_i| and the data r_i d_i give the
+ * residual W (g_i * v)/|W g_i| - W d_i/|W d_i|.  Local status. */
+static int selection_build(struct stf_selection *sel, const struct visco_sh_exact_stf_problem *p,
+                           const float *offset, int normalise) {
+    size_t size = (size_t)p->ntr * (size_t)p->nt;
+    double *strength = (double *)malloc((size_t)p->ntr * sizeof(double));
+    int i, n, status = 0;
+    memset(sel, 0, sizeof(*sel));
+    sel->w = (double *)calloc(size, sizeof(double));
+    sel->data_norm = (double *)calloc((size_t)p->ntr, sizeof(double));
+    if (normalise) sel->d = (float *)calloc(size, sizeof(float));
+    if (!strength || !sel->w || !sel->data_norm || (normalise && !sel->d)) status = -2;
+    for (i = 0; (status == 0) && (i < p->ntr); ++i) {
+        double *w = sel->w + (size_t)i * p->nt, gn, dn;
+        const float *g = p->g + (size_t)i * p->nt, *d = p->d + (size_t)i * p->nt;
+        if (!visco_sh_exact_stf_offset_used(offset[i])) continue;
+        for (n = 0; n < p->nt; ++n) w[n] = p->w ? p->w[(size_t)i * p->nt + n] : 1.0;
+        gn = weighted_norm(w, g, p->nt);
+        dn = weighted_norm(w, d, p->nt);
+        if (!isfinite(gn) || !isfinite(dn)) { status = -6; break; }
+        if ((gn > 0.0) && (dn > 0.0)) {
+            double s = dn / gn;
+            if ((sel->used == 0) || (s < sel->weakest_rel)) {
+                sel->weakest = i + 1;
+                sel->weakest_rel = s;
+            }
+            strength[sel->used++] = s;
+            sel->data_norm[i] = dn;
+        }
+        if (!normalise) continue;
+        if (sel->data_norm[i] > 0.0) {
+            for (n = 0; n < p->nt; ++n) {
+                w[n] /= gn;
+                sel->d[(size_t)i * p->nt + n] = (float)((double)d[n] * (gn / dn));
+            }
+        } else {
+            for (n = 0; n < p->nt; ++n) w[n] = 0.0;
+        }
+    }
+    if ((status == 0) && (sel->used > 0)) sel->weakest_rel /= median(strength, sel->used);
+    free(strength);
+    if (status != 0) selection_free(sel);
+    return status;
+}
+
+/* Record 209: median of |W d_i| / |W (g_i * v)| over the used traces. */
+static int amplitude_factor(const struct stf_selection *sel,
+                            const struct visco_sh_exact_stf_problem *p, const double *v,
+                            double *factor) {
+    float *zero = (float *)calloc((size_t)p->nt, sizeof(float));
+    double *ratio = (double *)malloc((size_t)p->ntr * sizeof(double));
+    int i, count = 0, status = (zero && ratio) ? 0 : -2;
+    for (i = 0; (status == 0) && (i < p->ntr); ++i) {
+        struct visco_sh_exact_stf_problem one = *p;
+        double half = 0.0, unused;
+        if (!(sel->data_norm[i] > 0.0)) continue;
+        one.ntr = 1;
+        one.g = p->g + (size_t)i * p->nt;
+        one.w = p->w ? p->w + (size_t)i * p->nt : NULL;
+        one.d = zero;                      /* data term = |W (g_i * v)|^2 / 2 */
+        status = visco_sh_exact_stf_terms(&one, v, 0.0, &half, &unused);
+        if ((status == 0) && (half > 0.0)) ratio[count++] = sel->data_norm[i] / sqrt(2.0 * half);
+    }
+    if ((status == 0) && (count > 0)) *factor = median(ratio, count);
+    if ((status == 0) && ((count == 0) || !isfinite(*factor) || !(*factor > 0.0))) status = -6;
+    free(zero); free(ratio);
+    return status;
+}
+
 /* Source, observed data, weights and shot objective of one shot with an
  * estimated source signal.  Replaces the wavelet/filter/weights block of the
  * wrappers.  On return 0: acquisition->signals = B v (local sources),
@@ -296,8 +434,14 @@ int visco_sh_exact_stf_prepare_shot(
 
     if (MYID_SHOT == 0) {
         struct visco_sh_exact_stf_problem p, pe;
-        double dterm = 0.0, eterm = 0.0, relres = 0.0, *w_est = NULL;
-        int iterations = 0, local = 0, kept;
+        struct stf_selection sel;
+        double dterm = 0.0, eterm = 0.0, relres = 0.0;
+        extern float OFFSETC_STF, STF_OFFSET_MIN;
+        extern int STF_TRACE_NORM;
+        int iterations = 0, local = 0, kept, selection = visco_sh_exact_stf_selection_on();
+        int normalise = (stfs.mode == 3) && (STF_TRACE_NORM == 1);
+        int estimate = (stfs.mode != 3) || !stfs.fixed_set[ishot];
+        memset(&sel, 0, sizeof(sel));
         for (i = 1; i <= nrec_global; ++i)
             for (n = 1; n <= ns; ++n)
                 d_glob[(size_t)(i - 1) * ns + (n - 1)] = section[i][n];
@@ -305,24 +449,37 @@ int visco_sh_exact_stf_prepare_shot(
         p.g = g_glob; p.d = d_glob; p.w = w_glob;
         pe = p;                       /* estimation problem */
         kept = nrec_global;
-        if (stfs.offsetc > 0.0f) {
-            /* INV_STF = 3 with OFFSETC_STF: estimation from the traces with
-             * offset < OFFSETC_STF only (legacy stf.c; binary32 offset as
-             * legacy calc_res); Phi keeps every trace and the weights of Phi. */
+        if (estimate && (stfs.mode == 3) && ((OFFSETC_STF > 0.0f) || selection)) {
+            /* INV_STF = 3: estimation from the traces with STF_OFFSET_MIN <=
+             * offset < OFFSETC_STF (legacy stf.c; binary32 offset as legacy
+             * calc_res), with record 209 every trace with the same weight;
+             * Phi keeps every trace and the weights of Phi. */
             extern float DH;
-            w_est = (double *)malloc(size * sizeof(double));
-            if (w_est == NULL) local = -2;
+            float *offset = (float *)malloc((size_t)nrec_global * sizeof(float));
+            if (offset == NULL) local = -2;
             kept = 0;
             for (i = 1; (local == 0) && (i <= nrec_global); ++i) {
                 float xr = (float)acq->recpos[1][i] * DH, yr = (float)acq->recpos[2][i] * DH;
                 float dx = acq->srcpos[1][ishot] - xr, dy = acq->srcpos[2][ishot] - yr;
-                float offset = (float)sqrt((double)(dx * dx + dy * dy));
-                int use = offset < stfs.offsetc;
-                kept += use;
-                for (n = 0; n < ns; ++n)
-                    w_est[(size_t)(i - 1) * ns + n] = use ? (w_glob ? w_glob[(size_t)(i - 1) * ns + n] : 1.0) : 0.0;
+                offset[i - 1] = (float)sqrt((double)(dx * dx + dy * dy));
+                kept += visco_sh_exact_stf_offset_used(offset[i - 1]);
             }
-            pe.w = w_est;
+            if (local == 0) local = selection_build(&sel, &p, offset, normalise);
+            free(offset);
+            if (local == -6)
+                fprintf(stderr, "Exact SH STF: stage %d shot %d: a trace of the source "
+                        "estimation is not finite\n", stfs.stage, ishot);
+            pe.w = sel.w;
+            if (normalise) pe.d = sel.d;
+            if (selection) kept = sel.used;
+            if ((local == 0) && selection && (kept < VISCO_SH_EXACT_STF_MIN_TRACES)) {
+                local = -5;
+                fprintf(stderr, "Exact SH STF: stage %d shot %d: %d of %d traces left for the "
+                        "source estimation, STF_TRACE_NORM and STF_OFFSET_MIN (records 209-210) "
+                        "need at least %d (STF_OFFSET_MIN, OFFSETC_STF, OFFSET_MUTE, TIMEWIN, "
+                        "SH_WINDOWS_FILE, traces without signal)\n", stfs.stage, ishot, kept,
+                        nrec_global, VISCO_SH_EXACT_STF_MIN_TRACES);
+            }
         }
         if ((local == 0) && (stfs.eps[ishot] < 0.0)) {
             double md = visco_sh_exact_stf_mean_diag(&pe);
@@ -336,7 +493,7 @@ int visco_sh_exact_stf_prepare_shot(
                         "TIMEWIN, SH_WINDOWS_FILE); eps = %e\n", stfs.stage, ishot, stfs.eps[ishot]);
             }
         }
-        if ((local == 0) && (stfs.mode == 3) && stfs.fixed_set[ishot]) {
+        if ((local == 0) && !estimate) {
             memcpy(v, stfs.v_fixed + (size_t)ishot * nw, (size_t)nw * sizeof(double));
         } else if (local == 0) {
             local = visco_sh_exact_stf_solve(&pe, stfs.eps[ishot], STF_TOL, STF_MAXIT, v,
@@ -345,6 +502,19 @@ int visco_sh_exact_stf_prepare_shot(
                 fprintf(stderr, "Exact SH STF: stage %d shot %d estimation failed "
                         "(status %d, iterations %d, relative residual %e)\n",
                         stfs.stage, ishot, local, iterations, relres);
+            if ((local == 0) && normalise) {
+                local = amplitude_factor(&sel, &p, v, &stfs.scale[ishot]);
+                if (local == 0)
+                    for (n = 0; n < nw; ++n) v[n] *= stfs.scale[ishot];
+                else
+                    fprintf(stderr, "Exact SH STF: stage %d shot %d: no amplitude for the "
+                            "estimated signal (status %d)\n", stfs.stage, ishot, local);
+            }
+            if ((local == 0) && selection)
+                printf("Exact SH STF: stage %d shot %d STF_TRACE_NORM %d STF_OFFSET_MIN %g "
+                       "weakest trace %d strength/median %e amplitude factor %e\n", stfs.stage,
+                       ishot, normalise, STF_OFFSET_MIN, sel.weakest, sel.weakest_rel,
+                       stfs.scale[ishot]);
             if ((local == 0) && (stfs.mode == 3)) {
                 memcpy(stfs.v_fixed + (size_t)ishot * nw, v, (size_t)nw * sizeof(double));
                 stfs.fixed_set[ishot] = 1;
@@ -354,6 +524,8 @@ int visco_sh_exact_stf_prepare_shot(
         if (local == 0)
             local = visco_sh_exact_stf_terms(&p, v, stfs.eps[ishot], &dterm, &eterm);
         if (local == 0) {
+            /* record 209: eps belongs to the problem before the amplitude factor */
+            eterm /= stfs.scale[ishot] * stfs.scale[ishot];
             memcpy(stfs.v_last + (size_t)ishot * nw, v, (size_t)nw * sizeof(double));
             stfs.last_set[ishot] = 1;
             stfs.d_last[ishot] = dterm;
@@ -362,7 +534,7 @@ int visco_sh_exact_stf_prepare_shot(
             stfs.it_last[ishot] = iterations;
         }
         head[0] = (double)local; head[1] = dterm; head[2] = eterm; head[3] = (double)iterations;
-        free(w_est);
+        selection_free(&sel);
     }
     if ((MPI_Bcast(head, 4, MPI_DOUBLE, 0, denise_sh_group_comm()) != MPI_SUCCESS) ||
             (MPI_Bcast(v, nw, MPI_DOUBLE, 0, denise_sh_group_comm()) != MPI_SUCCESS)) {

@@ -29,6 +29,15 @@ static void a3_record_check(int nread, const char *token, const char *record){
    err(msg);
 }
 
+/* SH-QUELLSIGNAL-01: nothing but blanks may follow the value of a record, so
+ * that 0.5 for an integer or 25,5 for 25.5 is not cut to a valid number.  The
+ * newline stays for the line count. */
+static void end_of_record(FILE *fp_in, const char *message){
+   char extra[2];
+   if(fscanf(fp_in,"%*[ \t\r]")==EOF) return;
+   if(fscanf(fp_in,"%1[^\n]",extra)==1) err((char *)message);
+}
+
 void read_par(FILE *fp_in){
 
 /* declaration of extern variables */
@@ -122,6 +131,8 @@ extern int OPT_LS_PARABOLA;
 extern int SH_TOPO_FS;
 extern char SH_TOPO_FS_FILE[STRING_SIZE2];
 extern char SH_WINDOWS_FILE[STRING_SIZE2];
+extern int STF_TRACE_NORM;
+extern float STF_OFFSET_MIN;
 extern int PSV_TOPO_C1, PSV_TOPO_DEPTH;
 extern char PSV_TOPO_FILE[STRING_SIZE2];
 extern float PSV_TOPO_STRIP, PSV_TOPO_SPONGE_W, PSV_TOPO_SPONGE_RATE;
@@ -838,6 +849,17 @@ int  c=0, lineno=0, l, nread, next;
 	         err(" SH-FENSTER-01 record 208 SH_WINDOWS_FILE: the line has more than one entry after '='. ");
 	      if(strcmp(value,"-")!=0) strcpy(SH_WINDOWS_FILE,value);
 	    }
+	    break;
+	 /* SH-QUELLSIGNAL-01: optional, 0 if absent. */
+	 case 209 :
+	   if(fscanf(fp_in,"%s =%i",s,&STF_TRACE_NORM)!=2)
+	      err(" SH-QUELLSIGNAL-01 record 209 STF_TRACE_NORM is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	   end_of_record(fp_in," SH-QUELLSIGNAL-01 record 209 STF_TRACE_NORM must be 0 or 1 with nothing after it (no decimals, no comment). ");
+	    break;
+	 case 210 :
+	   if(fscanf(fp_in,"%s =%f",s,&STF_OFFSET_MIN)!=2)
+	      err(" SH-QUELLSIGNAL-01 record 210 STF_OFFSET_MIN is not a number (check the value; a line after record 170 must not be indented with a one-character name). ");
+	   end_of_record(fp_in," SH-QUELLSIGNAL-01 record 210 STF_OFFSET_MIN must be one number with a decimal point and nothing after it (no decimal comma, no comment). ");
 	    break;
 	 default:
 	    break;
