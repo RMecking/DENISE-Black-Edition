@@ -4,8 +4,9 @@ Status: integrated on 2026-12-29 (PR #209). Independent review of the ladder cas
 on 2026-12-29: passed with conditions on the text; the text was corrected afterwards.
 Independent review of commit `86ff0120` (stage 2) on 2026-12-28:
 passed with conditions, no fault found in the program that must be fixed before a lock;
-afterwards only texts were changed. Section 9 was added later (2027-01-01); not yet reviewed
-independently. Base
+afterwards only texts were changed. Section 9 was added later and reviewed
+independently (commit `3c1fdb18`, both 2027-01-01): runs and outcomes confirmed, passed with
+corrections of the text, made afterwards. Base
 `3c02f0d64d75d6cde206ec5ce82e694a98081034`.
 Sections 1-5 were written before the first line of program code. Section 5 was
 changed once after that, still before any program output: `FC_END` of two members
@@ -416,13 +417,14 @@ smaller throughout (10: 0.05 against 0.24; 40: 0.037 against 0.098; 98: 0.039 ag
 ## 9. Addendum: noise on the traces used, and stages cut at 6 Hz (P6-C1-TIEFBAND-01)
 
 Written after the outputs, 2027-01-01. No program code changes, and the results of section 8
-stay as they are. Program: commit `07a868777d7be991cdb9da386d7411e35ec2a23e`. Terrain, models, grid,
-positions, offset mute and removed traces are those of section 8 (312 of 369 traces).
+stay as they are. Program: commit `07a868777d7be991cdb9da386d7411e35ec2a23e`. Terrain,
+models, grid, positions, offset mute and removed traces are those of section 8 (312 of 369
+traces).
 
 **Question.** Does the inversion with stages hold against noise as strong as the signal in
 the lowest band, and does it help to cut the band below 6 Hz, where land data often carry
-mostly noise? Whether *missing* low frequencies harm cannot be answered here: only 0.08 % of the
-energy of the traces lies below 6 Hz, 2.7 % after the 10 Hz low pass.
+mostly noise? Whether *missing* low frequencies harm cannot be answered here: only 0.06 % of the
+energy of the traces lies below 6 Hz, 2.6 % after the 10 Hz low pass.
 
 **Settings.** Those of arm U in section 9 of `p6_c1_glaettung_01_contract.md` (`SPATFILTER` 3,
 `RECTAPER_FLOOR` 0.1, `TOPOTAPER_LENGTH` 3 m, `PRO` 0.01, `MIN_ITER` 5, at most 40 iterations
@@ -439,12 +441,20 @@ which had 20 Hz as reference frequency there.
 
 **Noise.** Added to the SU files outside the program, the same realisation in C and D, one
 random sequence, one factor for all shots and traces. Two parts with equal energy between 6
-and 10 Hz: noise independent for every shot and trace, equally strong everywhere, amplitude
-spectrum `(f/2)^2 / (1 + (f/2)^2) / sqrt(1 + (f/5)^2)` (f in Hz, largest at 4 Hz);
-and a train around 8 Hz (Gaussian, 2 Hz) that crosses the line at 200 m/s, slower than the
-surface wave, with direction and strength (0.42 to 1.39) changing from shot to shot. The
-factor gives a median signal-to-noise ratio of 0 dB over the 312 traces between 6 and 10 Hz,
-in the window from 0.05 s + distance / 520 m/s to 0.30 s + distance / 250 m/s.
+and 10 Hz (mean over the traces, in the window below), both Gaussian, already running before
+t = 0 and cut off there:
+
+- independent for every shot and trace, equally strong everywhere, amplitude spectrum
+  `(f/2)^2 / (1 + (f/2)^2) / sqrt(1 + (f/5)^2)` (f in Hz, largest at 4 Hz);
+- coherent: for every shot one random series through the whole record, amplitude spectrum
+  Gaussian around 8 Hz with a standard deviation of 2 Hz, delayed from trace to trace at 200
+  m/s, slower than the surface wave; direction by chance (6 shots one way, 3 the other),
+  strength 2^u with u uniform from -1 to 1, scaled to RMS 1 over the shots (0.42 to 1.39).
+
+The factor gives a median signal-to-noise ratio of 0 dB over the 312 traces between 6 and 10
+Hz, in the window from 0.05 s + distance / 520 m/s to 0.30 s + distance / 250 m/s (0.6 s at
+most). One trace in ten lies below -6 dB, one in ten above +8 dB; the median is about +5 dB up
+to 20 m and -3 dB beyond 40 m.
 
 | Stage | C, median in dB | D, median in dB | J of the noise / J(start, clean), C | the same, D |
 | --- | ---: | ---: | ---: | ---: |
@@ -459,8 +469,8 @@ noise is known.
 0.0006 % of the clean J of the start model, in every stage of C and D (limit 5 %). (2) A new
 start from the model of arm U after stage 2 repeats the first two iterations of its stage 3
 bitwise (J, steps, models); A and K rest on this. (3) Error of the traces from the 56 m
-sponge, measured as in P12 for the vertical traces used: 1.6, 0.6 and 0.3 % for the three
-stages from 6 Hz on, 2.8, 0.9 and 0.5 % without the lower corner.
+sponge, measured as in P12 for the vertical traces more than 5 m from the source: 1.6, 0.6
+and 0.3 % for the three stages from 6 Hz on, 2.8, 0.9 and 0.5 % without the lower corner.
 
 **Reading, fixed before the arms.** M(Vs) and M(Vp) as in section 8. One arm: M(Vs) <= 0.10
 holds, up to 0.5 clearly weakened, above failed. Two arms: a ratio of M(Vs) up to 1.5 is no
@@ -475,16 +485,17 @@ component, which is not inverted, against clean data (factor 2).
 | iterations per stage | 40, 34, 40 | 10, 7, 6 | 8, 7, 6 | 10, 7, 6 |
 | **M(Vs)** | **0.013** | **0.023** | **0.051** | **0.061** |
 | M(Vp) | 0.026 | 0.114 | 0.149 | 0.129 |
+| roughness of the Vs error (N1), m/s | 1.46 | 1.58 | 1.81 | 1.84 |
 | mean error of Vs, 0 to 1 m, m/s | -12.4 | -17.4 | -17.1 | -17.2 |
 | mean error of Vs, 1 to 3 m, m/s | +5.9 | +3.0 | +3.7 | +2.8 |
-| mean Vs above 300 in the centre, m/s (true 53.8) | 56.0 | 54.7 | 49.0 | 47.6 |
+| mean Vs above 300 in the centre, m/s (true 53.8) | 56.0 | 54.7 | 49.1 | 47.6 |
 | RMS error of Vs, 15 to 25 m, m/s (start 30.1) | 4.0 | 5.2 | 18.4 | 22.4 |
 | distance of the inclusion from its true centre, m | 0.0 | 0.2 | 0.6 | 0.7 |
-| horizontal component, J against clean data / J(start) | 0.0018 | 0.0061 | 0.0094 | 0.0097 |
+| horizontal component (312 traces, up to 60 Hz), J against clean data / J(start) | 0.0018 | 0.0061 | 0.0094 | 0.0097 |
 | J at the end of the stages / noise floor | | | 0.990, 0.998, 1.016 | 0.980, 0.994, 1.033 |
 
 F1 to F3 of section 8 are met in all arms and stages (F3: at most 0.03 of the limit). The
-four arms took 2.9 hours together, up to three side by side.
+new parts of the four arms took 2.7 hours, up to three side by side (6.8 hours in sum).
 
 | Comparison | Ratio of M(Vs) | Guard measures that agree | Outcome |
 | --- | ---: | --- | --- |
@@ -494,6 +505,13 @@ four arms took 2.9 hours together, up to three side by side.
 | C against K | 2.25 | 15 to 25 m | not clear |
 | C against A | 3.93 | 0 to 1 m; 15 to 25 m; horizontal component | C worse |
 
+The first three comparisons were fixed before. C against K was meant as an addition only,
+because K has the iterations of D; C against A was added afterwards. From 1 to 3 m the
+measure points the other way in D against A and C against A (A worse by 3.1 and 2.2 m/s).
+Reported without a limit: D against K gives 9.7 after stage 1 and 3.2 after stage 2, D
+against C 1.29 and 1.06. The filter in the last stage changes little: M(Vs) is 0.0129 in A
+and 0.0126 in arm U.
+
 **Result.**
 
 - The inversion holds against this noise by the limit fixed before, with and without the
@@ -501,8 +519,11 @@ four arms took 2.9 hours together, up to three side by side.
 - Cutting the band below 6 Hz makes no clear difference here. It halves the noise energy in
   the first stage, but the changes the noise makes to Vs are nearly the same in C and D
   (correlation of C - K and D - K from 1 to 25 m: 0.97).
-- Below about 15 m Vs is not usable with this noise: patches with errors of up to 47 (C) and
-  57 m/s (D) appear, more than the error of the start model.
+- From 15 to 25 m single features of Vs cannot be trusted with this noise (a judgement, no
+  limit was fixed for it). The RMS error is still smaller than that of the start model (18 and
+  22 against 30 m/s), but there are patches with errors of up to 47 (C) and 57 m/s (D), larger
+  than the error of the start model in 9 and 15 % of the cells. The largest lies below the
+  inclusion and is too slow.
 
 **Looked at afterwards: when the deep error arises.** Values after each iteration of the
 first stage:
@@ -516,16 +537,24 @@ first stage:
 | D: M(Vs) | 0.173 | 0.089 | 0.087 | 0.106 | 0.162 | 0.257 | 0.251 |
 | D: RMS error of Vs, 15 to 25 m, m/s | 15.9 | 15.2 | 13.8 | 15.7 | 20.7 | 26.4 | 25.1 |
 | K: M(Vs) | 0.165 | 0.098 | 0.053 | 0.038 | 0.028 | 0.031 | 0.026 |
+| K: RMS error of Vs, 15 to 25 m, m/s | 14.7 | 15.5 | 12.1 | 6.0 | 6.0 | 5.4 | 4.9 |
 
-The error of Vs rises again once J has fallen below the noise floor. The rule for the end
-stops two (C) and four (D) iterations later. The stages up to 18 and 60 Hz repair the model
-down to about 15 m, hardly below.
+In this stage the error of Vs rises again at about the iteration where J falls below the noise
+floor; without noise it goes on falling, with small ups and downs. J against the *clean* data,
+divided by its value at the start, rises as well, from 0.016 to 0.034 (C) and from 0.013 to 0.032 (D) between iteration 6
+and the end of the stage: the inversion fits noise. M(Vp) still falls meanwhile. The rule for
+the end stops two (C) and four (D) iterations later. In the second stage J falls below the
+floor too, without a clear rise of the error. The stages up to 18 and 60 Hz repair Vs well down
+to about 10 m, partly from 10 to 15 m (RMS 12.5 to 8.4 m/s in C, 15.4 to 10.4 m/s in D; K 3.0)
+and hardly below.
 
-**Two more arms, CR and DR.** Rule fixed after the result above and before their outputs: a
-stage ends after the first iteration with J below its noise floor, else by the old rule. It
-took effect in the first stage only (iteration 6 in both); the later stages did not reach
-the floor. The deep error counts as lowered if the RMS error of Vs from 15 to 25 m falls by
-at least 1 m/s in both arms.
+**Two more arms, CR and DR.** Rule fixed after the result above and before their new outputs:
+a stage ends after the first iteration with J below its noise floor, else by the old rule. It
+took effect in the first stage only (iteration 6 in both); the later stages did not reach the
+floor. The first stage of CR and DR is therefore that of C and D up to iteration 6, no new
+run, and the deep error after it (13.4 and 13.8 m/s) was known when the rule was fixed; new
+are the later stages. The deep error counts as lowered if the RMS error of Vs from 15 to 25 m
+falls by at least 1 m/s in both arms.
 
 | | C | CR | D | DR |
 | --- | ---: | ---: | ---: | ---: |
@@ -537,18 +566,23 @@ at least 1 m/s in both arms.
 | RMS error of Vs, 25 to 35 m, m/s (start 30) | 18.9 | 24.5 | 19.7 | 26.7 |
 | **M(Vp)** | **0.149** | **0.278** | **0.129** | **0.287** |
 
-- The deep error is lowered (5.9 and 9.6 m/s). M(Vs) shows no clear difference for C (ratio
-  1.15), and the comparison is not clear for D (1.56 with one guard measure). DR against CR:
-  no clear difference (0.89). Both stay worse than K (1.96 and 1.74; other numbers of
-  iterations).
-- The price is Vp: M(Vp) is about twice as large. It falls late in the first stage, from 0.32
-  and 0.34 after iteration 6 to 0.18 and 0.14 at the end, and the later stages do not make
-  up for that. Below 25 m Vs stays closer to the start model.
+- The error from 15 to 25 m is lowered (by 5.9 and 9.6 m/s). M(Vs) shows no clear difference
+  for C (ratio 1.15), and the comparison is not clear for D (1.56 with one guard measure). DR
+  against CR: no clear difference (0.89). Both stay worse than K (1.96 and 1.74; other
+  numbers of iterations).
+- The price is Vp, and Vs below 25 m: M(Vp) is about twice as large. It falls late in the
+  first stage, from 0.32 and 0.34 after iteration 6 to 0.18 and 0.14 at the end, and the later
+  stages do not make up for that. From 25 to 35 m Vs stays closer to the start model, and its
+  error is larger by 5.6 and 7.0 m/s.
 - So this is a trade and not a new default.
 
 **What the arms do not show.**
 
 - How the results vary with the noise: one random sequence, one strength, one colour.
+- Whether the inversion holds without smoothing of the search direction: only `SPATFILTER` 3
+  was used.
+- The end of A: its last stage stopped at 40 iterations with J still falling (3.7 % over two
+  iterations).
 - That low frequencies are dispensable. With a start model further away, or more energy
   below 6 Hz, the answer can differ.
 - A rule for field data. There the noise floor is unknown and would have to be estimated,

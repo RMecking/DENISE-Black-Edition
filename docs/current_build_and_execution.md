@@ -100,12 +100,13 @@ without a limit set beforehand:
 First value: all traces; second: vertical traces more than 5 m from the source.
 
 With noisy data a low stage can fit the noise. In one synthetic case with noise as strong as
-the signal between 6 and 10 Hz the inversion still found the inclusion, but below 15 m Vs was
-not usable, and the error there grew after J of the 10 Hz stage had fallen below the J of the
-noise alone; the rule for the end (`PRO`) stopped later than that. Ending the first stage there
-lowered the error of Vs at depth and about doubled the mean square error of Vp. Cutting the
-stages at 6 Hz (`FC_START`) made no clear difference. One random sequence, no rule for field
-data: section 9 of `docs/p6_c1_datenweg_01_contract.md`.
+the signal between 6 and 10 Hz the inversion still found the inclusion, but from 15 to 25 m Vs
+showed false patches with errors of up to 57 m/s. They grew after J of the 10 Hz stage had
+fallen below the J of the noise alone; the rule for the end (`PRO`) stopped later than that.
+Ending the first stage there lowered the error of Vs from 15 to 25 m, raised it from 25 to 35 m
+and about doubled the mean square error of Vp (1 to 15 m). Cutting the stages at 6 Hz
+(`FC_START`) made no clear difference. One random sequence, no rule for field data: section 9
+of `docs/p6_c1_datenweg_01_contract.md`.
 
 ### P/SV over topography: smoothing of the search direction
 
