@@ -21,6 +21,7 @@ MEASURE_NAMES = {
 }
 MEASURE_MEANING = {"one_minus_c": "0 = gleiche Form, die Amplitude zählt nicht", "relative_error": "0 = gleiche Spuren"}
 SHOWN = {"A": "A besser", "B": "B besser"}
+WEAK_ROWS = 20
 OUTPUT_NAMES = ("SEIS_FILE", "LOG_FILE", "INV_MODELFILE", "JACOBIAN", "SNAP_FILE")
 STYLE = """
 body{font:15px/1.5 system-ui,sans-serif;max-width:1040px;margin:2rem auto;padding:0 1rem;color:#191919;background:#fff}
@@ -116,6 +117,16 @@ def _lacking(call: Call, cell: dict[str, Any], run: str) -> str:
     return f"Nicht klar: {', '.join(parts)}." if parts else ""
 
 
+def _medians(cell: dict[str, Any]) -> str:
+    """The median of the differences can point the other way than the two medians, so both are named."""
+
+    return f"um {number(abs(cell['median_difference']))} besser (Mediane der Läufe: A {number(cell['median_A'])}, B {number(cell['median_B'])})"
+
+
+def _median_better(cell: dict[str, Any], run: str) -> str:
+    return f"Im Median der Unterschiede je Schuss ist {run} {_medians(cell)}"
+
+
 def _counter_evidence(call: Call, result: dict[str, Any]) -> list[str]:
     """What speaks against the conclusion, or the largest differences if there is none."""
 
@@ -127,7 +138,7 @@ def _counter_evidence(call: Call, result: dict[str, Any]) -> list[str]:
         winner, loser = data["verdict"], "A" if data["verdict"] == "B" else "B"
         sign = 1.0 if winner == "B" else -1.0
         against = sorted((cell for cell in table if sign * cell["median_difference"] > 0), key=lambda cell: -abs(cell["median_difference"]))
-        items += [f"{where(cell)}: {loser} ist im Median besser, {number(cell[f'median_{loser}'])} gegen {number(cell[f'median_{winner}'])}. {_lacking(call, cell, loser)}" for cell in against[:3]]
+        items += [f"{where(cell)}: {_median_better(cell, loser)}. {_lacking(call, cell, loser)}" for cell in against[:3]]
         for cell in table:
             votes = cell[f"shots_{loser}_smaller"]
             if cell["better"] == winner and votes:
@@ -137,12 +148,12 @@ def _counter_evidence(call: Call, result: dict[str, Any]) -> list[str]:
         elif len(model["errors"]) == 2 and model["errors"][loser] < model["errors"][winner]:
             items.append(f"Der Modellfehler von {loser} ist etwas kleiner, aber unter dem Mindestunterschied")
         if not items:
-            items.append(f"In keiner Offsetklasse und keinem Fenster ist {loser} im Median besser." + (f" Auch der Modellfehler spricht nicht für {loser}." if len(model["errors"]) == 2 else ""))
+            items.append(f"In keiner Offsetklasse und keinem Fenster ist {loser} im Median der Unterschiede je Schuss besser." + (f" Auch der Modellfehler spricht nicht für {loser}." if len(model["errors"]) == 2 else ""))
     elif data["verdict"] in ("nicht unterscheidbar", "gegenläufig", "keine Rangfolge"):
         for cell in sorted(table, key=lambda cell: -abs(cell["median_difference"]))[:3]:
             if cell["median_difference"]:
                 better = "B" if cell["median_difference"] < 0 else "A"
-                items.append(f"{where(cell)}: {better} ist im Median besser, {number(cell['median_A'])} (A) gegen {number(cell['median_B'])} (B), in {cell[f'shots_{better}_smaller']} von {cell['shots']} Schüssen. {_lacking(call, cell, better)}")
+                items.append(f"{where(cell)}: {_median_better(cell, better)}, in {cell[f'shots_{better}_smaller']} von {cell['shots']} Schüssen. {_lacking(call, cell, better)}")
         items = items or ["Alle Unterschiede sind genau 0."]
     return items
 
@@ -168,7 +179,7 @@ def _view_verdict(call: Call, result: dict[str, Any]) -> str:
         parts.append(_p(f"Es entscheiden die Schüsse mit der Rolle „{ROLE_NAMES[data['deciding_role']]}“."))
     parts.append(_list(data["notes"]))
     wins = [
-        f"{cell['better']} ist klar besser: {_where(call, cell)}; {MEASURE_NAMES[data['measure']]} ist {number(cell['median_A'])} (A) gegen {number(cell['median_B'])} (B). "
+        f"{cell['better']} ist klar besser: {_where(call, cell)}; {MEASURE_NAMES[data['measure']]} ist im Median der Unterschiede je Schuss {_medians(cell)}. "
         f"In diesem Fenster liegen {_percent(cell['energy_share'])} der gemessenen Energie dieser Spuren."
         for cell in result["cells"].get(data["deciding_role"] or "", []) if cell["better"]
     ]
@@ -353,6 +364,30 @@ def _dots(call: Call, table: list[dict[str, Any]], measure: str) -> str:
     return _figure(svg(920, height + 85, head + axes.body, "Unterschiede je Schuss"), "Ein grauer Punkt je Schuss, schwarz der Median. Grau hinterlegt: unter dem absoluten Mindestunterschied.")
 
 
+def _weak_observed(call: Call, result: dict[str, Any]) -> str:
+    """Observed traces far weaker than their neighbours, by receiver. A notice only: they count like all others."""
+
+    groups: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    for row in result["traces"]:
+        if row["status"] == "zählt":
+            groups.setdefault((row["receiver"], row["window"]), []).append(row)
+    found = []
+    for (receiver, window), rows in groups.items():
+        weak = [row for row in rows if row["weak_observed"]]
+        if weak:
+            shots = ", ".join(_shot_name(call, row["shot"]) for row in weak[:8]) + (" …" if len(weak) > 8 else "")
+            found.append((-len(weak), receiver, window, [receiver, call.windows[window]["name"], f"{len(weak)} von {len(rows)}", float(np.median([row["neighbour_ratio"] for row in weak])), shots]))
+    if not found:
+        return ""
+    found.sort(key=lambda item: item[:3])
+    total = -sum(item[0] for item in found)
+    note = f"Zusammen {total} Einträge: Die gemessene Amplitude im Fenster liegt unter einem Zehntel des Medians der bis zu vier zählenden Nachbarn auf jeder Seite der Empfängerliste. Das ist nur ein Hinweis, die Spuren zählen weiter mit. Wer sie ausschließen will, legt vor dem Vergleich min_snr fest."
+    if len(found) > WEAK_ROWS:
+        note += f" Gezeigt sind die ersten {WEAK_ROWS} von {len(found)} Zeilen, die ganze Liste steht in spuren.csv."
+    head = ["Empfänger", "Fenster", "schwach in Schüssen", "Verhältnis zu den Nachbarn", "Schüsse"]
+    return "<h3>Auffällig schwache Messspuren</h3>" + _table(head, [item[3] for item in found[:WEAK_ROWS]], (0, 2, 3)) + _p(note, "muted")
+
+
 def _view_waveforms(call: Call, result: dict[str, Any]) -> str:
     parts = ["<h2>3 · Wellenformen</h2>"]
     if not result["traces"]:
@@ -388,6 +423,7 @@ def _view_waveforms(call: Call, result: dict[str, Any]) -> str:
                 flags.append([FLAG_NAMES[name], side, len(hits), first + (" …" if len(hits) > 3 else "")])
     if flags:
         parts.append("<h3>Auffällige Spuren</h3>" + _table(["Auffälligkeit", "Lauf", "Spuren", "die ersten"], flags, (2,)) + _p("Sie werden gemeldet und nicht verändert. Die ganze Liste steht in spuren.csv.", "muted"))
+    parts.append(_weak_observed(call, result))
     rows = [[side, int(row["window"]), row["weight"], int(row["traces"]), row["misfit"], f"{number(100 * row['share'])} %", int(row["negative"]), run.windows_of] for side, run in result["runs"].items() for row in run.windows]
     if rows:
         parts.append("<h3>Angaben des Programms zu seinen Fenstern</h3>" + _table(["Lauf", "Fenster", "Gewicht", "Spuren", "Fehler", "Anteil an J", "negative Korrelation", "gilt"], rows, (1, 2, 3, 4, 5, 6)))
@@ -463,7 +499,9 @@ def _models(call: Call, result: dict[str, Any]) -> str:
         body += axes.body
     parts.append(_figure(svg(920, 360, body, "Tiefenprofile"), "Tiefenprofile bei einem Viertel, der Hälfte und drei Vierteln der Schussauslage. Start und Wahrheit gestrichelt."))
     if model["at_bounds"]:
-        parts.append(_table(["Lauf", "untere Schranke", "obere Schranke", "Gitterpunkte unten", "Gitterpunkte oben"], [[side, item["lower"], item["upper"], item["at_lower"], item["at_upper"]] for side, item in model["at_bounds"].items()], (1, 2, 3, 4)))
+        rows = [[side, item["lower"], item["at_lower"], item["below_lower"], item["upper"], item["at_upper"], item["above_upper"]] for side, item in model["at_bounds"].items()]
+        parts.append(_table(["Lauf", "untere Schranke", "Gitterpunkte darauf", "darunter", "obere Schranke", "Gitterpunkte darauf", "darüber"], rows, (1, 2, 3, 4, 5, 6)))
+        parts.append(_p("Werte jenseits einer Schranke stehen meist an gesperrten Gitterpunkten, zum Beispiel in der Luft über dem Gelände. Mit OPT_BOUNDS 0 setzt das Programm keinen Wert auf die Schranke, es verwirft die Änderung und behält den alten Wert. Eine 0 unter „darauf“ heißt dann nicht, dass die Schranke ohne Wirkung war.", "muted"))
     return "".join(parts)
 
 
@@ -488,11 +526,11 @@ def _csv(rows: list[list[Any]]) -> str:
 
 def _traces_csv(call: Call, result: dict[str, Any]) -> str:
     names = [f"{side}_{name}" for side in ("A", "B") for name in VALUES + FLAGS]
-    rows: list[list[Any]] = [["schuss", "feldnummer", "rolle", "empfaenger", "x_m", "offset_m", "seite", "offsetklasse_m", "fenster", "zustand", "energieanteil", *names]]
+    rows: list[list[Any]] = [["schuss", "feldnummer", "rolle", "empfaenger", "x_m", "offset_m", "seite", "offsetklasse_m", "fenster", "zustand", "energieanteil", *names, "schwache_messspur"]]
     for row in result["traces"]:
         offset_class = "" if row["class"] is None else f"{call.edges[row['class']]:g}-{call.edges[row['class'] + 1]:g}"
         values = [row[side][name] if side in row else None for side in ("A", "B") for name in VALUES + FLAGS]
-        rows.append([row["shot"], call.labels.get(row["shot"], ""), row["role"], row["receiver"], row["x_m"], row["offset_m"], row["side"], offset_class, call.windows[row["window"]]["name"], row["status"], row["energy_share"], *values])
+        rows.append([row["shot"], call.labels.get(row["shot"], ""), row["role"], row["receiver"], row["x_m"], row["offset_m"], row["side"], offset_class, call.windows[row["window"]]["name"], row["status"], row["energy_share"], *values, row["weak_observed"]])
     return _csv(rows)
 
 

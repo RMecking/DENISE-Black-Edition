@@ -35,6 +35,17 @@ def ticks(low: float, high: float, count: int = 5) -> list[float]:
     return [round(index * step, 12) for index in range(math.ceil(low / step - 1e-9), math.floor(high / step + 1e-9) + 1)]
 
 
+def thin(columns: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Indices that draw the same line: per pixel column the smallest and the largest value, and both ends of the line."""
+
+    edges = np.concatenate([[0], np.flatnonzero(np.diff(columns)) + 1, [columns.size]])
+    keep = {0, columns.size - 1}
+    for first, last in zip(edges, edges[1:]):
+        part = values[first:last]
+        keep |= {int(first + np.argmin(part)), int(first + np.argmax(part))}
+    return np.array(sorted(keep))
+
+
 class Axes:
     """One plot area; y grows upwards unless down is set."""
 
@@ -66,6 +77,10 @@ class Axes:
             self.body.append(text(self.left, self.top - 8, title, color=INK, bold=True))
 
     def line(self, xs: np.ndarray, ys: np.ndarray, color: str, width: float = 1.6, dash: str = "") -> None:
+        xs, ys = np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
+        if xs.size > 4 * self.width and np.all(np.diff(xs) > 0) and np.isfinite(ys).all():  # finer than the drawing can show
+            used = thin(np.floor(self.x(xs)), ys)
+            xs, ys = xs[used], ys[used]
         points = " ".join(f"{self.x(float(a)):.1f},{self.y(float(b)):.1f}" for a, b in zip(xs, ys))
         style = f" stroke-dasharray='{dash}'" if dash else ""
         self.body.append(f"<polyline points='{points}' fill='none' stroke='{color}' stroke-width='{width}' stroke-linejoin='round'{style}/>")

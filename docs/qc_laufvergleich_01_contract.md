@@ -306,3 +306,29 @@ case stay byte-identical. Where a line differs from sections 1-9, the line here 
 - Section 4, note on `weak_synthetic`: ε is formed from all traces of the shot with
   observed energy in the window, in the program only from the traces active in the
   window. This concerns the flag alone.
+
+Made in QC-LAUFVERGLEICH-02, after a first use on long records. No measure, no
+rule and no limit changes; the values agree with the version before within
+1e-9 (relative above 1).
+
+- Section 4: the correlation over all shifts is computed as a direct sum per
+  shift instead of a table of all shifted windows. The definition is the same.
+- Section 4, new notice `weak_observed`: the observed amplitude ‖wd‖ of a trace
+  is below a tenth of the median of its neighbours, up to four counting traces
+  on each side in the receiver list, at least three together. It depends on d
+  only. The report lists these traces by receiver, `spuren.csv` holds them in
+  the last column `schwache_messspur`. They count like all others; to exclude
+  weak traces, `min_snr` has to be set before the comparison. Known limit: of six
+  or more weak traces side by side, at the end of the line four or more, only
+  those at the edge of the group are named, because the others have weak
+  neighbours themselves.
+- Section 7: the number of grid points on a bound no longer includes those beyond
+  it. `ergebnis.json` holds the latter as `below_lower` and `above_upper`. These
+  are mostly locked points, for example in the air. With `OPT_BOUNDS` 0 the program
+  sets no value onto a bound but keeps the old value of the grid point; no point on
+  a bound then does not mean that the bound had no effect.
+- Section 7: a line with more than four samples per pixel is drawn with the
+  smallest and largest value per pixel column. This concerns the picture alone.
+- Section 7: a sentence on a median difference names the median of the
+  differences per shot and the medians of both runs, because these can point in
+  opposite directions.
