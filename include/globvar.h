@@ -47,6 +47,10 @@ float PSV_TOPO_STRIP = 0.0f, PSV_TOPO_SPONGE_W = 0.0f, PSV_TOPO_SPONGE_RATE = 0.
 /* SH-FENSTER-01 record 208: table of time windows of the exact visco-SH FWI,
  * empty = off (previous behaviour) */
 char SH_WINDOWS_FILE[STRING_SIZE2] = "";
+/* SH-QUELLSIGNAL-01 records 209-210: source estimation of INV_STF 3 in the
+ * exact visco-SH FWI, 0 = off (previous behaviour) */
+int STF_TRACE_NORM = 0;           /* 1: every trace counts the same */
+float STF_OFFSET_MIN = 0.0f;      /* m: traces with a smaller offset are left out */
 /* A-1 records 150-153: M9 MODE=2 image conditioning, 0 = off */
 int RTM_ILLUM = 0, RTM_IMAGE_IMPEDANCE = 0, RTM_IMAGE_LAPLACE = 0;
 float RTM_ILLUM_EPS = 0.0f;

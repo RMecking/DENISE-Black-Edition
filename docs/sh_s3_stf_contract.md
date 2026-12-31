@@ -4,6 +4,7 @@ Status: interface and behaviour contract of roadmap package S-3 (`docs/roadmap.m
 - Owner decisions: 2026-11-23 (F1–F9 of the S-3 package proposal). The objective is the variable projection of the SH-S2 objective over a source signal of limited, causal support.
 - Base: `modernization` at `b5df20b`.
 - Legacy semantics (`stf.c`, `stf_sh.c`) were read before implementation; they are genealogy, not an oracle (section 6).
+- Extension of `INV_STF` 3: equal trace weights and a lower offset limit (records 209 and 210), `docs/sh_quellsignal_01_contract.md`.
 
 ## 1. Capability
 

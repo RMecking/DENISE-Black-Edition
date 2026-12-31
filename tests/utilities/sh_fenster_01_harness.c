@@ -23,6 +23,13 @@ int NX = 1000, NY = 1000, NPROCX = 1, NPROCY = 1, POS[3] = {0, 0, 0};
 int MYID = 0, MYID_SHOT = 0, READREC = 1, NT, TIME_FILT, OFFSET_MUTE, INV_STF;
 int LNORM, NKK_SCOPE, TIMEWIN;
 float DT, DH, OFFSETC, OFFSETC_STF;
+
+/* The offset range of the source estimation belongs to
+ * src/SH/visco_sh_exact_stf_shot.c; here records 209-210 are off. */
+int visco_sh_exact_stf_selection_on(void) { return 0; }
+int visco_sh_exact_stf_offset_used(float offset) {
+    return (OFFSETC_STF == 0.0f) || (offset < OFFSETC_STF);
+}
 char PICKS_FILE[STRING_SIZE], MISFIT_LOG_FILE[STRING_SIZE] = "unused";
 MPI_Comm DOMAIN_COMM = MPI_COMM_WORLD;
 FILE *FP;

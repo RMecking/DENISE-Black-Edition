@@ -244,6 +244,8 @@ extern int OPT_PRECOND_REC_TERM, SWS_TAPER_GRAD_RECEIVERS, SWS_TAPER_GRAD_TOPO;
 extern float RECTAPER_RADIUS, RECTAPER_FLOOR, TOPOTAPER_LENGTH;
 extern float TOPOTAPER_EXP, TOPOTAPER_CLIP;   /* records 144-145 */
 extern float STF_LENGTH, EPS_STF;   /* SH-S3 */
+extern float OFFSETC_STF, STF_OFFSET_MIN;   /* SH-QUELLSIGNAL-01 records 209-210 */
+extern int STF_TRACE_NORM;
 extern int QUELLART;
 extern char INV_MODELFILE[STRING_SIZE];
 extern int POS[3], NPROCX, NPROCY, FREE_SURF, BOUNDARY;
@@ -255,7 +257,8 @@ extern int ORDER;
 extern char *FILEINP1;
 
 /* local variables */
-int ns, nseismograms=0, nd, fdo3, j, i, iter, iter_true;
+int ns, exact_stf_estimated_stages=0;
+int nseismograms=0, nd, fdo3, j, i, iter, iter_true;
 int buffsize, ntr=0, ntr_loc=0, ntr_glob=0, nsrc=0, ishot=1;
 
 float eps_scale, opteps_vp, opteps_vs, opteps_rho, Vs_max, rho_max, taus_max, Vs_sum, rho_sum, taus_sum;
@@ -612,6 +615,18 @@ for(nstage=1;nstage<=stagemax;nstage++){
             "(INV_STF 0, 1 or 3; with INV_STF != 0: EPS_STF > 0, NORMALIZE = 0, "
             "STF_LENGTH giving at least one sample, OFFSETC_STF >= 0 and "
             "OFFSETC_STF = 0 with INV_STF = 1).");
+    if(visco_sh_exact_stf_selection_on()){
+        /* SH-QUELLSIGNAL-01 records 209-210 (docs/sh_quellsignal_01_contract.md). */
+        char reason[2*STRING_SIZE2];
+        const char *violated=visco_sh_exact_stf_selection_violated();
+        snprintf(reason,sizeof(reason),
+                 "Exact viscoelastic SH FWI: records 209-210 (STF_TRACE_NORM %d, STF_OFFSET_MIN %g) "
+                 "at stage %d (INV_STF %d, OFFSETC_STF %g, LNORM %d): %s.",STF_TRACE_NORM,
+                 STF_OFFSET_MIN,nstage,INV_STF,OFFSETC_STF,LNORM,
+                 violated!=NULL ? violated : "accepted");
+        exact_sh_require_collective_success(violated!=NULL,reason);
+        if(INV_STF==3) exact_stf_estimated_stages++;
+    }
     exact_sh_require_config_int("N_ORDER",N_ORDER,0,0,nstage);
     {
         /* SH-SPATFILTER-01: SPATFILTER 0, 3 or 4 (docs/sh_spatfilter_01_contract.md). */
@@ -661,6 +676,10 @@ for(nstage=1;nstage<=stagemax;nstage++){
     exact_sh_require_config_float("SCALEQS",SCALEQS,1.0f,nstage);
     exact_sh_require_config_float("GAMMA_GRAV",GAMMA_GRAV,0.0f,nstage);
 }
+exact_sh_require_collective_success(
+        visco_sh_exact_stf_selection_on() && exact_stf_estimated_stages==0,
+        "Exact viscoelastic SH FWI: records 209-210 (STF_TRACE_NORM, STF_OFFSET_MIN) need at least "
+        "one stage with INV_STF 3.");
 exact_sh_require_collective_success(
         !isfinite(AGC_HALF_WINDOW) || AGC_HALF_WINDOW<0.0f ||
         !isfinite(AGC_FLOOR_REL) || AGC_FLOOR_REL<0.0f,

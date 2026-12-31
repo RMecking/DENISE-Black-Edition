@@ -1606,6 +1606,13 @@ int visco_sh_exact_stf_terms(const struct visco_sh_exact_stf_problem *p, const d
 /* Per-shot glue and stage state (src/SH/visco_sh_exact_stf_shot.c). */
 int visco_sh_exact_stf_nw(void);
 int visco_sh_exact_stf_config_valid(void);
+/* SH-QUELLSIGNAL-01 (records 209-210; docs/sh_quellsignal_01_contract.md):
+ * at least VISCO_SH_EXACT_STF_MIN_TRACES traces per shot enter the estimation
+ * if one of the records is set. */
+#define VISCO_SH_EXACT_STF_MIN_TRACES 4
+int visco_sh_exact_stf_selection_on(void);
+int visco_sh_exact_stf_offset_used(float offset);
+const char *visco_sh_exact_stf_selection_violated(void);
 int visco_sh_exact_stf_active(void);
 int visco_sh_exact_stf_stage_begin(int stage, int nshots);
 int visco_sh_exact_stf_write(const char *prefix, int stage, int iteration);
