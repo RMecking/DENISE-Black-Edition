@@ -29,3 +29,10 @@ Daniel Koehn
 
 - [Current build and execution workflow](docs/current_build_and_execution.md)
 - [Verification harness](docs/verification.md)
+
+## First-arrival tomography
+
+`python -m tools.denise_tomo` builds start models from picked first arrivals. It needs NumPy and SciPy only.
+`python -m tools.denise_tomo_gui` opens a window for it, which also needs PySide6 and matplotlib. Without a built C
+kernel (`python -m tools.denise_tomo kernel`) long lines take many hours. See the
+[contract of the window](docs/tomo_bedienung_01_contract.md).

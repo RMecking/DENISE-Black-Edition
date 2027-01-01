@@ -10,7 +10,7 @@ from scipy.signal import butter, hilbert, sosfilt
 
 from tools.denise_case.seismic import read_su
 
-from .core import DEFAULT_CLASSES, _path, constant_ms, fd_onsets, load_inputs
+from .core import DEFAULT_CLASSES, _path, constant_ms, fd_onsets, load_inputs, pick_reasons
 
 PHASES = np.radians(np.arange(-180, 180, 5))
 
@@ -97,7 +97,7 @@ def check(cfg: dict, base: Path, *, progress=print) -> dict:
     onset = fd_onsets(ch["synthetic"], base, nshot, nrec, threshold=float(cfg.get("onsets", {}).get("threshold", 0.1)),
                        rule=str(cfg.get("onsets", {}).get("rule", "envelope")))
     raw = inp.picks - onset
-    use = np.isfinite(raw) & (inp.offset > min_offset)
+    use = np.isfinite(raw) & (pick_reasons(cfg, inp) == 0)
     near = use & (inp.offset <= bias_max)
     n_near = int(near.sum())
     if constant is not None:
