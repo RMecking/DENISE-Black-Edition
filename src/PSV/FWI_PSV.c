@@ -469,6 +469,9 @@ void FWI_PSV()
       if((TIME_FILT || nsrc>1 || visco_psv_exact_data_selection_active() || INV_STF!=0) &&
          (SEISMO!=1 || N_ORDER!=0 || NORMALIZE!=0 || TIMELAPSE!=0 || QUELLTYPB!=1))
         err(" New exact visco PSV data operator requires SEISMO=1, N_ORDER=NORMALIZE=TIMELAPSE=0 and QUELLTYPB=1; transformed/weighted residuals are not qualified (data selection: TIMEWIN 0/1, OFFSET_MUTE, TRKILL, record 171). ");
+      /* The reverse run reads both components; also for one unfiltered shot. */
+      if(QUELLTYPB!=1)
+        err(" Exact viscoelastic P/SV FWI requires QUELLTYPB=1 (both components); the choice of one component exists only with PSV_TOPO_C1. ");
       visco_psv_exact_data_selection_stage(nstage, acq.recpos, ntr_glob, acq.srcpos, nsrc, READREC);
       /* PSV-P-3c: source estimation state and validation of the stage. */
       visco_psv_exact_stf_stage_begin(nstage, nsrc, acq.srcpos);
