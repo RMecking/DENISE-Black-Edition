@@ -335,6 +335,11 @@ that FD onsets use the rule the picks were made with.
 
 - `onsets.rule`: `envelope` (default, as before) or `first_break` (the rule
   of section 10, started from the envelope onset). `check` takes the same key.
+- `onsets.threshold` (default 0.1): share of the largest envelope value at
+  which the onset is taken. A weak first arrival below this share, for example
+  a refraction from bedrock ahead of a strong later wave, is missed. Check the
+  onsets on far traces and lower the threshold if needed. `check` takes the
+  same key.
 - The reference run is repeated with `first_break` for the FD onsets, both in
   the relative-mode data and in S1/A1. Arm A inverts eikonal times, so its
   models are unchanged; only its S1/A1 values change.

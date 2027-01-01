@@ -144,7 +144,8 @@ have to be present (`SH_WINDOWS_FILE = -` for record 208 if it is not used).
 
 in the workflow `INV_STF` 3, `OFFSETC_STF` as upper limit, `EPS_STF` 1e-3 and
 `LNORM` 5. `STF_LENGTH` (record 134) should not be longer than the part of the
-record in which the signal is visible. Both limits refer to the straight distance
+record in which the signal is visible; the trigger should lie at time 0 of the
+record (S-3 contract, section 3, "Start of the estimated signal"). Both limits refer to the straight distance
 between source and receiver including the difference in height, as in the S-3
 contract and in the window table. The lower limit depends on the source and
 the receivers of the survey; there is no automatic choice, and a value that
