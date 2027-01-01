@@ -69,18 +69,34 @@ def _nearest(values):
     return np.floor(np.asarray(values, float) + 0.5 + 1e-9).astype(int)
 
 
-def _straight(ex: Exchange) -> int:
-    """Refuse a crooked line; return the number of picks that stand too far beside it."""
+def _off_line(ex: Exchange) -> tuple[np.ndarray, np.ndarray]:
+    """True offset per pick, and whether the distance along the line differs from it by more than 1 %."""
     s, r = ([ex.stations[kind, p[key]] for p in ex.picks] for kind, key in ((SOURCE, "src"), (RECEIVER, "rec")))
     true = np.array([math.hypot(b["x"] - a["x"], b["y"] - a["y"]) for a, b in zip(s, r)])
     along = np.array([abs(b["u"] - a["u"]) for a, b in zip(s, r)])
-    off = np.abs(true - along) > 0.01 * true
+    return true, np.abs(true - along) > 0.01 * true
+
+
+def beside(ex: Exchange) -> int:
+    """Number of picks whose offset in the grid is more than 1 % too small."""
+    return int(_off_line(ex)[1].sum())
+
+
+def beside_note(count: int, total: int) -> str:
+    return (f"For {count} of {total} picks the offset in the grid is more than 1 % too small, because shots stand beside the line of the "
+            "receivers or the line bends. The waves of the near ones run farther than the grid knows. This falsifies the velocities near "
+            "the surface. “Offset from” can leave the near ones out.")
+
+
+def _straight(ex: Exchange) -> None:
+    """Refuse a survey that does not fit on a straight line."""
+    true, off = _off_line(ex)
     far = true > np.median(true)
     if far.any() and off[far].mean() > 0.05:
-        raise ProjectError(f"The line is crooked: for {100 * off[far].mean():.0f} % of the picks beyond {np.median(true):.0f} m the "
-                           "distance along the straight line differs by more than 1 % from the true offset (5 % are allowed). The tomography "
-                           "knows straight lines only. Please use a straight part of the line.")
-    return int(off.sum())
+        raise ProjectError(f"The survey does not fit on a straight line: for {100 * off[far].mean():.0f} % of the picks beyond "
+                           f"{np.median(true):.0f} m the distance along the line differs by more than 1 % from the true offset (5 % are "
+                           "allowed). Either the line is crooked or the shots stand too far beside the receivers. The tomography knows "
+                           "straight lines only. Please use a straight part of the line.")
 
 
 def plan(ex: Exchange, wish: Wish) -> Layout:
@@ -94,7 +110,7 @@ def plan(ex: Exchange, wish: Wish) -> Layout:
         value = getattr(wish, key)
         if value is not None and not (math.isfinite(value) and value > 0):
             raise FieldError(key, "must be above 0")
-    beside = _straight(ex)
+    _straight(ex)
     h, frame = order // 2, fw + order // 2
     u = {k: s["u"] for k, s in ex.stations.items()}
     first, last = min(u.values()), max(u.values())
@@ -154,7 +170,7 @@ def plan(ex: Exchange, wish: Wish) -> Layout:
             xy.append((node[k] * dh, j * dh))
         points[kind] = [k[1] for k in own], np.array(xy)
     out = Layout(dh, below * dh, side * dh, fw, order, rows, ny, side * dh - first, datum, points, dict(ex.info["linie"]),
-                 int((rows != raw).sum()), beside)
+                 int((rows != raw).sum()), beside(ex))
     named = [(f"{WORD[kind]} {n}", *p) for kind, (names, xy) in points.items() for n, p in zip(names, xy)]
     errors = check_mask(out.soil, points=named, dh=dh, fw=fw, fdorder=order)
     if errors:
@@ -162,9 +178,8 @@ def plan(ex: Exchange, wish: Wish) -> Layout:
     out.notes = [f"{out.nx} x {ny} nodes of {dh:g} m: {out.nx * dh:g} m long, {ny * dh:g} m high."]
     if out.changed:
         out.notes.append(f"The terrain was smoothed in {out.changed} columns, because denise does not allow narrower gaps and peaks.")
-    if beside:
-        out.notes.append(f"For {beside} of {len(ex.picks)} picks the source stands so far beside the line that the offset in the grid is "
-                         "more than 1 % too small. The smallest offset in the settings can leave near ones out.")
+    if out.beside:
+        out.notes.append(beside_note(out.beside, len(ex.picks)))
     return out
 
 

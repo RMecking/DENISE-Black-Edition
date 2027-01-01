@@ -48,7 +48,8 @@ ROWS = (
     ("dh", "Grid spacing (m)", "", (EXCHANGE, TABLES),
      "Empty: about a fifth of the receiver spacing. Must be smaller than the distance between neighbouring stations."),
     ("depth", "Depth below the lowest station (m)", "", (EXCHANGE, TABLES),
-     "Empty: a quarter of the largest offset plus the absorbing frame. At least the frame plus 10 nodes."),
+     "Empty: a quarter of the largest offset plus the absorbing frame; that is rather shallow. Enter more if rays run along "
+     "the lower edge of the model. At least the frame plus 10 nodes."),
     ("edge", "Edge beyond the outer stations (m)", "", (EXCHANGE, TABLES), "Empty: the absorbing frame, which is also the least value."),
     ("fw", "Absorbing frame, FW (nodes)", "20", (EXCHANGE, TABLES), "1 to 500. Take the value of the later denise run."),
     ("fdorder", "Order of the operator, FDORDER", tuple((str(n), n) for n in ORDERS), (EXCHANGE, TABLES),

@@ -169,6 +169,13 @@ prove a right model. Without a C compiler the NumPy kernel is used; results of
 the two kernels may differ in the last digits, so B1 compares runs with the
 same kernel.
 
+The entrance with CSV files is checked with synthetic files only, not with files
+that another program wrote. Units are not checked (see the note in section 9,
+entry 10). The depth that the window
+takes on its own (10.2) is rather shallow: in the acceptance case rays of the
+first iterations reach the lowest row of the grid, and a deeper grid gave a
+smaller final residual. Where that happens, a greater depth should be entered.
+
 ## 9. Changes after the first output
 
 No limit of section 7 was changed.
@@ -190,14 +197,14 @@ No limit of section 7 was changed.
 4. **Velocity limits.** The core cuts the whole soil at `vmin_m_s` and
    `vmax_m_s`, also where there are no rays. The window therefore refuses a run
    whose start model lies outside these limits. The core is unchanged.
-5. **After an independent review of the code**: a built start model goes to the
+5. **After an internal review of the code**: a built start model goes to the
    run for which it was ordered; the window asks before it leaves a running
    calculation for another project; solver, order, backend, surface skin and a
    frequency conversion of an opened call file are shown; what was typed last is
    stored before closing; a file error at the end of a run, a run folder that
    cannot be read and a malformed smoothing have a message of their own; B6 also
    has a case with known travel times.
-6. **After a second review, of these corrections and of the whole change.** An
+6. **After a second internal review, of these corrections and of the whole change.** An
    opened call file with a wrong type or a value outside its limits is refused
    before a project is made; its picks are read at that moment too, and the
    window names what was checked for each entrance. A frequency conversion is
@@ -227,6 +234,22 @@ No limit of section 7 was changed.
 8. **Grid from the stations and CSV files** (section 10), by Owner decision
    after her trial. The dialog shows only the entries of the chosen entrance and
    draws the grid before the project is made. The limits of section 7 stay.
+9. **Time shift of the first run.** With a grid made from the stations the run
+   `default` starts with the fixed time shift 0, as its start model does,
+   because the time zero is stated. Before, the field was empty and the shift
+   was estimated from the near traces. If shots stand beside the line, their
+   waves run farther than the grid knows; the estimate takes this for a time
+   shift and the velocities become too high, although the residual is small.
+   With a prepared grid folder the field stays empty as before. The window says
+   when shots stand beside the line, for every project made from an exchange
+   folder or from CSV files. Also with the shift 0 velocities near the surface
+   can then be wrong. The core is unchanged.
+10. **Notes on units and on the kernel.** If a start model was estimated from the
+   picks and its velocity at the surface lies outside 30 to 5000 m/s (S waves)
+   or 80 to 9000 m/s (P waves), the window asks to check the units. It is a
+   note only and finds gross errors such as times in seconds, not for example
+   feet instead of metres. Above the start button stands which kernel
+   computes the travel times and that the NumPy kernel is slow.
 
 ## 10. Grid and CSV entrance
 
@@ -296,7 +319,8 @@ that still breaks a rule, more than 5 million nodes, and a crooked line: if
 among the picks beyond the median offset more than 5 % have a distance along the
 line that differs by more than 1 % from the true offset. Nearer picks are left
 out of this rule, because a shot line beside the receivers changes them even if
-the line is straight; their number is shown.
+the line is straight; their number is shown. Shots that stand far
+beside a straight line are refused by the same rule.
 
 The first start model is the gradient that `build` would estimate from the picks
 with `constant_c_ms` = 0, because the time zero is stated. If the estimate fails, it is a constant velocity, the median of offset through

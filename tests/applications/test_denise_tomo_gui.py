@@ -31,7 +31,7 @@ from tools.denise_tomo_gui import data, settings
 from tools.denise_tomo_gui.grid import AIR, Wish, nice_below, plan
 from tools.denise_tomo_gui.messages import FieldError
 from tools.denise_tomo_gui.project import (ABORTED, DONE, FAILED, INTERRUPTED, PREPARED, RUNNING, Project, ProjectError, checksums,
-                                           read_json, write_json)
+                                           odd_velocity, read_json, write_json)
 from tools.denise_tomo_gui.tables import read_tables
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -581,7 +581,7 @@ def test_g3_wrong_grid_entries(wish, field, text):
 def test_g3_a_crooked_line_is_refused():
     u = np.arange(0.0, 200.0, 2.0)
     bent = np.maximum(u - 100.0, 0.0)            # 45 degrees at half way, as seen along the first part
-    with pytest.raises(ProjectError, match="crooked"):
+    with pytest.raises(ProjectError, match="does not fit on a straight line"):
         plan(survey(u, np.zeros(u.size), side=bent), Wish())
     assert plan(survey(u, np.zeros(u.size), side=np.where(np.arange(u.size) % 2, 0.0, 1.0)), Wish(dh=0.5)).beside > 0   # shots beside it
 
@@ -636,6 +636,50 @@ def test_g6_a_grid_made_by_the_window_serves_another_project(exchange, tmp_path)
     finally:
         a.close()
         b.close()
+
+
+def beside_the_line(exchange: Path, target: Path) -> Path:
+    """The CSV files with all shots 3 m beside the receivers."""
+    shutil.copytree(exchange / "tabellen", target)
+    for name, step in (("src_x", -3.0 * line.UY), ("src_y", 3.0 * line.UX)):
+        all_rows(target / "trace_geometry.csv", name, lambda r, n=name, d=step: f"{float(r[n]) + d:.2f}")
+    return target
+
+
+def test_first_run_has_the_fixed_shift_zero_only_with_a_built_grid(exchange, tmp_path):
+    files = beside_the_line(exchange, tmp_path / "daneben")
+    made = [Project.from_exchange(tmp_path / "a", exchange / "austausch"),
+            Project.from_exchange(tmp_path / "b", exchange / "austausch", exchange / "gitter"),
+            Project.from_tables(tmp_path / "c", files / "first_breaks.csv", files / "trace_geometry.csv", "SH", "einsatzbeginn", 20.0)]
+    try:
+        assert [p.run(1).cfg["inversion"]["constant_c_ms"] for p in made] == [0.0, None, 0.0]
+        rows = list(csv.DictReader((files / "trace_geometry.csv").read_text(encoding="utf-8").splitlines()))
+        true = [np.hypot(float(r["rec_x"]) - float(r["src_x"]), float(r["rec_y"]) - float(r["src_y"])) for r in rows]
+        along = [abs(float(r["rec_station"]) - float(r["src_station"])) * 2.5 for r in rows]
+        wrong = sum(t - a > 0.01 * t for t, a in zip(true, along) if a > 0)
+        counts = [p.info["neben_der_linie"] for p in made]
+        assert counts[:2] == [0, 0] and abs(counts[2] - wrong) <= 20 and wrong > 100      # the reference line is fitted, not given
+        assert ["beside the line" in " ".join(p.info.get("hinweise", [])) for p in made] == [False, False, True]
+    finally:
+        for p in made:
+            p.close()
+
+
+@pytest.mark.parametrize("wave, value, odd", [("SH", 29.9, True), ("SH", 30.0, False), ("PSV-S", 5000.0, False), ("PSV-S", 5001.0, True),
+                                              ("PSV-P", 79.0, True), ("PSV-P", 80.0, False), ("PSV-P", 9001.0, True)])
+def test_odd_velocity(wave, value, odd):
+    assert ("units" in odd_velocity(wave, {"geschaetzt": True, "oberflaeche_m_s": value})) == odd
+    assert odd_velocity(wave, {"geschaetzt": False, "oberflaeche_m_s": value}) == odd_velocity(wave, {"art": "Datei"}) == ""
+
+
+def test_kernel_note(monkeypatch, tmp_path):
+    library = tmp_path / "kernel.so"
+    monkeypatch.setenv("DENISE_TOMO_KERNEL", str(library))
+    say = lambda **entry: settings.kernel(settings.complete({"inversion": entry}))          # noqa: E731
+    assert "NumPy (slow)" in say() and "is not built" in say() and "will stop" in say(backend="c")
+    library.write_bytes(b"")
+    assert say() == say(backend="c") == "Kernel: C (fast)."
+    assert "NumPy (slow), because the call file" in say(backend="numpy") and say(solver="graph") == ""
 
 
 def test_first_model_is_the_one_that_build_estimates(exchange, tmp_path):
@@ -740,6 +784,75 @@ def test_b6_residual_limit_with_known_travel_times(finished, open_copy):
         assert row["reason"] == reason and float(row["residual_start_ms"]) == pytest.approx(rest, abs=0.01)
         count[reason] += 1
     assert all(count.values()) and len(rows) == 3 * 28
+
+
+CHOICE = {"max_offset_m": 17.5, "exclude_shots": [3], "exclude_receivers": [7, 12]}
+
+
+def by_hand(small: Path, target: Path) -> tuple[dict, dict, Path, Path]:
+    """Call file with ``CHOICE`` and, in a second folder, one without it whose pick files lack the same picks."""
+    a, b = target / "schluessel", target / "von_hand"
+    for folder in (a, b):
+        shutil.copytree(small.parent, folder)
+    cfg = read_json(small)
+    cfg["inversion"]["max_passes"] = 1
+    one = copy.deepcopy(cfg)
+    one["inversion"].update(CHOICE)
+    left = 0
+    for s in (1, 2, 3):
+        rows = (b / f"pick{s}.dat").read_text(encoding="ascii").split()
+        for k in range(len(rows)):
+            if s == 3 or k + 1 in (7, 12) or abs(2.0 + k - (10.0 * s - 5.0)) > 17.5:
+                rows[k] = "0"
+            left += rows[k] != "0"
+        (b / f"pick{s}.dat").write_text("\n".join(rows) + "\n", encoding="ascii")
+    assert 20 < left < 84
+    return one, cfg, a, b
+
+
+def test_invert_uses_the_selection(small, tmp_path):
+    one, two, a, b = by_hand(small, tmp_path)
+    for cfg, folder in ((one, a), (two, b)):
+        core.write_invert_outputs(core.invert(cfg, folder, progress=lambda _: None), cfg, folder)
+    assert 20 < len((a / "tomo/residuals.csv").read_text(encoding="ascii").splitlines()) < 84
+    names = ["tomo.vs", "tomo/supported.bin", "tomo/coverage_length.bin", "tomo/residuals.csv", "tomo/penetration_depth.csv"]
+    assert [n for n in names if (a / n).read_bytes() != (b / n).read_bytes()] == []
+
+
+def test_build_uses_the_selection(small, tmp_path):
+    one, two, a, b = by_hand(small, tmp_path)
+    block = {"out_prefix": "neu", "rho": {"value": 1.0}, "air": {"vs": 40.0, "rho": 1.0}}
+    got = [core.build({**cfg, "build": block}, folder) for cfg, folder in ((one, a), (two, b))]
+    assert got[0]["estimate"] == got[1]["estimate"] and got[0]["eikonal_rms_ms"] == got[1]["eikonal_rms_ms"]
+    assert (a / "neu.vs").read_bytes() == (b / "neu.vs").read_bytes()
+    one["inversion"]["exclude_shots"] = [1, 2, 3]
+    with pytest.raises(core.ConfigError, match=core.NO_PICKS[:20]):
+        core.build({**one, "build": {**block, "out_prefix": "leer"}}, a)
+    assert not (a / "leer.vs").exists()
+
+
+def test_check_uses_the_selection(small, tmp_path):
+    from tools.denise_tomo.check import check
+    one, two, a, b = by_hand(small, tmp_path)
+    block = {"observed": "spuren_y.su.shot{shot}", "synthetic": "spuren_y.su.shot{shot}", "f_start_hz": 20.0}
+    got = [check({**cfg, "check": block}, folder, progress=lambda _: None) for cfg, folder in ((one, a), (two, b))]
+    assert got[0]["constant_c_ms"] == got[1]["constant_c_ms"] and got[0]["classes"] == got[1]["classes"]
+    tables = [[row.split(",") for row in (folder / "tomo/check_traces.csv").read_text(encoding="ascii").splitlines()] for folder in (a, b)]
+    assert tables[0] == tables[1] and len(tables[0]) < 1 + 84
+
+
+def test_select_replaces_nothing_without_permission(small, tmp_path):
+    folder = tmp_path / "klein"
+    shutil.copytree(small.parent, folder)
+    cfg = read_json(small)
+    core.select(cfg, folder, progress=lambda _: None)
+    before = checksums(folder / "tomo", folder)
+    cfg["inversion"]["max_offset_m"] = 10.0
+    with pytest.raises(core.ConfigError, match="overwrite"):
+        core.select(cfg, folder, progress=lambda _: None)
+    assert checksums(folder / "tomo", folder) == before
+    core.select({**cfg, "overwrite": True}, folder, progress=lambda _: None)
+    assert checksums(folder / "tomo", folder) != before
 
 
 def test_an_outdated_selection_is_not_used(finished, open_copy):
@@ -1521,6 +1634,37 @@ def test_dialog_builds_the_grid_from_two_csv_files(window, exchange, tmp_path):
     w.set_project(dialog.project)
     assert "two CSV files" in w.checks.text() and "Not checked" in w.checks.text() and "station 101" in w.shot.itemText(1)
     assert w.project.info["angaben"] == {"wellenart": "SH", "pick_phase": "einsatzbeginn", "zeitnullpunkt_ms": 20.0} and not w.messages
+
+
+def test_window_warns_of_shots_beside_the_line(window, exchange, tmp_path):
+    w = window
+    assert w.shift_note.isHidden()
+    files = beside_the_line(exchange, tmp_path / "daneben")
+    w.set_project(Project.from_tables(tmp_path / "neu", files / "first_breaks.csv", files / "trace_geometry.csv", "SH",
+                                      "einsatzbeginn", 20.0))
+    field = w.fields["inversion.constant_c_ms"]
+    assert field.widget.text() == "0" and not w.shift_note.isHidden() and "near the surface" in w.shift_note.text()
+    assert "beside the line" in w.checks.text()
+    field.widget.setText("")
+    w._edited()
+    assert w.current.cfg["inversion"]["constant_c_ms"] is None and "Enter 0" in w.shift_note.text()
+    w.set_project(Project.from_exchange(tmp_path / "gerade", exchange / "austausch"))
+    assert w.shift_note.isHidden() and not w.messages
+
+
+def test_window_warns_of_times_in_seconds(window, exchange, tmp_path):
+    w = window
+    w.set_project(Project.from_exchange(tmp_path / "richtig", exchange / "austausch"))
+    assert w.model_note.isHidden() and not w.kernel_note.isHidden() and w.kernel_note.text() == settings.kernel(w.current.cfg)
+    files = tmp_path / "sekunden"
+    shutil.copytree(exchange / "tabellen", files)
+    name = next(c for c in csv.DictReader((files / "first_breaks.csv").read_text(encoding="utf-8").splitlines()).fieldnames
+                if c.upper() == "PICK_TIME_MS")
+    all_rows(files / "first_breaks.csv", name, lambda row: f"{float(row[name]) / 1000:.7f}")
+    w.set_project(Project.from_tables(tmp_path / "neu", files / "first_breaks.csv", files / "trace_geometry.csv", "SH",
+                                      "einsatzbeginn", 0.02))
+    assert not w.model_note.isHidden() and "times in ms" in w.model_note.text() and w.start_button.isEnabled()
+    assert not w.messages
 
 
 def test_dialog_with_an_exchange_folder_needs_no_grid_folder(window, exchange, tmp_path):

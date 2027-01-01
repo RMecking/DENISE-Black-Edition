@@ -27,7 +27,7 @@ from tools.denise_tomo.mask import depth_below_terrain, read_mask
 from tools.denise_tomo.report import tool_digest
 
 from . import settings
-from .grid import SPEC, Wish, plan, write, write_spec
+from .grid import SPEC, Wish, beside, beside_note, plan, write, write_spec
 from .messages import ProjectError, english
 from .tables import read_tables
 
@@ -239,6 +239,22 @@ class Run:
         return self.results
 
 
+PLAUSIBLE = {"vs": (30.0, 5000.0), "vp": (80.0, 9000.0)}      # m/s at the surface
+
+
+def odd_velocity(wave: str, origin: dict) -> str:
+    """A note if a start model estimated from the picks has a surface velocity that hints at wrong units."""
+    if not origin.get("geschaetzt"):
+        return ""
+    low, high = PLAUSIBLE[WAVES[wave][0]]
+    value = origin["oberflaeche_m_s"]
+    if low <= value <= high:
+        return ""
+    shown = settings.number(float(f"{value:.3g}"))
+    return (f"The start model estimated from the picks has {shown} m/s at the surface. For this wave {low:g} to {high:g} m/s are "
+            "usual. Please check the units: times in ms, coordinates and elevations in m.")
+
+
 class Project:
     def __init__(self, folder):
         self.folder = Path(folder).resolve()
@@ -319,6 +335,7 @@ class Project:
             else:
                 grid_folder = Path(grid_folder)
                 spec = cls._read_spec(grid_folder)
+            off_line = beside(ex)
             base = cls._copy_grid(part, spec, grid_folder, wave)
             src = np.array([[s.x_m, s.y_m] for s in read_sources(grid_folder / spec["sources"])])
             rec = np.array([[r.x_m, r.y_m] for r in read_receivers(grid_folder / spec["receivers"])])
@@ -333,7 +350,9 @@ class Project:
                              "receiver_column": "REC_STATION"}
             stations = {"quellen": {str(v + 1): k for k, v in shot.items()}, "empfaenger": {str(v + 1): k for k, v in receiver.items()}}
             info = {"format": 1, "angelegt": now(), "eingang": entrance, "basis": base, "vor_zeitnull": ex.n_before_t0,
-                    "stationen": stations if ex.info.get("nummeriert", True) else None}
+                    "stationen": stations if ex.info.get("nummeriert", True) else None, "neben_der_linie": off_line}
+            if off_line:
+                info["hinweise"] = ["", beside_note(off_line, len(ex.picks))]
             name, origin = "Start", {"art": "Datei"}
             if built:
                 spec["velocity"] = f"start.{WAVES[wave][0]}"
@@ -354,6 +373,8 @@ class Project:
         project = cls(target)
         cfg = project.default_call()
         settings.put(cfg, "inversion.mode", "absolute")
+        if built:                                # as in the first start model: the time zero is stated
+            settings.put(cfg, "inversion.constant_c_ms", 0.0)
         project.new_run("default", cfg)
         return project
 

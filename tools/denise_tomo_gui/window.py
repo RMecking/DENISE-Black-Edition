@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridL
 
 from . import data, figures, settings
 from .dialog import NewProject
-from .project import DONE, PREPARED, RUNNING, STATE_TEXT, Project, ProjectError, Run
-from .widgets import ERRORS, FAULT, NOTE, Plot, message_of, number_from, small
+from .project import DONE, PREPARED, RUNNING, STATE_TEXT, Project, ProjectError, Run, odd_velocity
+from .widgets import ERRORS, FAULT, NOTE, WARN, Plot, message_of, number_from, small
 
 MARK = {DONE: "✓", RUNNING: "▶", PREPARED: "○"}         # every other state: ✗
 PICK_FIGURES = ("Travel-time curves", "Forward and reverse direction", "Residual per shot and receiver")
@@ -198,6 +198,8 @@ class Window(QMainWindow):
             row.addWidget(button)
             self.model_buttons.append(button)
         layout.addLayout(row)
+        self.model_note = small(WARN)            # estimated velocities that hint at wrong units
+        layout.addWidget(self.model_note)
         box = QGroupBox("Build a new start model: the velocity grows evenly with depth")
         line = QGridLayout(box)
         self.build_edits = []
@@ -247,6 +249,8 @@ class Window(QMainWindow):
         left = QWidget()
         layout = QVBoxLayout(left)
         layout.addWidget(self._form("picks"), 3)
+        self.shift_note = small(WARN)            # shots beside the line
+        layout.addWidget(self.shift_note)
         self.select_button = QPushButton("Calculate selection")
         self.select_button.setToolTip("Only calculates the travel times in the start model and shows which picks the run uses.")
         self.select_button.clicked.connect(self.calculate_selection)
@@ -291,6 +295,8 @@ class Window(QMainWindow):
         self.changed.setWordWrap(True)
         layout.addWidget(self.changed)
         layout.addWidget(self.blocks[1])
+        self.kernel_note = small(NOTE)
+        layout.addWidget(self.kernel_note)
         row = QHBoxLayout()
         self.start_button, self.abort_button = QPushButton("Start"), QPushButton("Abort")
         self.start_button.clicked.connect(self.start_run)
@@ -466,6 +472,9 @@ class Window(QMainWindow):
         for key, field in self.fields.items():
             text = self.errors.get(key, "")
             field.complain(text and f"{text[0].upper()}{text[1:]}." + (" Not stored." if key in self.typed else ""))
+        text = self._shift_text(run.cfg)
+        self.shift_note.setText(text)
+        self.shift_note.setVisible(bool(text))
         self.method.setText("<b>Method:</b> " + settings.method(run.cfg) + "<br>" + settings.STOP_RULES)
         self.models.clear()
         for m in self.project.info["startmodelle"]:
@@ -473,6 +482,12 @@ class Window(QMainWindow):
                                 f"{', with computed traces' if m['spuren'] else ''})", m["nummer"])
         model = self.project.model_of(run.cfg)
         self.models.setCurrentIndex(self.models.findData(model["nummer"]) if model else -1)
+        text = odd_velocity(run.cfg["wave"], model["herkunft"]) if model else ""
+        self.model_note.setText(text)
+        self.model_note.setVisible(bool(text))
+        text = settings.kernel(run.cfg) if run.state == PREPARED else ""
+        self.kernel_note.setText(text)
+        self.kernel_note.setVisible(bool(text))
         lines = [f"<b>{run.folder.name}</b>: {STATE_TEXT[run.state]}"]
         if run.info.get("ausgangslauf"):
             lines.append(f"copied from {run.info['ausgangslauf']}")
@@ -492,6 +507,17 @@ class Window(QMainWindow):
             self.changed.setText("")
         self._enable()
         self._draw()
+
+    def _shift_text(self, cfg: dict) -> str:
+        """What shots beside the line do to the time shift of this run."""
+        count = self.project.info.get("neben_der_linie", 0)
+        if not count or settings.get(cfg, "inversion.mode") != "absolute":
+            return ""
+        if settings.get(cfg, "inversion.constant_c_ms") is None:
+            return ("Shots stand beside the line. “Fixed time shift” is empty: the longer way of the near waves is then taken for a time "
+                    "shift, and the velocities become too high, even if the residual is small. Enter 0 if the time zero is right.")
+        return (f"Shots stand beside the line ({count} picks with an offset more than 1 % too small). Velocities near the surface can be "
+                "wrong. A larger “Offset from” leaves the near picks out.")
 
     def _enable(self) -> None:
         busy = self.project.job is not None

@@ -13,6 +13,7 @@ from .messages import ProjectError
 
 ERRORS = (ProjectError, ValueError, OSError, KeyError, TypeError)
 NOTE, FAULT = "color: #666666; font-size: 11px;", "color: #b02a2b;"
+WARN = "color: #8a5a00;"
 
 
 def number_from(text: str) -> float | None:

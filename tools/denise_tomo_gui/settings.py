@@ -8,6 +8,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from tools.denise_tomo import eikonal
 from tools.denise_tomo.core import DEFAULT_CLASSES, MAX_GAIN_PATIENCE, MAX_STEP_HALVINGS, ONSET_RULES
 
 SOLVERS = {"eikonal": "from the wave front (eikonal equation)", "graph": "along shortest paths in the grid (graph)"}
@@ -50,10 +51,11 @@ SETTINGS = (
             "are not used. With a rough start model a narrow limit also removes good picks.", "picks", unit="ms", low=0.0, above=True),
     Setting("inversion.sigma_ms", "Uncertainty if not given", 1.0, "Only for picks without an uncertainty of their own in the file. "
             "A smaller uncertainty means more weight.", "picks", unit="ms", low=0.0, above=True),
-    Setting("inversion.bias_offset_max_m", "Near traces up to", 5.0, "The common time shift is estimated from these near traces.",
+    Setting("inversion.bias_offset_max_m", "Near traces up to", 5.0, "The common time shift is estimated from these near traces. If "
+            "there are none: from all picks in the absolute mode; in the relative mode the run stops.",
             "picks", unit="m", low=0.0, above=True),
-    Setting("inversion.constant_c_ms", "Fixed time shift", None, "Empty: it is estimated. 0 is a fixed value of 0 ms. Only in the "
-            "absolute mode.", "picks", unit="ms", optional=True, mode="absolute"),
+    Setting("inversion.constant_c_ms", "Fixed time shift", None, "Empty: it is estimated from the near traces. 0: the time zero of "
+            "the picks is right. Only in the absolute mode.", "picks", unit="ms", optional=True, mode="absolute"),
     Setting("onsets.rule", "Onset in computed traces", "envelope", "Best is the rule with which the field data were picked. “First "
             "break” starts at the threshold and looks in a fixed window (30 ms back, 40 ms ahead) for the first value above 2 %. Only "
             "in the relative mode.", "picks", kind="choice", choices=RULES, mode="relative"),
@@ -96,6 +98,20 @@ ALLOWED = {"inversion.order": (1, 2), "inversion.solver": tuple(SOLVERS), "inver
            "inversion.surface_skin": (True, False)}
 OTHER_BLOCKS = ("build", "check", "mask_build")      # for other commands
 LABELS = {"model.velocity_in": "Start model", "onsets.synthetic": "Computed traces", **{s.key: s.label for s in SETTINGS}}
+
+
+def kernel(cfg: dict) -> str:
+    """Which kernel computes the travel times of this run. The library is not loaded: a loaded file cannot be replaced."""
+    if get(cfg, "inversion.solver") != "eikonal":
+        return ""
+    wanted, built = get(cfg, "inversion.backend"), eikonal._library_path().exists()
+    if wanted != "numpy" and built:
+        return "Kernel: C (fast)."
+    if wanted == "c":
+        return "Kernel: the call file asks for the C kernel, but it is not built. The run will stop with an error."
+    why = "the call file asks for it" if wanted == "numpy" else \
+        "the C kernel is not built; “python -m tools.denise_tomo kernel” builds it if a C compiler is installed"
+    return f"Kernel: NumPy (slow), because {why}. A long line with many shots can take many hours."
 
 
 def method(cfg: dict) -> str:
