@@ -145,7 +145,9 @@ static void exact_sh_bounds_stage_end(int stage, int iteration, int state,
 }
 
 /* Names the model file written at the end of a stage, the one of the last
- * iteration in MISFIT_LOG_FILE.  tools/denise_compare reads this line. */
+ * iteration in MISFIT_LOG_FILE.  Only for an end by PRO or ITERMAX; a stage that
+ * ends without an accepted step writes _stage_<n> without this line.
+ * tools/denise_compare reads this line. */
 static void exact_sh_report_stage_model(int stage, int iteration){
     extern char INV_MODELFILE[STRING_SIZE];
     extern int INV_MOD_OUT, MYID;

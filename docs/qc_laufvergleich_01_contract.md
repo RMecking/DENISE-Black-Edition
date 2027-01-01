@@ -27,8 +27,10 @@ What a run leaves behind, and what follows from it:
 - Trace, receiver and shot numbers and the start time are 0 in the SU headers
   of the program. Shots and receivers are identified by coordinates only.
 - Sample n (from 1) lies at n·`NDT`·`DT`.
-- The program names the model it writes at the end of a stage:
-  `Model at the stage end: stage <n> iteration <k> file <name>`. Programs before
+- At a stage end by the `PRO` rule or by `ITERMAX` the program names the model
+  it writes: `Model at the stage end: stage <n> iteration <k> file <name>`. A
+  stage that ends without an accepted step writes `_stage_<n>` without this line
+  if the run goes on with the next stage. Programs before
   this line existed write no model for the iteration in which a stage ends by the
   `PRO` rule with `INV_MOD_OUT` 1, and none at all for a stage that ends with
   `ITERMAX` and `INV_MOD_OUT` 0. The tool counts log rows and models and reports

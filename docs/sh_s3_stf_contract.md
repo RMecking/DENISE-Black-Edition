@@ -76,7 +76,7 @@ The driver aborts collectively if a stage has `INV_STF` ∉ {0, 1, 3}, or if `IN
 
 `QUELLART`, `SIGNAL_FILE` and the `SOURCE_FILE` columns TD (delay), FC and amplitude do not enter the estimated source (review V-7.1). Every support starts at sample 1, so a source delay TD > 0 must fit into `STF_LENGTH`. `QUELLART` is reported in the stage line.
 
-**Start of the estimated signal.** The estimate starts at time 0 of the record. If the source was triggered later in the record, the estimated signal also covers the time before the trigger. Near traces do not constrain that part, and it can take up a large share of the amplitude. Cut the recorded data and the picks so that the trigger lies at time 0, and shorten `STF_LENGTH` accordingly. The program has no setting for a later start.
+**Start of the estimated signal.** The estimate starts at time 0 of the record. If the source was triggered later in the record, the estimated signal also covers the time before the trigger. With time windows that start at the picks, near traces do not constrain that part, and it can take up a large share of the amplitude. Cut the recorded data and the picks so that the trigger lies at time 0, and shorten `STF_LENGTH` accordingly. The program has no setting for a later start.
 
 If `OFFSETC_STF`, `OFFSET_MUTE` or `TIMEWIN` leave no trace or weight for the estimation of a shot, ε_s = 0 and the first evaluation of the stage aborts collectively with the message `… no trace (or no weight) left for the source estimation …` (review V-7.6). This is fail-closed, but it is detected only at the first evaluation, not in the validation before iteration 1.
 
