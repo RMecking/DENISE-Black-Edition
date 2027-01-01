@@ -27,9 +27,12 @@ What a run leaves behind, and what follows from it:
 - Trace, receiver and shot numbers and the start time are 0 in the SU headers
   of the program. Shots and receivers are identified by coordinates only.
 - Sample n (from 1) lies at n·`NDT`·`DT`.
-- With `INV_MOD_OUT` 1 the source text shows that no model is written for the
-  iteration in which a stage ends by the `PRO` rule. The tool counts log rows
-  and models and reports a missing one.
+- The program names the model it writes at the end of a stage:
+  `Model at the stage end: stage <n> iteration <k> file <name>`. Programs before
+  this line existed write no model for the iteration in which a stage ends by the
+  `PRO` rule with `INV_MOD_OUT` 1, and none at all for a stage that ends with
+  `ITERMAX` and `INV_MOD_OUT` 0. The tool counts log rows and models and reports
+  a missing one.
 - `MISFIT_LOG_FILE` holds J before the iteration in column 5 and J of the
   accepted step in column 7. J of different stages is never compared.
 
@@ -281,7 +284,9 @@ case stay byte-identical. Where a line differs from sections 1-9, the line here 
 - Section 6: the closing line counts only after the last start of a stage. With
   `LOG` other than 1 the program writes that line elsewhere; then the state is
   "unbekannt". A model file of the iteration in which a stage ended by the `PRO`
-  rule with `INV_MOD_OUT` 1 comes from an earlier run and is no state of this one.
+  rule with `INV_MOD_OUT` 1 comes from an earlier run and is no state of this one,
+  unless the screen output names this file as the model of the stage end
+  (section 1).
 - Section 7: `ergebnis.json` holds all settings of the call and, among the files
   read, the call file, the window and stage tables, the signal files and the source
   file of the FWI. The report prints the checksum of the call file. It cannot show
@@ -301,6 +306,7 @@ case stay byte-identical. Where a line differs from sections 1-9, the line here 
   conversion of Q (`Q_PARAMETERIZATION_MODE`, `Q_APPROX_*`).
 - Section 6: a stage model `_stage_<n>` is no state of this run either if the stage
   ended by the `PRO` rule with `INV_MOD_OUT` 1; the program does not write it then.
+  This holds for programs with and without the line of section 1.
 - Section 7: an old result file that cannot be removed, for example because
   another program holds it open, is named and ends the call with exit code 2.
 - Section 4, note on `weak_synthetic`: ε is formed from all traces of the shot with

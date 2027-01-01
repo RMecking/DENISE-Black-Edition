@@ -144,6 +144,19 @@ static void exact_sh_bounds_stage_end(int stage, int iteration, int state,
             !visco_psv_exact_stage_continues(state,OPT_LS_FAIL_NEXT_STAGE),message);
 }
 
+/* Names the model file written at the end of a stage, the one of the last
+ * iteration in MISFIT_LOG_FILE.  tools/denise_compare reads this line. */
+static void exact_sh_report_stage_model(int stage, int iteration){
+    extern char INV_MODELFILE[STRING_SIZE];
+    extern int INV_MOD_OUT, MYID;
+    if(MYID!=0 || (INV_MOD_OUT!=0 && INV_MOD_OUT!=1)) return;
+    printf("Model at the stage end: stage %d iteration %d file %s_stage_%d",
+           stage,iteration,INV_MODELFILE,stage);
+    if(INV_MOD_OUT==1) printf("_it_%d",iteration);
+    printf("\n");
+    fflush(stdout);
+}
+
 /* One line per stage; LINESEARCH_FAILED in any stage makes the run fail. */
 static void exact_sh_bounds_stage_summary(const int *states,
         const int *subcases, int stages){
@@ -2134,7 +2147,10 @@ float diff=0.0, pro=PRO;
 		if(INV_MOD_OUT==0){
 		    model_freq_out_SH_visc(exact_base_rho,exact_base_primary,exact_base_q,nstage,FC);
 		}
-
+		if(INV_MOD_OUT==1){
+		    model_it_out_SH_visc(exact_base_rho,exact_base_primary,exact_base_q,nstage,iter,FC);
+		}
+		exact_sh_report_stage_model(nstage,iter);
 
         	if(MYID==0){
 			if(step3==1){
@@ -2153,6 +2169,14 @@ float diff=0.0, pro=PRO;
 /* output of the model after each FWI iteration */
 if(INV_MOD_OUT==1){
     model_it_out_SH_visc(exact_base_rho,exact_base_primary,exact_base_q,nstage,iter,FC);
+}
+
+/* the stage ends with ITERMAX */
+if(iter>=ITERMAX){
+    if(INV_MOD_OUT==0){
+        model_freq_out_SH_visc(exact_base_rho,exact_base_primary,exact_base_q,nstage,FC);
+    }
+    exact_sh_report_stage_model(nstage,iter);
 }
 
 iter++;
