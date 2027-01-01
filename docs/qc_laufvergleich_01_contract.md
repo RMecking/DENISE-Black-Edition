@@ -30,7 +30,8 @@ What a run leaves behind, and what follows from it:
 - At a stage end by the `PRO` rule or by `ITERMAX` the program names the model
   it writes: `Model at the stage end: stage <n> iteration <k> file <name>`. A
   stage that ends without an accepted step writes `_stage_<n>` without this line
-  if the run goes on with the next stage. Programs before
+  if record 137 is 1, also when it is the last stage; with 0 the run stops and
+  writes no stage model. Programs before
   this line existed write no model for the iteration in which a stage ends by the
   `PRO` rule with `INV_MOD_OUT` 1, and none at all for a stage that ends with
   `ITERMAX` and `INV_MOD_OUT` 0. The tool counts log rows and models and reports
