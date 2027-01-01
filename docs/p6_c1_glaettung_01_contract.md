@@ -375,4 +375,5 @@ a filter needs `FC_END` > 0 as well (section 2); here it was 20 Hz.
   old weight, and G misses two of them. That U would meet N1 to N5 was only looked at
   afterwards.
 - Other cell sizes, other frequencies, field data, a wrong source signal, noise on the
-  traces used, attenuation.
+  traces used (one case with noise and this setting: section 9 of
+  `p6_c1_datenweg_01_contract.md`), attenuation.
