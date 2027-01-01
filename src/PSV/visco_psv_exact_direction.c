@@ -58,6 +58,8 @@ int visco_psv_exact_direction_enabled(void){
 /* Section 5 of the contract: collective configuration aborts.  Every rank
  * reads the same parameters, so err() is reached on all ranks alike. */
 void visco_psv_exact_direction_check_config(void){
+    if(SPATFILTER!=0 && !psv_topo_c1_fwi_active())
+        err(" Exact visco PSV FWI: SPATFILTER must be 0; the smoothing of the search direction exists only with PSV_TOPO_C1. ");
     if(SWS_TAPER_GRAD_VERT!=0 || SWS_TAPER_GRAD_HOR!=0 ||
        SWS_TAPER_GRAD_SOURCES!=0 || SWS_TAPER_FILE!=0)
         err(" Exact visco PSV FWI: SWS_TAPER_GRAD_VERT, SWS_TAPER_GRAD_HOR, SWS_TAPER_GRAD_SOURCES and SWS_TAPER_FILE are not implemented on the exact path and must be 0; the source taper is SWS_TAPER_CIRCULAR_PER_SHOT. ");

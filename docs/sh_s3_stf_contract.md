@@ -76,6 +76,8 @@ The driver aborts collectively if a stage has `INV_STF` ∉ {0, 1, 3}, or if `IN
 
 `QUELLART`, `SIGNAL_FILE` and the `SOURCE_FILE` columns TD (delay), FC and amplitude do not enter the estimated source (review V-7.1). Every support starts at sample 1, so a source delay TD > 0 must fit into `STF_LENGTH`. `QUELLART` is reported in the stage line.
 
+**Start of the estimated signal.** The estimate starts at time 0 of the record. If the source was triggered later in the record, the estimated signal also covers the time before the trigger. With time windows that start at the picks, near traces do not constrain that part, and it can take up a large share of the amplitude. Cut the recorded data and the picks so that the trigger lies at time 0, and shorten `STF_LENGTH` accordingly. The program has no setting for a later start.
+
 If `OFFSETC_STF`, `OFFSET_MUTE` or `TIMEWIN` leave no trace or weight for the estimation of a shot, ε_s = 0 and the first evaluation of the stage aborts collectively with the message `… no trace (or no weight) left for the source estimation …` (review V-7.6). This is fail-closed, but it is detected only at the first evaluation, not in the validation before iteration 1.
 
 Every stage with `INV_STF` ≠ 0 prints on MYID 0 the line `Exact SH STF: stage <n> INV_STF <v> STF_LENGTH <s> N_w <n> EPS_STF <e>`. At the stage's first evaluation it prints one line per shot, `Exact SH STF: stage <n> shot <s> eps <ε_s> traces <used> of <total>` (the effective ε_s, which must be recorded with every run: old workflows carry `EPS_STF` 0.1).
@@ -112,6 +114,8 @@ After every gradient evaluation (iteration k of stage s), MYID 0 writes `<INV_MO
 | Regularisation | ε·ntr·Ebar, where Ebar accumulates running partial sums (trace-order dependent) | ε_s = `EPS_STF` · trace(A_s)/N_w, frozen per stage, part of Φ |
 | Source after estimation | `QUELLART` switched to 3 globally; later stages with `INV_STF` = 0 re-filter the last estimate | per stage; `INV_STF` = 0 uses the configured source |
 | Storage | text, 7 digits, re-read | double in memory, binary32 output |
+
+**Damping of the legacy estimator (`src/stf.c`).** The damping term adds up partial sums, so early traces count more often than late ones. For equal traces the damping relative to the signal grows in proportion to (number of traces + 1)/2. The same `EPS_STF` therefore damps more with more traces. In one exploratory test with `EPS_STF` 0.1 the estimated amplitude fell from 0.92 (35 traces) to 0.88 (70), 0.82 (140) and 0.71 (280); 1 is correct. The code stays as it is so that old runs can be repeated. Do not carry a value of `EPS_STF` over to another number of traces, or to the exact estimator.
 
 ## 7. Evidence (integration gate, `AGENTS.md`; criteria frozen before candidate output)
 

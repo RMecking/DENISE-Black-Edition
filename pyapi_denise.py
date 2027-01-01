@@ -270,7 +270,7 @@ class Denise(object):
             # If forward modeling was run before, use the same DT
             self._print_1('\tfrom input model')
             self.DT = self._check_stability(maxvp, maxvs)
-            self.NT = int(self.TIME / self.DT)
+            self.NT = _time_steps(self.TIME, self.DT)
         elif self.DT is None:
             # If FWI is running without forward modeling (e.g. true model is unknown), use velocity box conditions
             self._print_1('\tfrom BOX constraints. VPUPPERLIM, VSUPPERLIM')
@@ -1029,6 +1029,11 @@ def _write_binary(data, name):
         f.close()
     except:
         print('Could not write binary! Exception raised.')
+
+
+def _time_steps(time, dt):
+    """ NT as the program computes it: TIME / DT in single precision, rounded to the nearest integer """
+    return int(np.floor(float(np.float32(time) / np.float32(dt)) + 0.5))
 
 
 def _cmd(command):

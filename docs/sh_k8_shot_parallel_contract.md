@@ -55,7 +55,7 @@ The exact viscoelastic SH FWI (`FWI_SH_visc.c`, MODE 1, PHYSICS 5) runs with **G
   - there is no speed-up;
   - several groups write the same files at the same time, with the same content.
 
-  Their results equal G = 1, but this is not shot parallelism, and these paths remain unsupported with G > 1. The legacy elastic SH FWI (`L = 0`, `FWI_SH.c`) still hangs with G > 1, unchanged: `matcopy_elastic_SH.c` stays on `MPI_COMM_WORLD`.
+  Their results equal G = 1, but this is not shot parallelism, and these paths remain unsupported with G > 1. The legacy elastic SH paths (`L = 0`, among them `FWI_SH.c`) are refused with G > 1 by a message (`check_mode_phys.c`). Before, they hung, because `matcopy_elastic_SH.c` uses `MPI_COMM_WORLD`.
 - **Unit harnesses.** The group functions are linked weakly. Standalone unit harnesses that link single SH files without the driver have no groups and fall back to one group on `MPI_COMM_WORLD`. The program links them (`src/Makefile`). The driver rejects G > 1 if the functions are missing.
 
 ## 3. Scientific contract

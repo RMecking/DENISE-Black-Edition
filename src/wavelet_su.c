@@ -26,23 +26,33 @@ void  wavelet_su(int comp, float **section, int nsrc, int ns, int nsrc_loc, floa
 	/* declaration of local variables */
 	int i,j,l,pick_src;
 	segy tr;
-	float xr, yr, x, y, dump;
+	char message[STRING_SIZE2];
+
+	/* samples of a trace in segy.h */
+	if (ns > SU_NFLTS) err(" wavelet_su: too many time steps for a source wavelet in SU format (at most 60768) !");
 
 	/* read all source wavelets */
 	for(l=1;l<=nsrc;l++){        /* SEGY (without file-header) */
                         
-		fread(&tr,240,1,fpdata);
-		fread(&tr.data,4,ns,fpdata);
-			
-		signals[l][1]=0.0;
-			
-			  
-		for(j=1;j<=ns;j++){
-		    dump=tr.data[j];			    			    
-	            signals[l][j+1]=dump;
+		if (fread(&tr,240,1,fpdata)!=1) {
+		    snprintf(message,sizeof(message)," Source wavelet file %s: trace %d of %d is missing !",data,l,nsrc);
+		    err(message);
 		}
-			  
-			
+		/* 0: the header does not state the length */
+		if ((tr.ns!=0) && (tr.ns!=ns)) {
+		    snprintf(message,sizeof(message)," Source wavelet file %s: trace %d holds %d samples, the run needs %d !",data,l,(int)tr.ns,ns);
+		    err(message);
+		}
+		if (fread(tr.data,4,ns,fpdata)!=(size_t)ns) {
+		    snprintf(message,sizeof(message)," Source wavelet file %s: trace %d is shorter than the %d samples of the run !",data,l,ns);
+		    err(message);
+		}
+
+		/* the first sample is set to 0, the others are taken from the file */
+		signals[l][1]=0.0;
+		for(j=1;j<ns;j++){
+	            signals[l][j+1]=tr.data[j];
+		}
 	}
 
 	fclose(fpdata);

@@ -1149,3 +1149,39 @@ def test_v12_results_and_public_files_hold_no_private_paths(case: Case) -> None:
     for path in files:
         body = "\n".join(line for line in path.read_text(encoding="utf-8").splitlines() if "re.compile" not in line)
         assert not pattern.search(body), path.name
+
+
+@pytest.mark.parametrize("name, state, status", [
+    ("F_E_stage_2_it_2", "inv/F_E_stage_2_it_2", "vollständig"),        # the program names the model of the last iteration
+    ("F_E_stage_2", "inv/F_E_stage_2_it_1", "unvollständig"),           # another name: the file is not from this run
+])
+def test_model_named_at_a_pro_end_counts(case: Case, name: str, state: str, status: str) -> None:
+    path = case.work / "out_E.txt"
+    path.write_text(path.read_text().replace("Exact SH stage summary: stage 1",
+        f"Model at the stage end: stage 2 iteration 2 file inv/{name}\n Reached the abort criterion of pro=0.01\nExact SH stage summary: stage 1"))
+    _forward(case, "E", MFILE=state)
+    run = case.compare()[1]["runs"]["A"]
+    assert run["stages"]["2"]["end"] == "PRO-Regel erfüllt"
+    assert (run["last_complete_state"], run["status"]) == (state, status)
+    assert any("früheren Lauf" in note for note in run["notes"]) is (status == "unvollständig")
+
+
+def test_stage_model_of_an_earlier_run_does_not_count_beside_a_named_one(case: Case) -> None:
+    path = case.work / "out_E.txt"
+    path.write_text(path.read_text().replace("Exact SH stage summary: stage 1",
+        "Model at the stage end: stage 2 iteration 2 file inv/F_E_stage_2_it_2\n Reached the abort criterion of pro=0.01\nExact SH stage summary: stage 1"))
+    (case.work / "inv" / "F_E_stage_2.vs").write_bytes((case.work / "inv" / "F_E_stage_1_it_1.vs").read_bytes())
+    run = case.compare()[1]["runs"]["A"]
+    assert (run["last_complete_state"], run["status"]) == ("inv/F_E_stage_2_it_2", "vollständig")
+    assert any("F_E_stage_2: " in note and "andere Modelldatei" in note for note in run["notes"])
+
+
+def test_named_model_that_is_missing_is_reported_without_the_old_cause(case: Case) -> None:
+    path = case.work / "out_E.txt"
+    path.write_text(path.read_text().replace("Exact SH stage summary: stage 1",
+        "Model at the stage end: stage 2 iteration 2 file inv/F_E_stage_2_it_2\n Reached the abort criterion of pro=0.01\nExact SH stage summary: stage 1"))
+    (case.work / "inv" / "F_E_stage_2_it_2.vs").unlink()
+    _forward(case, "E", MFILE="inv/F_E_stage_2_it_1")
+    run = case.compare()[1]["runs"]["A"]
+    assert run["status"] == "unvollständig"
+    assert any("wurde nicht gespeichert" in note for note in run["notes"]) and not any("dann schreibt das Programm" in note for note in run["notes"])

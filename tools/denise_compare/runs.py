@@ -140,15 +140,17 @@ def _stdout(text: str) -> tuple[dict[int, dict[str, Any]], int, bool]:
 
     stages: dict[int, dict[str, Any]] = {}
     announced, current, closed = 0, 0, False
-    entry = lambda number: stages.setdefault(number, {"end": "nicht genannt", "lnorm": None, "at_lower": None, "at_upper": None})
+    entry = lambda number: stages.setdefault(number, {"end": "nicht genannt", "lnorm": None, "at_lower": None, "at_upper": None, "model": None})
     for line in text.splitlines():
         if match := re.search(r"FWI-stage\s+(\d+)\s+of\s+(\d+)", line):
             current, announced, closed = int(match[1]), int(match[2]), False
-            entry(current)["end"] = "nicht genannt"
+            entry(current).update(end="nicht genannt", model=None)
         elif "This is program DENISE" in line:
             closed = False
         elif "Total real time of program" in line:
             closed = True
+        elif match := re.search(r"Model at the stage end: stage (\d+) iteration \d+ file (\S+)", line):
+            entry(int(match[1]))["model"] = Path(match[2]).name
         elif match := re.search(r"Exact SH misfit: stage (\d+) LNORM (\d+)", line):
             entry(int(match[1]))["lnorm"] = int(match[2])
         elif match := re.search(r"Exact SH bounds: stage (\d+) iteration \d+ .*at_lower (\d+) at_upper (\d+)", line):
@@ -203,28 +205,32 @@ def _state(run: Run) -> None:
         run.stages, announced, closed = _stdout((folder / run.call.stdout).read_text(encoding="utf-8", errors="replace"))
     good = lambda name: (folder / f"{name}.{suffix}").is_file() and (folder / f"{name}.{suffix}").stat().st_size == size
     every = int(deck.number("INV_MOD_OUT")) == 1
-    unsaved = {stage for stage, entry in run.stages.items() if every and entry["end"] == PRO_END}
+    # programs before KLEINFEHLER-01 write no model at a PRO end with INV_MOD_OUT 1; later ones name the file in their output
+    pro_ends = {stage for stage, entry in run.stages.items() if every and entry["end"] == PRO_END}
+    named = lambda stage, name: run.stages[stage]["model"] == Path(name).name
     stale = lambda name: f"{name}: Das Programm schreibt kein Modell, wenn eine Stufe durch die PRO-Regel endet. Diese Datei stammt wohl aus einem früheren Lauf und zählt nicht als Stand."
+    other = lambda name: f"{name}: Das Programm nennt am Ende dieser Stufe eine andere Modelldatei. Diese Datei stammt wohl aus einem früheren Lauf und zählt nicht als Stand."
+    old = lambda stage, name: (stale if run.stages[stage]["model"] is None else other)(name)
     states: list[tuple[int, float, str]] = []
     missing: list[tuple[int, int]] = []
     for row in run.history:
         name = f"{prefix}_stage_{row['stage']}_it_{row['iteration']}"
         last_of_stage = row["iteration"] == max(item["iteration"] for item in run.history if item["stage"] == row["stage"])
-        if row["stage"] in unsaved and last_of_stage and good(name):
+        if row["stage"] in pro_ends and last_of_stage and good(name) and not named(row["stage"], name):
             missing.append((row["stage"], row["iteration"]))
-            run.notes.append(stale(name))
+            run.notes.append(old(row["stage"], name))
         elif good(name):
             states.append((row["stage"], row["iteration"], name))
         elif every:
             missing.append((row["stage"], row["iteration"]))
     ends = {row["stage"] for row in run.history if good(f"{prefix}_stage_{row['stage']}")}
-    run.notes += [stale(f"{prefix}_stage_{stage}") for stage in sorted(ends & unsaved)]
-    ends -= unsaved
+    run.notes += [old(stage, f"{prefix}_stage_{stage}") for stage in sorted(ends & pro_ends)]
+    ends -= pro_ends
     states += [(stage, np.inf, f"{prefix}_stage_{stage}") for stage in ends]
     run.last_state = max(states)[2] if states else None
     missing = [item for item in missing if item[0] not in ends or item[1] != max(r["iteration"] for r in run.history if r["stage"] == item[0])]
     for stage, iteration in missing:
-        cause = " Die Stufe endete durch die PRO-Regel; dann schreibt das Programm das letzte Modell nicht." if run.stages.get(stage, {}).get("end") == PRO_END and iteration == max(row["iteration"] for row in run.history if row["stage"] == stage) else ""
+        cause = " Die Stufe endete durch die PRO-Regel; dann schreibt das Programm das letzte Modell nicht." if run.stages.get(stage, {}).get("end") == PRO_END and run.stages[stage]["model"] is None and iteration == max(row["iteration"] for row in run.history if row["stage"] == stage) else ""
         run.notes.append(f"Stufe {stage}: Das Modell nach Iteration {iteration} wurde nicht gespeichert, obwohl das Protokoll sie enthält.{cause}")
 
     incomplete = not run.history or run.last_state is None

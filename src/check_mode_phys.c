@@ -23,13 +23,18 @@ void check_mode_phys(){
         extern int FREE_SURF_EXACT, FREE_SURF, L, FDORDER, BOUNDARY, FW;
         extern int DATA_WEIGHT, NKK_SCOPE, FLUID_CONTACT, READMOD;
         extern float NKK_FLOOR, AGC_HALF_WINDOW, AGC_FLOOR_REL;
-        extern int SH_TOPO_FS, NPROCX, NPROCY;
+        extern int SH_TOPO_FS, NPROCX, NPROCY, NCOLORS;
         extern char SH_TOPO_FS_FILE[STRING_SIZE2];
         extern char SH_WINDOWS_FILE[STRING_SIZE2];
         extern int STF_TRACE_NORM;
         extern float STF_OFFSET_MIN;
 
         if (MYID==0){
+
+		/* These paths compute every shot in every group, and their exchange
+		 * between subdomains does not know groups: the run would hang. */
+		if(NCOLORS>1 && (PHYSICS==2 || PHYSICS==3 || PHYSICS==4 || (PHYSICS==5 && L==0)))
+			err(" Shot groups (more than NPROCX*NPROCY processes) are not available for PHYSICS=2, 3, 4 and for elastic SH (PHYSICS=5, L=0); start exactly NPROCX*NPROCY processes. ");
 
 		/* SH-TOPO-FS-01 records 200-201 (docs/sh_topo_fs_01_contract.md);
 		 * the mask itself is checked before the first time step. */
