@@ -25,6 +25,10 @@ WAVES = {"SH": ("vs", ("vs", "rho", "qs")), "PSV-P": ("vp", ("vp", "vs", "rho", 
          "PSV-S": ("vs", ("vp", "vs", "rho", "qp", "qs"))}
 DEFAULT_CLASSES = (0.55, 10.0, 25.0, 40.0, 80.0)
 NEAR_OFFSET_WARNING_MS = 10.0
+REASONS = ("verwendet", "offset_zu_klein", "offset_zu_gross", "schuss_ausgeschlossen", "station_ausgeschlossen",
+           "kein_einsatz", "rest_zu_gross")      # of ``select``, in the order in which they are given
+NO_PICKS = "no picks left: check the offset range, the excluded shots and receivers and max_abs_residual_ms"
+SELECTION_KEYS = ("max_offset_m", "exclude_shots", "exclude_receivers")
 
 
 class ConfigError(ValueError):
@@ -162,6 +166,50 @@ def classes_table(offset, values, edges) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# choice of the picks (docs/tomo_bedienung_01_contract.md, section 2)
+# ---------------------------------------------------------------------------
+
+
+def selection_in_use(cfg: dict) -> dict:
+    """The keys of ``SELECTION_KEYS`` that are set."""
+    iv = cfg.get("inversion", {})
+    return {k: iv[k] for k in SELECTION_KEYS if iv.get(k) not in (None, [])}
+
+
+def _numbers(iv: dict, name: str, count: int) -> list[int]:
+    """1-based numbers of the source or receiver file as 0-based indices."""
+    value = iv.get(name)
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(isinstance(k, bool) or not isinstance(k, int) for k in value):
+        raise ConfigError(f"inversion.{name} must be a list of integers, not {value!r}")
+    if len(set(value)) != len(value) or any(not 1 <= k <= count for k in value):
+        raise ConfigError(f"inversion.{name} needs different numbers from 1 to {count}, not {value!r}")
+    return [k - 1 for k in value]
+
+
+def pick_reasons(cfg: dict, inp: Inputs) -> np.ndarray:
+    """Index into ``REASONS`` per pick, as far as offset, shot and receiver decide; -1 where there is no pick."""
+    iv = cfg.get("inversion", {})
+    low = float(iv.get("min_offset_m", 0.55))
+    high = iv.get("max_offset_m")
+    if high is not None:
+        if isinstance(high, bool) or not isinstance(high, (int, float)) or not (math.isfinite(high) and high > low):
+            raise ConfigError(f"inversion.max_offset_m must be a finite number above min_offset_m = {low:g}, not {high!r}")
+    shots = _numbers(iv, "exclude_shots", len(inp.sources))
+    receivers = _numbers(iv, "exclude_receivers", len(inp.receivers))
+    out = np.zeros(inp.picks.shape, dtype=int)
+    # from the last reason to the first, so that the first that applies stays
+    out[:, receivers] = REASONS.index("station_ausgeschlossen")
+    out[shots, :] = REASONS.index("schuss_ausgeschlossen")
+    if high is not None:
+        out[inp.offset > float(high)] = REASONS.index("offset_zu_gross")
+    out[~(inp.offset > low)] = REASONS.index("offset_zu_klein")
+    out[~np.isfinite(inp.picks)] = -1
+    return out
+
+
+# ---------------------------------------------------------------------------
 # FD onsets from SU files
 # ---------------------------------------------------------------------------
 
@@ -263,10 +311,9 @@ def gradient_times(v0, g, r, ds, dr):
     return np.arccosh(1.0 + g * g * r * r / (2.0 * vs * vr)) / g
 
 
-def estimate_gradient(inp: Inputs, min_offset: float, constant_ms: float | None = None) -> dict:
-    """Least squares (soft-L1) of ``v0``, ``g`` and a constant shift to all selected picks.
+def estimate_gradient(inp: Inputs, sel: np.ndarray, constant_ms: float | None = None) -> dict:
+    """Least squares (soft-L1) of ``v0``, ``g`` and a constant shift to the picks ``sel``.
     With ``constant_ms`` the shift is held at that value and only ``v0`` and ``g`` are fitted."""
-    sel = np.isfinite(inp.picks) & (inp.offset > min_offset)
     si, ri = np.nonzero(sel)
     t = inp.picks[sel]
     ds = np.maximum(terrain_depth_at(inp.soil, inp.dh, inp.sources[si, 0], inp.sources[si, 1]), 0.0)
@@ -295,13 +342,15 @@ def build(cfg: dict, base: Path) -> dict:
     constant = fixed_constant_ms(cfg)
     inp = load_inputs(cfg, base, need_picks=bool(cfg.get("picks")))
     b = cfg.get("build", {})
-    min_offset = float(cfg.get("inversion", {}).get("min_offset_m", 0.55))
+    sel = pick_reasons(cfg, inp) == 0
     est = None
     v0, g = b.get("v0_m_s"), b.get("g_1_s")
     if v0 is None or g is None:
         if not cfg.get("picks"):
             raise ConfigError("build needs v0_m_s and g_1_s or picks to estimate them")
-        est = estimate_gradient(inp, min_offset, constant)
+        if not sel.any() and selection_in_use(cfg):
+            raise ConfigError(NO_PICKS)
+        est = estimate_gradient(inp, sel, constant)
         v0 = est["v0_m_s"] if v0 is None else float(v0)
         g = est["g_1_s"] if g is None else float(g)
     vmax = float(b.get("vmax_m_s", 1e9))
@@ -337,7 +386,6 @@ def build(cfg: dict, base: Path) -> dict:
     if cfg.get("picks"):
         s = np.where(inp.soil, 1.0 / v_pick, 1.0)
         tt = eikonal.solve(s, inp.soil, inp.dh, inp.sources, skin=bool(cfg.get("inversion", {}).get("surface_skin", True)))
-        sel = np.isfinite(inp.picks) & (inp.offset > min_offset)
         tm = np.full(inp.picks.shape, np.nan)
         for k in range(len(inp.sources)):
             tm[k] = tt.at(k, inp.receivers[:, 0], inp.receivers[:, 1])
@@ -400,10 +448,31 @@ def near_offset_check(offset, residual, edges, limit_ms: float = NEAR_OFFSET_WAR
     return None
 
 
-def invert(cfg: dict, base: Path, *, progress=print) -> dict:
+@dataclass
+class StartState:
+    """What ``invert`` and ``select`` share: inputs, travel times in the start model and the choice of the picks."""
+    inp: Inputs
+    mode: str
+    constant: float | None     # prescribed constant in ms
+    main: str
+    v0: np.ndarray
+    s0: np.ndarray
+    s0_ext: np.ndarray
+    solve: object
+    tt0: object
+    T0_all: np.ndarray         # s
+    c: float                   # s
+    d_all: np.ndarray          # s, residual against the start model
+    reason: np.ndarray         # index into REASONS, -1 without a pick
+    near_check: dict | None
+    disp: dict
+    order: int
+    solver: str
+    skin: bool
+
+
+def start_state(cfg: dict, base: Path, *, progress=print) -> StartState:
     constant = fixed_constant_ms(cfg)
-    halvings = step_halvings(cfg)
-    patience = gain_patience(cfg)
     inp = load_inputs(cfg, base)
     iv = cfg.get("inversion", {})
     mode = iv.get("mode", "relative")
@@ -435,13 +504,11 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
             return eikonal.graph_solve(s, inp.soil, inp.dh, inp.sources, skin=skin)
         return eikonal.solve(s, inp.soil, inp.dh, inp.sources, order=order, backend=backend, skin=skin)
 
-    min_offset = float(iv.get("min_offset_m", 0.55))
     max_abs = float(iv.get("max_abs_residual_ms", 60.0)) * 1e-3
     bias_max = float(iv.get("bias_offset_max_m", 5.0))
-    sigma_default = float(iv.get("sigma_ms", 1.0))
-    free_shift = mode == "absolute" and constant is None
     near_check = None
-    sel = np.isfinite(inp.picks) & (inp.offset > min_offset)
+    reason = pick_reasons(cfg, inp)
+    sel = reason == 0
     progress("travel times in the start model")
     tt0 = solve(s0)
     T0_all = np.full(inp.picks.shape, np.nan)
@@ -452,6 +519,7 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
                        threshold=float(cfg["onsets"].get("threshold", 0.1)),
                        rule=str(cfg["onsets"].get("rule", "envelope")))
         raw = inp.picks - on
+        reason[sel & ~np.isfinite(raw)] = REASONS.index("kein_einsatz")
         sel &= np.isfinite(raw)
         near = sel & (inp.offset <= bias_max)
         if not near.any():
@@ -470,12 +538,68 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
             # before the residual limit: a wrong constant must not hide itself by dropping the near picks
             near_check = near_offset_check(inp.offset, np.where(sel, d_all, np.nan),
                                            tuple(cfg.get("offset_classes_m", DEFAULT_CLASSES)))
-    sel &= np.isfinite(d_all) & (np.abs(d_all) < max_abs)
-    if constant is not None and not sel.any():
+    small = np.isfinite(d_all) & (np.abs(d_all) < max_abs)
+    reason[sel & ~small] = REASONS.index("rest_zu_gross")
+    return StartState(inp, mode, constant, main, v0, s0, s0_ext, solve, tt0, T0_all, c, d_all, reason, near_check, disp, order,
+                      solver, skin)
+
+
+def count_reasons(reason: np.ndarray) -> dict:
+    return {name: int((reason == k).sum()) for k, name in enumerate(REASONS)}
+
+
+def used_sigma(cfg: dict, inp: Inputs) -> np.ndarray:
+    """Uncertainty per pick in ms: its own, otherwise ``sigma_ms``."""
+    return np.where(np.isfinite(inp.sigma), inp.sigma, float(cfg.get("inversion", {}).get("sigma_ms", 1.0)))
+
+
+def select(cfg: dict, base: Path, *, progress=print) -> dict:
+    """The choice of the picks for ``invert`` without an inversion: one line per pick with the reason."""
+    out_dir = _path(base, cfg["output_dir"])
+    table, summary_file = out_dir / "auswahl.csv", out_dir / "auswahl.json"
+    if not cfg.get("overwrite", False) and (table.exists() or summary_file.exists()):
+        raise ConfigError(f"{table.name} exists in {cfg['output_dir']}; it is replaced only with overwrite")
+    st = start_state(cfg, base, progress=progress)
+    inp = st.inp
+    sigma = used_sigma(cfg, inp)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def number(v, nd):
+        return f"{v:.{nd}f}" if np.isfinite(v) else ""
+
+    with open(table, "w", encoding="ascii", newline="\n") as f:
+        f.write("shot,receiver,offset_m,pick_ms,reference_ms,sigma_ms,residual_start_ms,reason\n")
+        for s, r in zip(*np.nonzero(st.reason >= 0)):
+            pick, d = inp.picks[s, r] * 1e3, st.d_all[s, r] * 1e3
+            f.write(f"{s + 1},{r + 1},{inp.offset[s, r]:.3f},{pick:.3f},{number(pick - d, 3)},{sigma[s, r]:g},{number(d, 3)},"
+                    f"{REASONS[st.reason[s, r]]}\n")
+    summary = {"command": "select", "contract": "docs/tomo_bedienung_01_contract.md", "mode": st.mode,
+               "n_picks": int((st.reason >= 0).sum()), "counts": count_reasons(st.reason),
+               "constant_c_ms": st.c * 1e3 if np.isfinite(st.c) else None,
+               "constant_c_source": "estimated" if st.constant is None else "fixed", "near_offset_check": st.near_check,
+               "backend": st.tt0.backend, "inputs": inp.files}
+    summary_file.write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    return summary
+
+
+def invert(cfg: dict, base: Path, *, progress=print) -> dict:
+    fixed_constant_ms(cfg)
+    halvings = step_halvings(cfg)
+    patience = gain_patience(cfg)
+    st = start_state(cfg, base, progress=progress)
+    inp, mode, constant, main, v0, s0, s0_ext = st.inp, st.mode, st.constant, st.main, st.v0, st.s0, st.s0_ext
+    solve, tt0, T0_all, c, d_all, near_check = st.solve, st.tt0, st.T0_all, st.c, st.d_all, st.near_check
+    disp, order, solver, skin = st.disp, st.order, st.solver, st.skin
+    iv = cfg.get("inversion", {})
+    free_shift = mode == "absolute" and constant is None
+    sel = st.reason == 0
+    if not sel.any() and selection_in_use(cfg):
+        raise ConfigError(NO_PICKS)
+    if not sel.any() and constant is not None:
         raise ConfigError("no picks left: with the fixed constant_c_ms every residual exceeds max_abs_residual_ms")
     obs_s, obs_r = np.nonzero(sel)
     d = d_all[sel]
-    sig = np.where(np.isfinite(inp.sigma[sel]), inp.sigma[sel], sigma_default)
+    sig = used_sigma(cfg, inp)[sel]
     W = sparse.diags(1.0 / sig)
     t_start = T0_all[sel]
     cg = CoarseGrid(inp.nx, inp.ny, inp.dh, float(iv.get("cell_m", 1.0)))
@@ -599,6 +723,7 @@ def invert(cfg: dict, base: Path, *, progress=print) -> dict:
             "constant_c_source": "estimated" if constant is None else "fixed", "near_offset_check": near_check,
             "step_halvings": halvings, "gain_patience": patience, "n_obs": int(len(d)), "solver": solver,
             "backend": tt0.backend, "order": order, "main": main, "obs_shot": obs_s, "obs_rec": obs_r,
+            "selection": {**selection_in_use(cfg), "counts": count_reasons(st.reason)} if selection_in_use(cfg) else None,
             "d": d, "t_start": t_start, "coarse": cg, "inputs": inp, "v0": v0, "sets_start": tt0.sets}
     return {"meta": meta, "results": results}
 
@@ -640,6 +765,8 @@ def write_invert_outputs(res: dict, cfg: dict, base: Path) -> dict:
         summary["step_halvings"] = meta["step_halvings"]
     if meta["gain_patience"] > 1:
         summary["gain_patience"] = meta["gain_patience"]
+    if meta["selection"]:
+        summary["selection"] = meta["selection"]
     off = inp.offset[meta["obs_shot"], meta["obs_rec"]]
     before = classes_table(off, meta["d"], edges)
     for q, rset in enumerate(results):
@@ -727,6 +854,18 @@ def _patience_de(s: dict) -> list[str]:
             "5 % Gewinn."] if n > 1 else []
 
 
+def _selection_de(s: dict) -> list[str]:
+    sel = s.get("selection")
+    if not sel:
+        return []
+    parts = [f"Offset höchstens {sel['max_offset_m']:g} m"] if "max_offset_m" in sel else []
+    for key, name in (("exclude_shots", "ohne Schüsse"), ("exclude_receivers", "ohne Empfänger")):
+        if key in sel:
+            parts.append(f"{name} {', '.join(str(k) for k in sel[key])}")
+    n = sel["counts"]
+    return [f"- Auswahl der Picks: {'; '.join(parts)}. Verwendet {n['verwendet']} von {sum(n.values())}."]
+
+
 def invert_markdown(s: dict) -> str:
     halving = s.get("step_halvings", 0) > 0
     patient = s.get("gain_patience", 1) > 1
@@ -734,6 +873,7 @@ def invert_markdown(s: dict) -> str:
              f"- Welle: {s['wave']}; Messgröße: {'relativ (Pick − FD-Einsatz)' if s['mode'] == 'relative' else 'absolut (Pick − Löserzeit)'}",
              f"- Löser: {s['solver']} ({s['backend']}), Ordnung {s['order']}; Spuren: {s['n_obs']}; {_constant_de(s)}",
              *_near_offset_de(s["near_offset_check"]),
+             *_selection_de(s),
              *_halvings_de(s),
              *_patience_de(s),
              "- Dispersion: " + (f"umgerechnet von {s['dispersion']['pick_frequency_hz']:g} Hz (Picks) auf "

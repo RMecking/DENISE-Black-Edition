@@ -1,4 +1,4 @@
-"""Command line: ``python -m tools.denise_tomo {mask,build,invert,check,kernel,report,export} [config.json]``."""
+"""Command line: ``python -m tools.denise_tomo {mask,build,select,invert,check,kernel,report,export} [config.json]``."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import numpy as np
 from tools.denise_case.model_io import read_grid
 
 from . import eikonal
-from .core import _path, build, invert, load_config, write_invert_outputs
+from .core import _path, build, invert, load_config, select, write_invert_outputs
 from .mask import check_mask, mask_from_threshold, write_mask
 
 
@@ -47,7 +47,7 @@ def _field_check(args, log) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.denise_tomo",
                                      description="Start model from first arrivals (S6-STARTMODELL-01).")
-    parser.add_argument("command", choices=("mask", "build", "invert", "check", "kernel", "report", "export"))
+    parser.add_argument("command", choices=("mask", "build", "select", "invert", "check", "kernel", "report", "export"))
     parser.add_argument("config", nargs="?")
     args = parser.parse_args(argv)
     if args.command == "kernel":
@@ -63,6 +63,8 @@ def main(argv=None) -> int:
         result = _mask(cfg, base)
     elif args.command == "build":
         result = build(cfg, base)
+    elif args.command == "select":
+        result = select(cfg, base, progress=log)
     elif args.command == "invert":
         result = write_invert_outputs(invert(cfg, base, progress=log), cfg, base)
     else:
