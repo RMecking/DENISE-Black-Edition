@@ -108,6 +108,19 @@ and about doubled the mean square error of Vp (1 to 15 m). Cutting the stages at
 (`FC_START`) made no clear difference. One random sequence, no rule for field data: section 9
 of `docs/p6_c1_datenweg_01_contract.md`.
 
+### P/SV over topography: time step in an inversion
+
+Choose `DT` for the velocity bounds of the inversion, not only for the start model. The
+admissible time step, `min(0.45 DH/Vp_max, 1.8/Omega)`, gets smaller while Vp and Vs rise. The
+program stops if the start model breaks the rule. During the inversion it rejects such a trial
+model without a forward run and without a message. In the log, the line `Exact PSV line
+search` then shows more `trials` than `trial_forwards` and `vpvs_rejected` together. The step
+shrinks, and the stage can end as `CONVERGED` although it was only held up: check this line
+before you trust the end of a stage. In one synthetic case with DH 0.8 m and the bounds 1000 m/s
+for Vp and 550 m/s for Vs, 0.3 ms was allowed by the start models and blocked two of three runs;
+with 0.24 ms (0.3 DH / upper bound of Vp) nothing was rejected. Section 10 of
+`docs/p6_c1_datenweg_01_contract.md`.
+
 ### P/SV over topography: smoothing of the search direction
 
 Each workflow stage may smooth the search direction with a Gaussian (columns
