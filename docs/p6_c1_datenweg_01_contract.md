@@ -6,7 +6,9 @@ Independent review of commit `86ff0120` (stage 2) on 2026-12-28:
 passed with conditions, no fault found in the program that must be fixed before a lock;
 afterwards only texts were changed. Section 9 was added later and reviewed
 independently (commit `3c1fdb18`, both 2027-01-01): runs and outcomes confirmed, passed with
-corrections of the text, made afterwards. Base
+corrections of the text, made afterwards. Section 10 was added and reviewed independently
+(commit `29ea16a0`) on 2027-01-02: values confirmed, passed with corrections of the text, made
+afterwards. Base
 `3c02f0d64d75d6cde206ec5ce82e694a98081034`.
 Sections 1-5 were written before the first line of program code. Section 5 was
 changed once after that, still before any program output: `FC_END` of two members
@@ -419,7 +421,7 @@ smaller throughout (10: 0.05 against 0.24; 40: 0.037 against 0.098; 98: 0.039 ag
 Written after the outputs, 2027-01-01. No program code changes, and the results of section 8
 stay as they are. Program: commit `07a868777d7be991cdb9da386d7411e35ec2a23e`. Terrain,
 models, grid, positions, offset mute and removed traces are those of section 8 (312 of 369
-traces).
+traces). Two clarifications on this section stand at the end of section 10.
 
 **Question.** Does the inversion with stages hold against noise as strong as the signal in
 the lowest band, and does it help to cut the band below 6 Hz, where land data often carry
@@ -588,3 +590,242 @@ falls by at least 1 m/s in both arms.
 - A rule for field data. There the noise floor is unknown and would have to be estimated,
   for instance from the time before the first arrivals; correct source signal, no
   attenuation and the same program for the data are assumed here as before.
+
+## 10. Addendum: cover layer over rock below a hill, start 20 % too slow, with and without the band below 6 Hz (P6-C1-TOMOSTART-01)
+
+Written after the outputs, 2027-01-02. No program code changes, and the results of sections 8
+and 9 stay as they are. Program: commit `c17054ef5b3b99204c8568170e9114d9b412fccb`. Case,
+runs, measures, limits and the table of outcomes were fixed before the first output. Changed
+later, each by an Owner decision and before any model of an inversion was compared with the
+truth:
+
+- after the checks with PSV data, before the first SH output: the first stage of L (see the
+  checks below), the time limit of L, and the threshold for the SH first arrivals (3 % in
+  place of 10 % of the largest amplitude of the envelope);
+- after the tomography, before the inversions: the cut of Vs at 550 m/s in the SH start;
+- during the inversions: the runs with 0.24 ms in place of the first L and T. An addendum
+  written after the start of the runs had said that T is not replaced.
+
+**Question.** Does the inversion below a hill find the ground if there is no usable signal
+below 6 Hz, and can a Vs start model from SH first arrivals of the same line stand in for the
+missing band? Section 9 could not answer this: cutting below 6 Hz took almost nothing from its
+stages, and its start was too close to the truth.
+
+**Answer.** The case does not decide it. Down to 25 m, where the measure ends, the run without
+the band below 6 Hz finds the ground from the simple start too. By the table fixed beforehand
+this outcome means: case too easy, no statement about missing low frequencies. Below 25 m the
+run that has the band is clearly closer to the truth (looked at afterwards).
+
+**Case.**
+
+| | |
+| --- | --- |
+| terrain | `4 (1 + cos(pi x/35))` m for abs(x) < 35 m, else level: hill of 8 m, slope up to 19.8 degrees |
+| cover layer | thickness `8 + 8/(1 + exp(-(x - 12)/3))` m below the terrain (8 m left, 16 m right); Vs `230 (1 - 0.1 sin(2 pi x/120))` m/s, Vp 2.1 Vs |
+| rock | Vs 480 m/s at its top, rising by 0.5 m/s per m to at most 500 m/s; Vp 1.85 Vs; sharp boundary |
+| density | 1900 kg/m3, known |
+| grid | 739 x 276 nodes, DH 0.8 m; strip 32 m; sponge 160 m with rate 122.24 1/s |
+| sources | 9 vertical forces on the surface, x from -60 to 60 m every 15 m; sum of two Ricker signals (8 and 20 Hz) with equally high spectra, read from a file, known |
+| control shots | x = -37.5 and 22.5 m, in no inversion |
+| receivers | 61 on the surface, x from -60 to 60 m every 2 m; vertical component alone; traces up to 5 m from the source are not used (508 of 549 left) |
+| observed data | clean; same program, true model, half DH, half of 0.3 ms; resampled for the runs with 0.24 ms, as is the source signal |
+| bounds | Vp 300 to 1000, Vs 120 to 550 m/s |
+| inversion | settings of arm U in section 9 of `p6_c1_glaettung_01_contract.md`; `WD_DAMP` 0.5 in all stages; at most 40 iterations per stage, `PRO` 0.01, `MIN_ITER` 5 |
+
+**Start models.** Simple start: the same in every column, 20 % too slow, boundary at 12 m
+depth everywhere and blurred over about 8 m. SH start: Vs from `tools/denise_tomo` (relative
+way, smoothing 30/30, five passes, started from the simple Vs) on 544 first arrivals of clean
+SH data computed with `SH_TOPO_FS` 1 and a high pass at 6 Hz. After a constant delay of 25.0 ms
+of the picking rule is taken off, the picks meet the eikonal times of the true model with a
+median difference of 1.45 ms. Vp stays simple and is raised to at least 1.6 Vs (40 % of the
+cells down to 25 m for abs(x) <= 45 m). Vs is cut at the bound of 550 m/s (69 cells).
+
+| Run | Start | Stages | DT |
+| --- | --- | --- | --- |
+| L | simple | 0 to 5, 0 to 10, 0 to 16 Hz | 0.24 ms |
+| H | simple | 6 to 10, 6 to 16 Hz | 0.3 ms |
+| T | SH start | 6 to 10, 6 to 16 Hz | 0.24 ms |
+
+`ORDER` is 4, but 8 in the first stage of L, which also uses only pairs up to 90 m (462
+traces). L against H compares two whole strategies: L has one stage and up to 40 iterations
+more, and a smoothing twice as wide in its first stage. H has another time step than L and T;
+its influence was not measured. (H and T in the smoothing contract are other runs.)
+
+The low band is weak here too: 0.29 % of the energy of the traces lies below 6 Hz, 0.06 % below
+5 Hz. It is usable because the data are clean, and the first stage of L isolates it: 46 % of the
+energy of that stage lies below 5 Hz and 16 % above 6 Hz (with `ORDER` 4: 15 and 61 %).
+
+**Checks before the inversions.** A pair is a source and a receiver at least 6 m apart (504
+pairs). Its error is the phase difference between the start model and the data at the named
+frequency, continued from the near to the far receivers and given as a time. Beyond half a
+period the inversion may fit the wrong cycle.
+
+| Check | Result | Limit | |
+| --- | ---: | ---: | --- |
+| J of the true model / J of the simple start, largest of all stages | 0.03 % | 5 % | met |
+| energy below 5 Hz after the filter 6 to 10 Hz | 0.09 % | 2 % | met |
+| simple start: pairs beyond half a period at 5 Hz | 5.4 % | at most 2 % | missed |
+| simple start: pairs beyond half a period at 8 Hz | 37.3 % | at least 20 % | met |
+| error of the sponge, stage up to 5 Hz | 1.88 % | 5 % | met |
+| SH first arrivals against eikonal times, median | 1.45 ms | 3 ms | met |
+| SH start: pairs beyond half a period at 8 Hz | 12.5 % | at most 5 % | missed |
+| estimated run time of L | 20.1 h | 16 h | missed |
+
+After the miss at 5 Hz the first stage of L got `ORDER` 8 and the limit of 90 m. With both the
+share is 0.0 % and the error of the sponge 2.76 %; as they were chosen after the outputs, this
+is no independent confirmation. T was computed in spite of its miss, without improving the
+start model, and the time limit was raised to 21 h (Owner decisions of 2027-01-01).
+
+**Time step.** L and T were first started with 0.3 ms, which the start models allow. There the
+program later rejected trial models because of the time step rule (see below). They were
+replaced by runs with 0.24 ms that are otherwise the same, before any model was compared with
+the truth. In the runs of the table no trial was rejected for this reason. The first runs are
+reported further below.
+
+**Measure and reading, fixed before the first output.** RMS error of Vs for abs(x) <= 45 m,
+separately for 1 to 10 m and 10 to 25 m below the terrain, model and truth smoothed vertically
+with a Gaussian of 3 m standard deviation (the value at the surface is continued upwards),
+divided by the error of the simple start (81.9 and 107.4 m/s). One run: up to 0.32 in both
+depths finds the ground, up to 0.71 in both partly, else failed. Two runs: a ratio below 1.22
+in both depths is no clear difference; from 1.22 on the run counts as worse if at least two of
+six guard measures agree. Guard measures and the difference that counts: size of the mean error
+8 m/s, line of 350 m/s 1.5 m, cells worse than in the simple start 5 percentage points, control
+shots and horizontal component a factor of 1.5, Vp a factor of 1.22. T must also end at no more
+than 0.8 times the error of its own start, in both depths. If the last stage of H ends at the
+largest number of iterations, a lead of L counts as not clear. (It did end there; this changes
+nothing, as the ratio is below 1.22.)
+
+| | simple start | SH start | L | H | T |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| iterations per stage | | | 40, 40, 40 | 40, 40 | 40, 40 |
+| gradients / trial models | | | 120 / 228 | 80 / 141 | 80 / 157 |
+| **Vs error, 1 to 10 m** | 1 | 0.196 | **0.125** | **0.144** | **0.141** |
+| **Vs error, 10 to 25 m** | 1 | 0.529 | **0.198** | **0.212** | **0.231** |
+| outcome | | | finds | finds | finds |
+| mean error of Vs, 1 to 10 m, m/s | -61.0 | +0.1 | -6.8 | -7.7 | -6.4 |
+| depth of the line Vs = 350 m/s, RMS error, m | 5.12 | 1.43 | 1.07 | 1.15 | 1.27 |
+| cells worse than in the simple start, 1 to 25 m | | 12.1 % | 4.8 % | 5.5 % | 6.0 % |
+| control shots, 6 to 16 Hz, J / J(simple start) | 1 | 0.148 | 0.0017 | 0.0028 | 0.0022 |
+| horizontal component, 6 to 16 Hz, J / J(simple start) | 1 | 0.222 | 0.0070 | 0.0104 | 0.0088 |
+| RMS error of Vp, 1 to 25 m, m/s | 184.8 | 132.6 | 56.2 | 69.5 | 71.7 |
+| RMS error of Vs, 10 to 25 m, x < 0 / x > 24 m, m/s | 128 / 61 | 45 / 62 | 15 / 26 | 16 / 29 | 17 / 34 |
+| pairs beyond half a period at 8 Hz | 37.3 % | 12.5 % | 0 % | 0 % | 0 % |
+
+The rows from the mean error to Vp are the six guard measures.
+
+| Comparison | Ratio, 1 to 10 m | Ratio, 10 to 25 m | Outcome |
+| --- | ---: | ---: | --- |
+| H against L | 1.15 | 1.07 | no clear difference |
+| T against L | 1.12 | 1.16 | no clear difference |
+| T against H | 0.98 | 1.09 | no clear difference |
+| T against its own start (limit 0.8) | 0.72 | 0.44 | met |
+| after the stage up to 10 Hz, without a limit: T against H | 0.81 | 1.04 | H worse |
+| the same, H against L | 1.18 | 0.95 | no clear difference |
+| the same, T against L | 0.96 | 1.00 | no clear difference |
+
+F1 to F3 of section 8 are met in L, H and T (F3: at most 0.001 of the limit). The independent
+review computed the two Vs errors of all runs again from the model files with its own code:
+agreement within 0.003. With another treatment of the surface in the smoothing they change by
+up to 0.013. All three runs still find the ground; T against L then is not clear (1.24 from 1
+to 10 m, one guard measure) in place of no clear difference.
+
+**Looked at afterwards: below 25 m.** The measure ends at 25 m, and no limit was fixed below.
+RMS error for abs(x) <= 45 m, smoothed as above:
+
+| m/s | simple start | SH start | L | H | T |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Vs, 25 to 35 m | 94 | 92 | 26 | 35 | 33 |
+| Vs, 35 to 50 m | 100 | 100 | 20 | 52 | 60 |
+| Vp, 25 to 35 m | 188 | 188 | 36 | 137 | 142 |
+| Vp, 35 to 50 m | 199 | 199 | 50 | 200 | 197 |
+
+From 35 to 50 m Vs stays too slow by 50 (H) and 58 m/s (T) on average, in L by 6, and Vp stays
+at the start model in H and T. The additional iterations of L are not the reason: after 40
+iterations each the error of Vs there is 43, 66 and 66 m/s (L, H, T), after 80 it is 29, 52 and
+60. From 25 to 35 m L is behind after 80 iterations (46, 35 and 33). Whether the band below 6 Hz
+or the wider smoothing of the first stage of L is the reason was not separated.
+
+**Result.**
+
+- Down to 25 m the inversion finds the cover layer and the rock below the hill in all three
+  runs, with clean data and a known source signal. The control shots and the horizontal
+  component, which are not inverted, fit as well. Under the thick cover layer (x > 24 m) 0.43 to
+  0.56 of the start error is left from 10 to 25 m, left of the centre 0.12 to 0.13.
+- Down to 25 m the band below 6 Hz was not needed here, from a start that is 20 % too slow. By
+  the table fixed beforehand the case therefore makes no statement about missing low
+  frequencies, and none about a start model that replaces them.
+- Below 25 m the run with the band is clearly closer to the truth. This is no result of a
+  measure fixed before, and the reason is open.
+- After the first stage the SH start is narrowly ahead of the simple one, from 1 to 10 m only
+  (1.24 against the limit of 1.22; the two guard measures from traces agree, none from the
+  model; with the other treatment of the surface 1.17). At the end there is no clear difference.
+- All stages ended at 40 iterations, none by stagnation. In the last stage J was still falling,
+  by 7.4 (L), 11.4 (H) and 3.7 % (T) over two iterations. "No clear difference" does not mean
+  equally good.
+
+**Looked at afterwards: why the case was too easy.** The share of pairs beyond half a period at
+8 Hz, the check before the inversions, did not predict how hard the case is. It depends strongly
+on the frequency:
+
+| Pairs beyond half a period | 5 Hz | 6 Hz | 7 Hz | 8 Hz | 10 Hz |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| simple start | 5.4 % | 1.4 % | 18.7 % | 37.3 % | 57.7 % |
+| SH start | 0.0 % | 2.8 % | 9.7 % | 12.5 % | 18.5 % |
+
+Why H finds the ground was not tested. Two presumptions:
+
+- It finds its way from the lower edge of its band, where few pairs are beyond half a period.
+  Against this speaks that only 6 % of the energy of its first stage lies between 6 and 7 Hz,
+  and 81 % above 8 Hz.
+- The pairs that are within half a period even at 8 Hz lead the way, mostly the near ones (33 m
+  apart on average, the others 69 m). They carry 69 % of J of the simple start in this stage.
+
+The shares at 6 Hz are uncertain by about 4 % of the pairs: the end models of L, H and T, which
+fit the data, show 3.8 to 4.0 % there and 0 % at 5 and 7 Hz. All these pairs belong to one shot,
+probably because the continued phase slips by one period. Before the next case the start error
+should be looked at over the whole band, with the weight of the pairs in J.
+
+**Looked at afterwards: sharpness.** The measure smooths with 3 m. Without smoothing 0.45 to
+0.48 of the error of the simple start is left from 1 to 10 m and 0.41 to 0.42 from 10 to 25 m;
+the true model blurred by the same 3 m would have 0.50 and 0.32. The boundary of the rock is
+found, but not as a sharp one. The SH start has 0.51 and 0.64 by this count, so T improves on
+its own start by only about 6 % from 1 to 10 m, and by 35 % from 10 to 25 m.
+
+**Time step rule in an inversion.** The admissible DT, `min(0.45 DH/Vp_max, 1.8/Omega)`
+(`Omega` is the norm bound of the curvilinear operator), depends on the model. It falls mainly
+with rising Vp, and contrasts between cells lower it a little more. A trial model that breaks the
+rule is rejected without a forward run and without a message. It shows only in the line `Exact
+PSV line search`, as `trials` larger than `trial_forwards` plus `vpvs_rejected`; that line is
+written only with `OPT_ALPHA_ADAPT` 1 or `OPT_LS_FAIL_NEXT_STAGE` 1, and the surplus also counts
+trials that change nothing at the bounds or do not descend. The step then shrinks, and the stage
+can end as `CONVERGED` although it was only held up. Of eleven test models built within the
+bounds used here the worst has an admissible DT of 0.280 ms (0.35 DH/Vp at the upper bound of
+Vp); the smallest value of an accepted model is 0.292 ms in L and in T and 0.360 ms in H.
+
+| Run with 0.3 ms | Course | Vs error, 1 to 10 / 10 to 25 m | The run with 0.24 ms after the same stage |
+| --- | --- | ---: | ---: |
+| start of T | 19 of 35 trials rejected, first stage `CONVERGED` after 13 iterations, no step in the second | 0.190 / 0.512 | 0.212 / 0.316 |
+| start of L | rejections from iteration 29 on, 4 in all; stopped by hand at the time limit, 39 iterations of the first stage | 0.223 / 0.359 | 0.244 / 0.350 |
+
+Taken at its word, the first of these would have read as "the SH start is not improved by the
+inversion" (0.97 times its own start in both depths). Both first runs miss F1.
+
+**What the runs do not show.**
+
+- Whether the inversion works without low frequencies in general. That needs a case in which H
+  fails.
+- Why L is ahead below 25 m. That needs runs with the same smoothing.
+- Anything for PSV data without SH shots, as far as T is concerned.
+- The influence of noise, of an unknown source signal, of attenuation, or of data that do not
+  come from the same program.
+- A rule for field data.
+
+**Two clarifications on section 9.**
+
+- D against K (ratio 2.70) is the joint effect of the noise and of the lower corner at 6 Hz. An
+  arm with the corner and without noise was not computed. C against K (noise alone, 2.25, with
+  fewer iterations in the first stage) and D against C (the corner with noise, 1.20) suggest
+  that most of it comes from the noise.
+- "No clear difference" between C and D means that the difference stays below the limit fixed
+  beforehand. It does not show that both are equally good; with the earlier end of the first
+  stage the order is even reversed (DR against CR 0.89).

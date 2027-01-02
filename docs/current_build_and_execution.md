@@ -108,6 +108,29 @@ and about doubled the mean square error of Vp (1 to 15 m). Cutting the stages at
 (`FC_START`) made no clear difference. One random sequence, no rule for field data: section 9
 of `docs/p6_c1_datenweg_01_contract.md`.
 
+### P/SV over topography: time step in an inversion
+
+Choose `DT` for the velocity bounds of the inversion, not only for the start model. The program
+stops if the start model breaks the time step rule of the curvilinear grid. During the inversion
+it rejects such a trial model without a forward run and without a message; the step shrinks, and
+the stage can end as `CONVERGED` although it was only held up.
+
+There is no fixed factor, as the limit depends on the slope and on the strip too. To find it,
+start one forward run on your terrain with uniform ground and Vp at its upper bound, read
+`admissible DT` in the log and take 10 % less. Do not use the earlier line `stability limit for
+timestep DT`: it does not know the curved grid. Example with DH 0.8 m, a strip of 32 m, Vp 1000
+and Vs 300 m/s: 0.43 DH/Vp for a level surface, 0.36 for a hill with slopes up to 20 degrees, 0.26
+with slopes up to 28 degrees.
+
+To check a run, set `OPT_ALPHA_ADAPT` 1 or `OPT_LS_FAIL_NEXT_STAGE` 1. The log then has a line
+`Exact PSV line search` for every iteration. More `trials` than `trial_forwards` and
+`vpvs_rejected` together point to this rule, but trials that change nothing at the bounds or do
+not descend count there as well. If every trial is rejected, the stage ends with
+`LINESEARCH_FAILED`, `no_valid_trial`; without `OPT_LS_FAIL_NEXT_STAGE` 1 the program stops
+there. In one synthetic case 0.3 ms was allowed by the start models and blocked two of three
+runs; with 0.24 ms nothing was rejected. Section 10 of
+`docs/p6_c1_datenweg_01_contract.md`.
+
 ### P/SV over topography: smoothing of the search direction
 
 Each workflow stage may smooth the search direction with a Gaussian (columns
